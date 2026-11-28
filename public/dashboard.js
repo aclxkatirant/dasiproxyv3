@@ -1784,9 +1784,159 @@
                     ]),
                     panel('ui.integrations.metricsTitle', 'ui.integrations.metricsDesc', [metricsStatus, h('div', { class: 'form-actions' }, [genMetrics])]),
                 ]),
-            ])
+            ]),
+            sectionHead(t('ui.notify.title')),
+            h('div', { class: 'grid-2' }, [
+                h('div', {}, [panel('ui.notify.channelsTitle', 'ui.notify.channelsHint', [notifyChannels()]), panel('ui.notify.rulesTitle', null, [notifyRules()])]),
+                h('div', {}, [
+                    panel('ui.notify.telegramTitle', 'ui.notify.telegramHint', [secretForm('telegramBotToken', 'ui.notify.telegramToken', 'ui.notify.telegramPlaceholder')]),
+                    panel('ui.notify.webhookTitle', 'ui.notify.webhookHint', [secretForm('notifyWebhookSecret', 'ui.notify.webhookSecret', 'ui.notify.webhookPlaceholder')]),
+                ]),
+            ]),
+            sectionHead(t('ui.cfsync.title')),
+            h('div', { class: 'grid-2' }, [h('div', {}, [panel('ui.cfsync.bansTitle', 'ui.cfsync.bansHint', [banSyncBox()])]), h('div', {}, [panel('ui.cfsync.dnsTitle', 'ui.cfsync.dnsHint', [dnsBox()])])])
         );
         return {};
+    }
+
+    // Notification channels: list with switch, events, severity, test, remove; add form.
+    function notifyChannels() {
+        const box = h('div');
+        const current = () => {
+            const n = state.config.notifications || {};
+            return Array.isArray(n.channels) ? n.channels.map((c) => ({ ...c })) : [{ id: 'discord', type: 'discord', enabled: true, events: ['*'] }];
+        };
+        const save = (channels) => saveConfig({ notifications: { ...(state.config.notifications || {}), channels } }).then(draw);
+        function draw() {
+            clear(box);
+            const list = current();
+            for (const [i, ch] of list.entries()) {
+                const events = input({ value: (ch.events || ['*']).join(', '), spellcheck: 'false', 'aria-label': t('ui.notify.events') });
+                const sev = select(['info', 'warning', 'critical'].map((s) => [s, t(`ui.notify.severity.${s}`)]), ch.minSeverity || 'info', { 'aria-label': t('ui.notify.minSeverity') });
+                const testBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.notify.test'), attrs: { type: 'button' } });
+                testBtn.addEventListener('click', async () => {
+                    try {
+                        await api('POST', '/api/v1/notify/test', { channel: ch.id });
+                        toast(t('ui.notify.testSent'));
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.notify.remove', { id: ch.id }) } }, [icon('trash')]);
+                rm.addEventListener('click', () => save(list.filter((_, j) => j !== i)).catch(fail));
+                const apply = () => {
+                    list[i] = { ...ch, events: events.value.split(',').map((e) => e.trim()).filter(Boolean), minSeverity: sev.value };
+                    save(list).catch(fail);
+                };
+                events.addEventListener('change', apply);
+                sev.addEventListener('change', apply);
+                box.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { class: 'data', text: ch.id }), h('div', { class: 'muted', text: t(`ui.notify.types.${ch.type}`) + (ch.chatId ? ` · ${ch.chatId}` : '') + (ch.url ? ` · ${ch.url}` : '') })]),
+                        toggle({ labelKey: 'ui.notify.enabled', checked: ch.enabled !== false, onChange: (v) => ((list[i] = { ...ch, enabled: v }), save(list)) }),
+                        field('ui.notify.events', events),
+                        field('ui.notify.minSeverity', sev),
+                        testBtn,
+                        rm,
+                    ])
+                );
+            }
+            const type = select(['telegram', 'webhook', 'discord'].map((x) => [x, t(`ui.notify.types.${x}`)]), 'telegram', { 'aria-label': t('ui.notify.type') });
+            const id = input({ spellcheck: 'false', placeholder: 'ops', 'aria-label': t('ui.notify.id') });
+            const target = input({ spellcheck: 'false', placeholder: t('ui.notify.targetPlaceholder'), 'aria-label': t('ui.notify.target') });
+            const add = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.notify.add'), attrs: { type: 'button' } });
+            add.addEventListener('click', () => {
+                const ch = { id: id.value.trim().toLowerCase(), type: type.value, enabled: true, events: ['*'] };
+                if (ch.type === 'telegram') ch.chatId = target.value.trim();
+                if (ch.type === 'webhook') ch.url = target.value.trim();
+                save([...current(), ch]).catch(fail);
+            });
+            box.append(h('div', { class: 'form-grid' }, [field('ui.notify.type', type), field('ui.notify.id', id), field('ui.notify.target', target, 'ui.notify.targetHint'), h('div', { class: 'form-actions' }, [add])]));
+        }
+        draw();
+        return box;
+    }
+
+    // Shared rules: cooldown, quiet hours, digest.
+    function notifyRules() {
+        const n = state.config.notifications || {};
+        const q = n.quietHours || {};
+        const cooldown = input({ type: 'number', min: 0, max: 1440, value: n.cooldownMinutes === undefined ? 5 : n.cooldownMinutes, 'aria-label': t('ui.notify.cooldown') });
+        const digest = input({ type: 'number', min: 0, max: 1440, value: n.digestMinutes === undefined ? 60 : n.digestMinutes, 'aria-label': t('ui.notify.digest') });
+        const start = input({ type: 'number', min: 0, max: 23, value: q.start === undefined ? 23 : q.start, 'aria-label': t('ui.notify.quietStart') });
+        const end = input({ type: 'number', min: 0, max: 23, value: q.end === undefined ? 7 : q.end, 'aria-label': t('ui.notify.quietEnd') });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            toggle({ labelKey: 'ui.notify.quiet', hintKey: 'ui.notify.quietHint', checked: q.enabled === true, onChange: (v) => saveConfig({ notifications: { ...(state.config.notifications || {}), quietHours: { ...((state.config.notifications || {}).quietHours || {}), enabled: v } } }) }),
+            h('div', { class: 'form-grid' }, [field('ui.notify.quietStart', start), field('ui.notify.quietEnd', end), field('ui.notify.cooldown', cooldown, 'ui.notify.cooldownHint'), field('ui.notify.digest', digest, 'ui.notify.digestHint')]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        onSubmit(form, () => {
+            const cur = state.config.notifications || {};
+            return saveConfig({ notifications: { ...cur, cooldownMinutes: Number(cooldown.value), digestMinutes: Number(digest.value), quietHours: { ...(cur.quietHours || {}), start: Number(start.value), end: Number(end.value) } } });
+        });
+        return form;
+    }
+
+    // Cloudflare ban sync: switch, mode, plan, run.
+    function banSyncBox() {
+        const box = h('div');
+        async function draw(st) {
+            const c = state.config.cloudflareBanSync || {};
+            const mode = select([['dry-run', t('ui.cfsync.modeDry')], ['apply', t('ui.cfsync.modeApply')]], c.mode || 'dry-run', { 'aria-label': t('ui.cfsync.mode') });
+            mode.addEventListener('change', () => saveConfig({ cloudflareBanSync: { ...(state.config.cloudflareBanSync || {}), mode: mode.value } }).catch(fail));
+            const run = (apply) => async () => {
+                try {
+                    draw(await api('POST', '/api/v1/cloudflare/bans/sync', { apply }));
+                } catch (e) {
+                    fail(e);
+                }
+            };
+            const plan = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cfsync.plan'), attrs: { type: 'button' } });
+            plan.addEventListener('click', run(false));
+            const apply = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.cfsync.apply'), attrs: { type: 'button', disabled: (c.mode || 'dry-run') !== 'apply' } });
+            apply.addEventListener('click', run(true));
+            const p = st && st.plan;
+            clear(box).append(
+                toggle({ labelKey: 'ui.cfsync.enable', hintKey: 'ui.cfsync.enableHint', checked: c.enabled === true, onChange: (v) => saveConfig({ cloudflareBanSync: { ...(state.config.cloudflareBanSync || {}), enabled: v } }).then(() => draw(st)) }),
+                field('ui.cfsync.mode', mode, 'ui.cfsync.modeHint'),
+                h('div', { class: 'chips' }, [
+                    st && st.lastError ? chip(t('ui.cfsync.error', { error: st.lastError }), 'alert') : null,
+                    p ? chip(t('ui.cfsync.planLine', { create: num(p.create.length), del: num(p.delete.length), foreign: num(p.foreign), skipped: num(p.skipped.length) }), p.drift ? 'warn' : 'ok') : chip(t('ui.cfsync.noRun')),
+                    st && st.mode === 'apply' ? chip(t('ui.cfsync.applied', { created: num(st.applied.created), deleted: num(st.applied.deleted), failed: num(st.applied.failed) })) : null,
+                ]),
+                h('div', { class: 'form-actions' }, [plan, apply])
+            );
+        }
+        api('GET', '/api/v1/cloudflare/bans').then(draw).catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
+    // DNS state of every route with a fix button for missing records.
+    function dnsBox() {
+        const box = h('div', {}, [skeleton(2)]);
+        const load = () =>
+            api('GET', '/api/v1/cloudflare/dns')
+                .then((r) => {
+                    clear(box);
+                    if (!r.routes.length) return box.append(emptyState(t('ui.routes.empty')));
+                    for (const d of r.routes) {
+                        const kind = d.state === 'ok' ? 'ok' : d.state === 'off' || d.state === 'foreign' ? '' : 'warn';
+                        const fix = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cfsync.fix'), attrs: { type: 'button', hidden: !['missing', 'differs'].includes(d.state) } });
+                        fix.addEventListener('click', async () => {
+                            try {
+                                await api('POST', '/api/v1/cloudflare/dns/sync', { domain: d.domain });
+                                toast(t('ui.common.saved'));
+                                load();
+                            } catch (e) {
+                                fail(e);
+                            }
+                        });
+                        box.append(h('div', { class: 'cert-row' }, [h('strong', { class: 'grow data', text: d.domain }), chip(t(`ui.cfsync.dnsStates.${d.state}`), kind), fix]));
+                    }
+                })
+                .catch((e) => clear(box).append(errorState(e)));
+        load();
+        return box;
     }
 
     // ---------------------------------------------------------- settings

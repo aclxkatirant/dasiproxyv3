@@ -53,6 +53,12 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Notification center: Discord, Telegram and HMAC-signed webhooks, routing
+  by event and severity, dedup, quiet hours with digest, test button;
+  certificate expiry alerts.
+- Cloudflare ban sync (off, dry-run by default) into IP Access Rules with
+  drift detection and alerts; read-only DNS status per route with a fix
+  action.
 - HTTPS listener (off by default): SNI certificate store with live reload,
   self-signed fallback, Cloudflare Origin Certificate import, Authenticated
   Origin Pulls (mTLS, fail closed without a CA), ACME HTTP-01 issuance and

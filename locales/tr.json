@@ -42,7 +42,12 @@
         "certs_name": "Sertifika adı geçersiz (küçük harf, rakam, nokta, tire, alt çizgi).",
         "certs_notFound": "Sertifika bulunamadı.",
         "certs_notCa": "Bu bir CA sertifikası değil.",
-        "acme_disabled": "ACME kapalı ya da alan adı tanımlı değil."
+        "acme_disabled": "ACME kapalı ya da alan adı tanımlı değil.",
+        "cloudflare_syncDisabled": "Cloudflare yasak eşitleme kapalı.",
+        "cloudflare_notConfigured": "Cloudflare API anahtarı ya da Zone ID eksik.",
+        "notify_unknownChannel": "Bildirim kanalı bulunamadı.",
+        "notify_notConfigured": "Kanal yapılandırılmamış (adres, anahtar ya da sohbet kimliği eksik).",
+        "vhostNotFound": "Rota bulunamadı."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -100,19 +105,38 @@
             "attack_ended": {
                 "title": "Saldırı Modu sona erdi",
                 "body": "Trafik normale döndü; ek korumalar kaldırıldı."
+            },
+            "test": {
+                "title": "Test bildirimi",
+                "body": "dasiiproxy bildirim kanalı çalışıyor."
+            },
+            "cloudflare_drift": {
+                "title": "Cloudflare yasakları farklı",
+                "body": "Cloudflare'deki yasak kuralları yerel Kara Listeyle uyuşmuyor (deneme modu: değişiklik yapılmadı)."
+            },
+            "certs_expiring": {
+                "title": "Sertifika süresi doluyor",
+                "body": "{{domain}} sertifikasının süresi yakında doluyor."
             }
         },
         "fields": {
             "from": "Önceki durum",
             "to": "Yeni durum",
             "peakRps": "En yüksek istek/sn",
-            "peakBlockRatio": "En yüksek engelleme oranı"
+            "peakBlockRatio": "En yüksek engelleme oranı",
+            "create": "Eklenecek",
+            "delete": "Silinecek",
+            "daysLeft": "Kalan gün"
         },
         "attackStates": {
             "normal": "Normal",
             "elevated": "Yükselmiş",
             "attack": "Saldırı",
             "recovering": "Toparlanıyor"
+        },
+        "digest": {
+            "title": "Bildirim özeti",
+            "body": "Sessiz saatlerde ya da son özetten beri {{n}} bildirim birikti."
         }
     },
     "cli": {
@@ -855,7 +879,10 @@
             "certs_imported": "Sertifika içe aktarıldı",
             "certs_deleted": "Sertifika silindi",
             "certs_originPullCa": "Origin Pull CA kaydedildi",
-            "certs_acmeRequested": "ACME sertifikası istendi"
+            "certs_acmeRequested": "ACME sertifikası istendi",
+            "cloudflare_banSync": "Cloudflare yasakları eşitlendi",
+            "cloudflare_dnsSync": "Cloudflare DNS kayıtları eşitlendi",
+            "notify_tested": "Test bildirimi gönderildi"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1206,6 +1233,79 @@
             "acmeIdle": "Henüz istek yapılmadı.",
             "acmeIssued": "Son sertifika: {{when}}",
             "acmeError": "Hata: {{error}}"
+        },
+        "notify": {
+            "title": "Bildirim merkezi",
+            "channelsTitle": "Kanallar",
+            "channelsHint": "Her kanal yalnızca seçtiği olayları (ör. attack.*, upstream.down ya da *) ve en az seçtiği önem düzeyini alır.",
+            "enabled": "Açık",
+            "events": "Olaylar",
+            "minSeverity": "En düşük önem",
+            "severity": {
+                "info": "Bilgi",
+                "warning": "Uyarı",
+                "critical": "Kritik"
+            },
+            "types": {
+                "discord": "Discord",
+                "telegram": "Telegram",
+                "webhook": "Webhook (HMAC imzalı)"
+            },
+            "type": "Tür",
+            "id": "Kanal adı",
+            "target": "Sohbet kimliği ya da adres",
+            "targetPlaceholder": "-1001234567890 ya da https://…",
+            "targetHint": "Telegram için sohbet kimliği, webhook için https adresi. Discord adresi yukarıdaki Discord ayarından gelir.",
+            "add": "Kanal ekle",
+            "remove": "{{id}} kanalını kaldır",
+            "test": "Test gönder",
+            "testSent": "Test bildirimi gönderildi.",
+            "rulesTitle": "Kurallar",
+            "quiet": "Sessiz saatler",
+            "quietHint": "Bu saatlerde yalnızca kritik bildirimler hemen gider; diğerleri özette toplanır.",
+            "quietStart": "Başlangıç saati",
+            "quietEnd": "Bitiş saati",
+            "cooldown": "Tekrar bekleme süresi (dakika)",
+            "cooldownHint": "Aynı olay ve alan adı için bu süre içinde ikinci bildirim gönderilmez.",
+            "digest": "Özet aralığı (dakika)",
+            "digestHint": "Biriken bildirimler bu aralıkla ve sessiz saatler bitince özet olarak gönderilir. 0: yalnızca sessiz saat sonunda.",
+            "telegramTitle": "Telegram botu",
+            "telegramHint": "BotFather'dan alınan bot anahtarı. Botu sohbete ekleyip sohbet kimliğini kanala yazın.",
+            "telegramToken": "Bot anahtarı",
+            "telegramPlaceholder": "123456:ABC…",
+            "webhookTitle": "Webhook imzası",
+            "webhookHint": "Webhook isteklerine X-Dasii-Signature (HMAC-SHA256, zaman damgası + gövde) eklenir; alıcı bu anahtarla doğrular.",
+            "webhookSecret": "İmza anahtarı (en az 16 karakter)",
+            "webhookPlaceholder": "uzun-rastgele-bir-anahtar"
+        },
+        "cfsync": {
+            "title": "Cloudflare eşitleme",
+            "bansTitle": "Kara Liste → Cloudflare",
+            "bansHint": "Uzun süreli yasakları Cloudflare IP erişim kurallarına (engelle) yazar; saldırgan Cloudflare'de durdurulur. Yalnızca dasiiproxy'nin eklediği kurallar değiştirilir.",
+            "enable": "Eşitlemeyi aç",
+            "enableHint": "Kapalıyken Cloudflare'e hiçbir şey yazılmaz.",
+            "mode": "Mod",
+            "modeHint": "Deneme modunda yalnızca farklar raporlanır ve bildirilir; uygulama modunda Cloudflare güncellenir.",
+            "modeDry": "Deneme (yalnızca rapor)",
+            "modeApply": "Uygula",
+            "plan": "Farkları göster",
+            "apply": "Şimdi uygula",
+            "noRun": "Henüz çalıştırılmadı.",
+            "planLine": "{{create}} eklenecek · {{del}} silinecek · {{foreign}} elle eklenmiş · {{skipped}} desteklenmeyen aralık",
+            "applied": "{{created}} eklendi · {{deleted}} silindi · {{failed}} hata",
+            "error": "Hata: {{error}}",
+            "dnsTitle": "DNS kayıtları",
+            "dnsHint": "Her rotanın Cloudflare DNS kaydı durumu. Elle eklenmiş kayıtlara dokunulmaz.",
+            "fix": "Düzelt",
+            "dnsStates": {
+                "ok": "Doğru",
+                "missing": "Kayıt yok",
+                "differs": "IP farklı",
+                "proxiedOff": "Proxy kapalı",
+                "foreign": "Elle eklenmiş",
+                "failed": "Okunamadı",
+                "off": "Cloudflare kapalı"
+            }
         }
     },
     "setup": {

@@ -82,5 +82,32 @@
         "email": "",
         "domains": [],
         "renewDays": 30
+    },
+    "cloudflareBanSync": {
+        "enabled": false,
+        "mode": "dry-run",
+        "minMinutes": 60,
+        "maxRules": 500,
+        "intervalMinutes": 10
+    },
+    "notifications": {
+        "cooldownMinutes": 5,
+        "digestMinutes": 60,
+        "quietHours": {
+            "enabled": false,
+            "start": 23,
+            "end": 7
+        },
+        "channels": [
+            {
+                "id": "discord",
+                "type": "discord",
+                "enabled": true,
+                "events": [
+                    "*"
+                ],
+                "minSeverity": "info"
+            }
+        ]
     }
 }

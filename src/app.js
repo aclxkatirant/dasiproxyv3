@@ -19,6 +19,7 @@ const { createBalancer } = require('./proxy/balancer');
 const { createMicrocache } = require('./proxy/cache');
 const { createAtr } = require('./proxy/atr');
 const { createTlsManager } = require('./tls/manager');
+const { createBanSync } = require('./integrations/cfbans');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -151,7 +152,14 @@ function createApp(options = {}) {
         res.end(renderErrorPage(status, ctx));
     }
 
-    const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
+    // Followers stay silent: health and attack events are also seen by the
+    // leader, so one alert goes out per cluster.
+    const notifier = follower ? { notify() {}, tick() {}, test: () => ({ ok: false, code: 'notify.notConfigured' }), status: () => null } : createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
+    {
+        const timer = setInterval(() => notifier.tick(), 60000);
+        timer.unref();
+        timers.push(timer);
+    }
 
     const balancer = createBalancer();
     // Capacity-aware admission (off by default); loopDelay is the attack
@@ -761,6 +769,24 @@ function createApp(options = {}) {
     // ---- Dashboard ----
     const cloudflare = createCloudflareClient({ getConfig: cfg, log, baseUrl: options.cloudflareBaseUrl });
 
+    // Cloudflare ban sync (leader only; dry-run unless mode is apply).
+    const banSync = createBanSync({ getConfig: cfg, request: cloudflare.request, listBans: () => banStore.list(), log });
+    if (!follower) {
+        let lastSync = 0;
+        const timer = setInterval(() => {
+            const s = banSync.settings();
+            if (!s.enabled || Date.now() - lastSync < s.intervalMinutes * 60000) return;
+            lastSync = Date.now();
+            banSync
+                .run({ apply: true })
+                .then((st) => {
+                    if (st.mode === 'dry-run' && st.plan && st.plan.drift > 0) notifier.notify('cloudflare.drift', 'global', { create: st.plan.create.length, delete: st.plan.delete.length });
+                })
+                .catch(() => {});
+        }, 60000);
+        timer.unref();
+        timers.push(timer);
+    }
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
     // Stale-while-revalidate: refetch once without a client attached.
@@ -988,6 +1014,9 @@ function createApp(options = {}) {
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
         tls: tlsManager,
+        banSync,
+        cloudflare,
+        notifier,
         workers: clusterRole ? { status: workersStatus, rollingRestart: () => clusterRole.send({ type: 'rollingRestart' }) } : null,
         recentSamples,
         health,
@@ -1059,7 +1088,11 @@ function createApp(options = {}) {
             }
         }
         if (!follower) {
-            const renew = setInterval(() => tlsManager.renewTick(), 12 * 60 * 60 * 1000);
+            const renew = setInterval(() => {
+                tlsManager.renewTick();
+                // Certificates that ACME does not renew: warn two weeks ahead.
+                for (const c of tlsManager.store.list()) if (!c.expired && c.daysLeft < 14) notifier.notify('certs.expiring', c.name, { daysLeft: c.daysLeft });
+            }, 12 * 60 * 60 * 1000);
             renew.unref();
             timers.push(renew);
             setTimeout(() => tlsManager.renewTick(), 30000).unref();

@@ -167,7 +167,40 @@ function createCloudflareClient({ getConfig, log, baseUrl = 'https://api.cloudfl
         }
     }
 
-    return { ensureRecords, deleteRecords, getSecurityLevel, setSecurityLevel };
+    // Read-only DNS check of one route: what ensureRecords would do.
+    // state: ok | missing | differs | foreign | proxiedOff | failed | off
+    async function dnsStatus(domain) {
+        const c = getConfig();
+        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId && c.serverPublicIp)) return { domain, state: 'off', records: [] };
+        try {
+            const found = await list(c, domain);
+            if (found.error) return { domain, state: 'failed', status: found.error, records: [] };
+            const wanted = [['A', c.serverPublicIp]];
+            if (c.serverPublicIpv6) wanted.push(['AAAA', c.serverPublicIpv6]);
+            const records = [];
+            const cname = found.records.find((r) => r.type === 'CNAME');
+            for (const [type, content] of wanted) {
+                const e = found.records.find((r) => r.type === type);
+                let state = 'ok';
+                if (cname || (e && e.comment !== COMMENT)) state = 'foreign';
+                else if (!e) state = 'missing';
+                else if (e.content !== content) state = 'differs';
+                else if (e.proxied === false) state = 'proxiedOff';
+                records.push({ type, state, content: e ? e.content : null, wanted: content });
+            }
+            const order = ['failed', 'missing', 'differs', 'proxiedOff', 'foreign', 'ok'];
+            const worst = records.map((r) => r.state).sort((a, b) => order.indexOf(a) - order.indexOf(b))[0] || 'ok';
+            return { domain, state: worst, records };
+        } catch (err) {
+            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
+            return { domain, state: 'failed', status: 0, records: [] };
+        }
+    }
+
+    // Generic call for other adapters (ban sync); never logs the token.
+    const request = (method, apiPath, payload) => call(method, apiPath, payload);
+
+    return { ensureRecords, deleteRecords, dnsStatus, getSecurityLevel, setSecurityLevel, request };
 }
 
 module.exports = { createCloudflareClient, COMMENT };

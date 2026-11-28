@@ -246,6 +246,33 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/notify:
+    get:
+      summary: Notification center counters and channels
+      responses: { '200': { description: '{ total, failed, held, digests, lastError, heldNow, quietNow, channels }' } }
+  /api/v1/notify/test:
+    post:
+      summary: Send a test message to one channel
+      requestBody: { content: { application/json: { schema: { type: object, properties: { channel: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '400': { description: 'notify.unknownChannel, notify.notConfigured' } }
+  /api/v1/cloudflare/bans:
+    get:
+      summary: Ban sync state and the last plan (create, delete, skipped, foreign, drift)
+      responses: { '200': { description: '{ enabled, configuredMode, ready, running, lastRun, lastError, mode, plan, applied }' } }
+  /api/v1/cloudflare/bans/sync:
+    post:
+      summary: Run the ban sync now; changes Cloudflare only with apply true and mode apply
+      requestBody: { content: { application/json: { schema: { type: object, properties: { apply: { type: boolean } } } } } }
+      responses: { '200': { description: 'same as GET' }, '409': { description: 'cloudflare.syncDisabled, cloudflare.notConfigured' } }
+  /api/v1/cloudflare/dns:
+    get:
+      summary: Read-only DNS state of every route
+      responses: { '200': { description: '{ routes: [{ domain, state, records }] }' } }
+  /api/v1/cloudflare/dns/sync:
+    post:
+      summary: Create or fix the DNS records dasiiproxy owns for one route
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string } } } } } }
+      responses: { '200': { description: '{ domain, result, status }' }, '404': { description: vhost.notFound } }
   /api/v1/certs:
     get:
       summary: Certificates (never keys), HTTPS listener state, origin-pull CA presence, ACME state

@@ -45,6 +45,9 @@ const AUDIT_EVENTS = {
     'POST /api/v1/cache/purge': 'cache.purged',
     'POST /api/v1/workers/restart': 'workers.restarted',
     'POST /api/v1/certs': 'certs.imported',
+    'POST /api/v1/cloudflare/bans/sync': 'cloudflare.banSync',
+    'POST /api/v1/cloudflare/dns/sync': 'cloudflare.dnsSync',
+    'POST /api/v1/notify/test': 'notify.tested',
     'POST /api/v1/certs/delete': 'certs.deleted',
     'POST /api/v1/certs/origin-pull-ca': 'certs.originPullCa',
     'POST /api/v1/certs/acme': 'certs.acmeRequested',
@@ -599,6 +602,39 @@ function createDashboardServer(deps) {
         // Microcache statistics and purge (by route, optionally by path prefix).
         'GET /api/v1/cache': () => deps.microcache.stats(),
         'GET /api/v1/atr': () => deps.atr.status(),
+        // Cloudflare ban sync: status and plan; sync runs the plan (applies it
+        // only when cloudflareBanSync.mode is "apply" and apply is true).
+        'GET /api/v1/cloudflare/bans': () => deps.banSync.status(),
+        'POST /api/v1/cloudflare/bans/sync': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return await deps.banSync.run({ apply: body.apply === true });
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('cloudflare.')) throw new HttpError(409, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // DNS state of every route (read-only), and creating missing records.
+        'GET /api/v1/cloudflare/dns': async () => {
+            const domains = [...deps.vhosts.entries()].map(([d]) => d).slice(0, 200);
+            const out = [];
+            for (const d of domains) out.push(await deps.cloudflare.dnsStatus(d));
+            return { routes: out };
+        },
+        'POST /api/v1/cloudflare/dns/sync': async ({ req }) => {
+            const body = await readBody(req);
+            const domain = String(body.domain || '').toLowerCase();
+            if (!deps.vhosts.get(domain)) throw new HttpError(404, 'vhost.notFound', t('errors.vhostNotFound'));
+            return { domain, result: await deps.cloudflare.ensureRecords(domain), status: await deps.cloudflare.dnsStatus(domain) };
+        },
+        // Notification center.
+        'GET /api/v1/notify': () => deps.notifier.status(),
+        'POST /api/v1/notify/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = deps.notifier.test(String(body.channel || ''));
+            if (!r.ok) throw new HttpError(400, r.code, t(`errors.${r.code.replace('.', '_')}`));
+            return { success: true };
+        },
         // Certificates (src/tls). Keys are written to disk and never returned.
         'GET /api/v1/certs': () => deps.tls.status(),
         'POST /api/v1/certs': async ({ req }) => {

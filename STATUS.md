@@ -43,11 +43,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S9 TLS: `src/tls/{der,certs,acme,manager}.js`, HTTPS listener in app,
   `/api/v1/certs*`, Sertifikalar page, docs/https.md
 
+- S10: notifier rewrite (channels, quiet hours, digest), `src/integrations/
+  cfbans.js`, DNS status, Entegrasyonlar panels, docs/notifications.md
+
 ## Next
 
-- S10: Cloudflare ban sync with drift detection (dry-run default), DNS
-  polish, notification center (Telegram, HMAC webhook, routing, quiet hours,
-  dedup, digest, test button).
+- S11: scoped API tokens, outbound webhooks, `sdk/` client, config-as-code
+  (export/validate/diff/apply), plugin system (trusted code).
 
 ## Notes
 

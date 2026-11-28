@@ -16,13 +16,15 @@ const { normalizeHost } = require('./vhosts');
 const { normalizeTarget } = require('../security/bans');
 const { CATEGORIES: BOT_CATEGORIES } = require('../security/bots');
 
-const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken'];
+const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken', 'telegramBotToken', 'notifyWebhookSecret'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
 
 const ENV_SECRETS = {
     dpSessionApiKey: 'DASIIPROXY_DPSESSION_API_KEY',
     cfApiToken: 'DASIIPROXY_CF_API_TOKEN',
     discordWebhook: 'DASIIPROXY_DISCORD_WEBHOOK',
+    telegramBotToken: 'DASIIPROXY_TELEGRAM_BOT_TOKEN',
+    notifyWebhookSecret: 'DASIIPROXY_NOTIFY_WEBHOOK_SECRET',
     metricsToken: 'DASIIPROXY_METRICS_TOKEN',
 };
 
@@ -68,6 +70,7 @@ const DEFAULTS = {
     atr: { enabled: false },
     workers: 1, // read at startup (server.js); a change needs a restart
     https: { enabled: false },
+    cloudflareBanSync: { enabled: false, mode: 'dry-run' },
     acme: { enabled: false },
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
@@ -400,6 +403,85 @@ const WRITABLE = {
         return v;
     },
     discordWebhook,
+    telegramBotToken: (field, v) => {
+        if (typeof v !== 'string' || (v !== '' && !/^\d{3,20}:[A-Za-z0-9_-]{20,100}$/.test(v.trim()))) throw new ValidationError(field);
+        return v.trim();
+    },
+    notifyWebhookSecret: (field, v) => {
+        if (typeof v !== 'string' || (v !== '' && (v.length < 16 || v.length > 256))) throw new ValidationError(field);
+        return v;
+    },
+    cloudflareBanSync: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const lim = { minMinutes: [0, 525600], maxRules: [1, 10000], intervalMinutes: [1, 1440] };
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (k === 'mode') {
+                if (v.mode !== 'dry-run' && v.mode !== 'apply') throw new ValidationError(`${field}.mode`);
+                out.mode = v.mode;
+            } else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    notifications: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'cooldownMinutes' || k === 'digestMinutes') {
+                if (!Number.isInteger(x) || x < 0 || x > 1440) throw new ValidationError(`${field}.${k}`);
+                out[k] = x;
+            } else if (k === 'quietHours') {
+                if (!x || typeof x !== 'object' || Object.keys(x).some((q) => !['enabled', 'start', 'end'].includes(q))) throw new ValidationError(`${field}.quietHours`);
+                const q = { enabled: bool(`${field}.quietHours.enabled`, Boolean(x.enabled)) };
+                for (const h of ['start', 'end']) {
+                    if (x[h] === undefined) continue;
+                    if (!Number.isInteger(x[h]) || x[h] < 0 || x[h] > 23) throw new ValidationError(`${field}.quietHours.${h}`);
+                    q[h] = x[h];
+                }
+                out.quietHours = q;
+            } else if (k === 'channels') {
+                if (!Array.isArray(x) || x.length > 20) throw new ValidationError(`${field}.channels`);
+                const ids = new Set();
+                out.channels = x.map((ch, i) => {
+                    const f = `${field}.channels.${i}`;
+                    if (!ch || typeof ch !== 'object' || !/^[a-z0-9_-]{1,32}$/.test(String(ch.id)) || ids.has(ch.id)) throw new ValidationError(`${f}.id`);
+                    ids.add(ch.id);
+                    if (!['discord', 'telegram', 'webhook'].includes(ch.type)) throw new ValidationError(`${f}.type`);
+                    const c = { id: ch.id, type: ch.type, enabled: ch.enabled === undefined ? true : bool(`${f}.enabled`, ch.enabled) };
+                    if (ch.events !== undefined) {
+                        if (!Array.isArray(ch.events) || ch.events.length > 30 || !ch.events.every((e) => typeof e === 'string' && /^(\*|[a-z]+(\.[a-z*]+)?)$/i.test(e))) throw new ValidationError(`${f}.events`);
+                        c.events = ch.events;
+                    }
+                    if (ch.minSeverity !== undefined) {
+                        if (!['info', 'warning', 'critical'].includes(ch.minSeverity)) throw new ValidationError(`${f}.minSeverity`);
+                        c.minSeverity = ch.minSeverity;
+                    }
+                    if (ch.type === 'telegram') {
+                        if (!/^-?\d{1,20}$|^@[A-Za-z0-9_]{5,32}$/.test(String(ch.chatId || ''))) throw new ValidationError(`${f}.chatId`);
+                        c.chatId = String(ch.chatId);
+                    }
+                    if (ch.type === 'webhook') {
+                        let u;
+                        try {
+                            u = new URL(String(ch.url));
+                        } catch {
+                            throw new ValidationError(`${f}.url`);
+                        }
+                        if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${f}.url`);
+                        c.url = u.toString();
+                    }
+                    for (const key of Object.keys(ch)) if (!['id', 'type', 'enabled', 'events', 'minSeverity', 'chatId', 'url'].includes(key)) throw new ValidationError(`${f}.${key}`);
+                    return c;
+                });
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
 };
 
 function readJsonFile(file, fallback) {

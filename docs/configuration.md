@@ -14,7 +14,7 @@ with types and ranges. Unknown keys are rejected.
 | File | Mode | Content |
 | --- | --- | --- |
 | `config.json` | 0600 | Settings below (no secrets). Start from `config.example.json`. |
-| `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`. |
+| `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`, `telegramBotToken`, `notifyWebhookSecret`. |
 | `vhosts.json` | 0600 | Routes, see below. |
 | `rules.json` | 0600 | User rules of the rule engine and the order of the built-in packs. See [rules.md](rules.md). |
 | `rules-history.json` | 0600 | Last 50 versions of the rule set, for rollback. |
@@ -89,6 +89,8 @@ with types and ranges. Unknown keys are rejected.
 | `cfZoneId` | 32 hex | `""` | Cloudflare zone. The token (`cfApiToken`, secret) needs only `Zone.DNS:Edit` on this zone. |
 | `serverPublicIp` | IPv4 | `""` | Content of the A record. Detected at start when empty. |
 | `serverPublicIpv6` | IPv6 | `""` | Content of an AAAA record (optional). |
+| `cloudflareBanSync` | object | `{ enabled: false, mode: 'dry-run' }` | Mirror long bans into Cloudflare IP Access Rules: `enabled`, `mode` (`dry-run` or `apply`), `minMinutes` (60), `maxRules` (500), `intervalMinutes` (10). See [notifications.md](notifications.md). |
+| `notifications` | object | one Discord channel | Notification center: `cooldownMinutes` (5), `digestMinutes` (60), `quietHours` `{ enabled, start, end }`, `channels` `[{ id, type: discord, telegram or webhook, enabled, events, minSeverity, chatId, url }]`. See [notifications.md](notifications.md). |
 | `enableDpSessionApi` | bool | `false` | dpsession ban API; needs `dpSessionApiDomain` and a key. |
 | `dpSessionApiDomain` | host | `""` | Host name the API answers on. |
 
@@ -102,6 +104,8 @@ wins and cannot be changed from the dashboard:
 | --- | --- |
 | `DASIIPROXY_DPSESSION_API_KEY` | dpsession API key (at least 43 characters, from `dasiiproxy gen-key`) |
 | `DASIIPROXY_CF_API_TOKEN` | Cloudflare API token |
+| `DASIIPROXY_TELEGRAM_BOT_TOKEN` | Telegram bot token (`123456:ABC...`) |
+| `DASIIPROXY_NOTIFY_WEBHOOK_SECRET` | HMAC key for signed webhooks (16-256 characters) |
 | `DASIIPROXY_DISCORD_WEBHOOK` | Discord webhook URL (`https://discord.com/api/webhooks/...`) |
 | `DASIIPROXY_METRICS_TOKEN` | Bearer token for `/metrics` |
 | `DASIIPROXY_ADMIN_PASSWORD` | Used once by `setup.js --non-interactive` to set the password |
