@@ -119,18 +119,34 @@ function createHitCounters({ now = () => Date.now() } = {}) {
     };
 }
 
+// Percent-decoding that never gives up: a malformed sequence stays literal
+// and everything valid around it is still decoded, like lenient backends
+// do. One bad "%zz" must not switch decoding off for the whole value.
+const PCT_RUN = /(?:%[0-9a-fA-F]{2})+/g;
+function lenientDecode(v) {
+    if (v.indexOf('%') === -1) return v;
+    try {
+        return decodeURIComponent(v);
+    } catch {
+        return v.replace(PCT_RUN, (run) => {
+            try {
+                return decodeURIComponent(run);
+            } catch {
+                // Not valid UTF-8: decode byte by byte.
+                return run.replace(/%([0-9a-fA-F]{2})/g, (m, hex) => String.fromCharCode(parseInt(hex, 16)));
+            }
+        });
+    }
+}
+
 // Canonical form of a request path for rule matching, so "/admin" rules also
 // see "//admin", "/./admin", "/x/../admin", "/%61dmin" and "\admin": decode
-// once (an undecodable path stays raw), backslashes to slashes, collapse
-// repeated slashes, resolve "." and ".." segments. ";params" are kept: they
-// are part of the segment for most servers.
+// once (leniently), backslashes to slashes, collapse repeated slashes,
+// resolve "." and ".." segments. Encoded separators (%2f, %5c) count as
+// separators: rules see the most-resolved form any backend could reach.
+// ";params" are kept: they are part of the segment for most servers.
 function normalizePath(raw) {
-    let p = raw;
-    try {
-        p = decodeURIComponent(raw);
-    } catch {
-        p = raw;
-    }
+    let p = lenientDecode(raw);
     if (p.indexOf('\\') !== -1) p = p.replace(/\\/g, '/');
     if (p.indexOf('//') === -1 && p.indexOf('/.') === -1) return p;
     const out = [];
@@ -161,11 +177,7 @@ function parseQuery(qs) {
 }
 function decodePart(v) {
     if (v.indexOf('%') === -1 && v.indexOf('+') === -1) return v;
-    try {
-        return decodeURIComponent(v.replace(/\+/g, ' '));
-    } catch {
-        return v;
-    }
+    return lenientDecode(v.indexOf('+') === -1 ? v : v.replace(/\+/g, ' '));
 }
 
 function ipv4ToInt(ip) {

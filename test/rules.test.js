@@ -290,9 +290,17 @@ test('path rules see the canonical path: slashes, dot segments, encodings, backs
     }
     assert.equal(normalizePath('/a/b/'), '/a/b/');
     assert.equal(normalizePath('/a//b/./c/'), '/a/b/c/');
-    assert.equal(normalizePath('/%zz'), '/%zz');
-    assert.equal(normalizePath('/'), '/');
     const { run } = engine([rule()]);
+    assert.equal(normalizePath('/%zz'), '/%zz');
+    // One malformed sequence must not switch decoding off for the rest.
+    assert.equal(normalizePath('/%61dmin/%zz'), '/admin/%zz');
+    assert.equal(normalizePath('/x%2f..%2f%61dmin%'), '/admin%');
+    assert.equal(normalizePath('/%ff%61dmin'), '/ÿadmin');
+    assert.ok(run({ url: '/%61dmin?x=%zz' }).decision);
+    const q = engine([rule({ when: { all: [{ field: 'query.next', op: 'contains', value: 'evil.example' }] } })]);
+    assert.ok(q.run({ url: '/?next=https://%65vil.example/%zz' }).decision);
+    assert.ok(q.run({ url: '/?a=%&next=evil.example' }).decision);
+    assert.equal(normalizePath('/'), '/');
     for (const url of ['//admin/users', '/./admin', '/public/../admin', '/%61dmin']) assert.ok(run({ url }).decision, url);
     assert.equal(run({ url: '/administrator/..' }).decision, null);
 });
