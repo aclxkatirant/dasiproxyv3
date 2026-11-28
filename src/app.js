@@ -689,16 +689,6 @@ function createApp(options = {}) {
                 json(200, { success: true });
             });
         }
-        if (req.url.startsWith('/classic')) {
-            return fs.readFile(path.join(assetsDir, 'dashboard2.html'), 'utf8', (err, content) => {
-                if (err) {
-                    res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
-                    return res.end('<h1>Classic Dashboard not found</h1>');
-                }
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-                res.end(content);
-            });
-        }
         return fs.readFile(path.join(assetsDir, 'dashboard.html'), 'utf8', (err, content) => {
             if (err) {
                 res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });

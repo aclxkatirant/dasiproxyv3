@@ -101,8 +101,6 @@ panelde şu sekmeler var:
 - sistem logları
 - yapılandırma (ayarları panelden değiştirme)
 
-eski tasarımı görmek istersen `/classic` adresine gidebilirsin.
-
 ## ayarlar (config.json)
 
 | ayar | ne işe yarıyor |
@@ -142,7 +140,7 @@ her ziyaretçiye ip, user-agent ve dil bilgisinden bir parmak izi çıkarıp ona
 - `blacklist.json`: yasaklı ip'ler
 - `dpsessions.json`: ziyaretçi sessionları
 - `visit_stats.json`, `priority_sites.json`: ziyaret sayıları ve öncelikli site listesi
-- `dashboard.html`, `dashboard2.html`: yönetim paneli (yeni ve klasik)
+- `dashboard.html`: yönetim paneli
 - `staticPages/`: 400, 401, 403, 404, 429, 500, 502, 503, 504 ve 505 hata sayfaları
 - `install.sh`, `install.ps1`: linux ve windows kurulum scriptleri
 
