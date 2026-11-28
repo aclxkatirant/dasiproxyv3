@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createLogger } = require('./logging/logger');
+const { createAccessLog } = require('./logging/access-log');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -26,6 +27,7 @@ const { t } = require('./i18n');
 const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
+const MAX_DP_SESSIONS = 50000;
 const ERROR_CODES = [400, 401, 403, 404, 405, 413, 429, 500, 502, 503, 504, 505];
 const MAX_FINGERPRINT_PART = 512;
 
@@ -57,13 +59,10 @@ function createApp(options = {}) {
     const logsDir = path.join(dataDir, 'logs');
     if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir);
 
+    const accessLog = createAccessLog({ dir: logsDir, log, getRetentionDays: () => cfg().accessLogRetentionDays });
+    writers.push(accessLog);
     function logRequest(ip, method, host, url, sessionId) {
-        const iso = new Date().toISOString();
-        const ymd = iso.slice(0, 10);
-        const logLine = `[${ymd} ${iso.slice(11, 19)}] [SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}\n`;
-        fs.appendFile(path.join(logsDir, `access-${ymd}.log`), logLine, (err) => {
-            if (err) log.error('[LOG ERROR]', err.message);
-        });
+        accessLog.write(`[SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}`);
     }
 
     // Error pages are loaded once. Templates may use {{requestId}}, {{host}}
@@ -117,6 +116,9 @@ function createApp(options = {}) {
         const now = Date.now();
         if (now - (discordAlertCooldown.get(domain) || 0) < 5 * 60 * 1000) return;
         discordAlertCooldown.set(domain, now);
+        if (discordAlertCooldown.size > 1000) {
+            for (const [d, at] of discordAlertCooldown) if (now - at >= 5 * 60 * 1000) discordAlertCooldown.delete(d);
+        }
 
         const embed = {
             content: '@here',
@@ -268,7 +270,14 @@ function createApp(options = {}) {
         const fingerprint = `${ip}|${ua}|${acceptLang}`;
         const existing = dpSessions.get(fingerprint);
         if (existing) return existing;
-        if (dpSessions.size >= 50000) dpSessions.clear();
+        if (dpSessions.size >= MAX_DP_SESSIONS) {
+            // Drop the oldest 10% (Map keeps insertion order), not everything.
+            let n = MAX_DP_SESSIONS / 10;
+            for (const k of dpSessions.keys()) {
+                dpSessions.delete(k);
+                if (--n <= 0) break;
+            }
+        }
         const sessionId = crypto.randomUUID();
         dpSessions.set(fingerprint, sessionId);
         sessionsWriter.schedule();

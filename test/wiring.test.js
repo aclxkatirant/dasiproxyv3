@@ -152,3 +152,32 @@ test('vhosts.set without options keeps the existing route options', () => {
     assert.equal(store.get('a.test').options.timeoutMs, 5000);
     fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('access log writes daily files and prunes old ones', async () => {
+    const { createAccessLog } = require('../src/logging/access-log');
+    const dir = makeDataDir();
+    fs.writeFileSync(path.join(dir, 'access-2020-01-01.log'), 'old\n');
+    fs.writeFileSync(path.join(dir, 'other.log'), 'keep\n');
+    const t = Date.parse('2026-03-10T12:00:00Z');
+    const al = createAccessLog({ dir, log: createLogger({ silent: true }), getRetentionDays: () => 14, now: () => t });
+    al.write('hello');
+    await al.flush();
+    assert.match(fs.readFileSync(path.join(dir, 'access-2026-03-10.log'), 'utf8'), /^\[2026-03-10 12:00:00\] hello\n$/);
+    assert.ok(await until(() => !fs.existsSync(path.join(dir, 'access-2020-01-01.log'))));
+    assert.ok(fs.existsSync(path.join(dir, 'other.log')));
+    fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('blockAIBots blocks AI crawlers but not search engines', async () => {
+    const up = await startUpstream((req, res) => res.end('ok'));
+    const ctx = await startApp({ config: { blockAIBots: true }, vhosts: { 'a.test': String(up.port) } });
+    const ua = async (agent) => (await request(ctx.ports.proxy, { headers: cfHeaders('a.test', { 'user-agent': agent }) })).status;
+    try {
+        assert.equal(await ua('Mozilla/5.0 (compatible; GPTBot/1.1; +https://openai.com/gptbot)'), 403);
+        assert.equal(await ua('Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'), 200);
+        assert.equal(await ua('Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)'), 200);
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});

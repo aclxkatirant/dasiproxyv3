@@ -27,6 +27,7 @@ const ENV_SECRETS = {
 const DEFAULTS = {
     hotDomainDetect: true,
     enableAccessLogs: true,
+    accessLogRetentionDays: 14,
     enablePriorityByTraffic: false,
     priorityEvaluateIntervalDays: 30,
     priorityTopCount: 10,
@@ -142,6 +143,7 @@ const discordWebhook = (field, v) => {
 const WRITABLE = {
     hotDomainDetect: bool,
     enableAccessLogs: bool,
+    accessLogRetentionDays: int(0, 3650),
     enablePriorityByTraffic: bool,
     priorityEvaluateIntervalDays: int(1, 365),
     priorityTopCount: int(1, 1000),
