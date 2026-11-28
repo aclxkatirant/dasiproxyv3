@@ -1,140 +1,220 @@
-const fs = require('fs');
-const path = require('path');
-const readline = require('readline');
+'use strict';
+
+// Interactive (or non-interactive) setup wizard. Prompts and messages are
+// Turkish (locales/tr.json); safe to re-run: empty answers keep current
+// values. Secrets go to secrets.json (0600), never to config.json.
+
 const https = require('https');
+const crypto = require('crypto');
+const path = require('path');
+const { t } = require('./src/i18n');
+const { createSettings, ValidationError } = require('./src/config/settings');
+const { hashPassword, hashPasswordSync, passwordProblem } = require('./src/admin/password');
+const { generateApiKey } = require('./src/sessions/api');
+const { canonicalIp } = require('./src/security/ip');
+const { openTty, readLine, readStdinLine } = require('./src/cli/prompt');
 
-const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout
-});
-
-const ask = (query) => new Promise(resolve => rl.question(query, resolve));
-
-const getPublicIp = () => {
-    return new Promise((resolve) => {
-        https.get('https://api.ipify.org', (res) => {
-            let data = '';
-            res.on('data', chunk => data += chunk);
-            res.on('end', () => resolve(data.trim()));
-        }).on('error', () => {
-            console.log('Public IP otomatik alınamadı.');
-            resolve('');
-        });
-    });
-};
-
-const validateDiscordWebhook = (webhookUrl) => {
-    return new Promise((resolve) => {
-        const code = Math.floor(100000 + Math.random() * 900000).toString();
-        const payload = JSON.stringify({
-            content: `Dasiiproxy doğrulama kodunuz: **${code}**`
-        });
-
-        const url = new URL(webhookUrl);
-        const options = {
-            hostname: url.hostname,
-            path: url.pathname,
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Content-Length': Buffer.byteLength(payload)
-            }
-        };
-
-        const req = https.request(options, (res) => {
-            if (res.statusCode >= 200 && res.statusCode < 300) {
-                resolve({ success: true, code });
-            } else {
-                resolve({ success: false });
-            }
-        });
-
-        req.on('error', (error) => {
-            console.error('Webhook bağlantı hatası:', error.message);
-            resolve({ success: false });
-        });
-
-        req.write(payload);
-        req.end();
-    });
-};
-
-async function main() {
-    console.log('--- Dasiiproxy Yapılandırma ---');
-    console.log('Bu aşamada config.json dosyanız oluşturulacaktır.\n');
-
-    const configPath = path.join(__dirname, 'config.json');
-    let config = {};
-    if (fs.existsSync(configPath)) {
-        try {
-            config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-        } catch (e) {
-            console.error('Mevcut config.json okunamadı, varsayılanlar kullanılacak.');
-        }
+function parseArgs(argv) {
+    const opts = { whitelist: [] };
+    for (let i = 0; i < argv.length; i++) {
+        const a = argv[i];
+        if (a === '--help' || a === '-h') opts.help = true;
+        else if (a === '--non-interactive') opts.nonInteractive = true;
+        else if (a === '--password-stdin') opts.passwordStdin = true;
+        else if (a === '--webhook') opts.webhook = argv[++i];
+        else if (a === '--block-ai-bots') opts.blockAIBots = true;
+        else if (a === '--no-access-logs') opts.accessLogs = false;
+        else if (a === '--whitelist') opts.whitelist.push(...String(argv[++i] || '').split(','));
+        else if (a === '--gen-key') opts.genKey = true;
+        else throw new Error(`unknown option: ${a}`);
     }
-
-    const ansHotDomain = await ask(`Anlık Host Güncellemesi (domain eklediğinizde restartsız yansır) (E/h) [varsayılan: ${config.hotDomainDetect !== false ? 'E' : 'h'}]: `);
-    config.hotDomainDetect = ansHotDomain.toLowerCase() === 'h' ? false : true;
-
-    const ansLogs = await ask(`Erişim Logları tutulsun mu? (E/h) [varsayılan: ${config.enableAccessLogs !== false ? 'E' : 'h'}]: `);
-    config.enableAccessLogs = ansLogs.toLowerCase() === 'h' ? false : true;
-
-    const ansTraffic = await ask(`Trafiğe bağlı yönlendirme aktif edilsin mi? (E/h) [varsayılan: ${config.enablePriorityByTraffic !== false ? 'E' : 'h'}]: `);
-    config.enablePriorityByTraffic = ansTraffic.toLowerCase() === 'h' ? false : true;
-
-    let ansPass = await ask(`Dashboard şifresi belirleyin (Boş bırakırsanız mevcut şifre korunur): `);
-    if (ansPass.trim()) {
-        config.dashboardPassword = ansPass.trim();
-    }
-
-    const ansAIBots = await ask(`AI botları engellensin mi? (e/H) [varsayılan: ${config.blockAIBots ? 'e' : 'H'}]: `);
-    config.blockAIBots = ansAIBots.toLowerCase() === 'e' ? true : false;
-
-    const ansStaticPages = await ask(`Statik HTTP Response (varsayılan statik sayfalar) aktif edilsin mi? (E/h) [varsayılan: ${config.preferDefaultStaticPages !== false ? 'E' : 'h'}]: `);
-    config.preferDefaultStaticPages = ansStaticPages.toLowerCase() === 'h' ? false : true;
-
-    const ansIps = await ask('Önden whitelist eklenecek IP adresleri (virgülle ayırın, boş bırakabilirsiniz): ');
-    if (ansIps.trim()) {
-        const ips = ansIps.split(',').map(ip => ip.trim()).filter(ip => ip);
-        config.ipWhitelist = [...new Set([...(config.ipWhitelist || []), ...ips])];
-    }
-
-    while (true) {
-        const ansWebhook = await ask('Discord Webhook linki (Kullanmak istemiyorsanız boş bırakın): ');
-        if (!ansWebhook.trim()) {
-            break;
-        }
-
-        console.log('Webhook adresine doğrulama kodu gönderiliyor...');
-        const result = await validateDiscordWebhook(ansWebhook.trim());
-
-        if (result.success) {
-            const enteredCode = await ask('Discord\'a gönderilen 6 haneli kodu girin: ');
-            if (enteredCode.trim() === result.code) {
-                console.log('Webhook başarıyla doğrulandı!');
-                config.discordWebhook = ansWebhook.trim();
-                break;
-            } else {
-                console.log('Hatalı kod! Webhook kaydedilmedi. Lütfen tekrar deneyin.');
-            }
-        } else {
-            console.log('Webhook adresine mesaj gönderilemedi. Geçerli bir link olduğundan emin olun.');
-        }
-    }
-
-    console.log('Sunucu Public IP adresi alınıyor...');
-    const ip = await getPublicIp();
-    if (ip) {
-        console.log(`Sunucu IP adresi bulundu: ${ip}`);
-        config.serverPublicIp = ip;
-    }
-
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 4));
-    console.log('Yapılandırma başarıyla tamamlandı');
-    rl.close();
+    return opts;
 }
 
-main().catch(err => {
-    console.error('Yapılandırma sırasında hata:', err);
-    process.exit(1);
-});
+function getPublicIp() {
+    return new Promise((resolve) => {
+        const req = https.get('https://api.ipify.org', { timeout: 5000 }, (res) => {
+            let data = '';
+            res.on('data', (c) => (data += c));
+            res.on('end', () => {
+                const ip = canonicalIp(data.trim());
+                resolve(ip && !ip.includes(':') ? ip : '');
+            });
+        });
+        req.on('timeout', () => req.destroy());
+        req.on('error', () => resolve(''));
+    });
+}
+
+// Sends a code to the webhook; the URL (including any ?thread_id=) is used
+// as given after validation.
+function sendWebhookCode(webhookUrl) {
+    const code = String(crypto.randomInt(100000, 1000000));
+    const payload = JSON.stringify({ content: t('setup.webhookCodeMessage', { code }) });
+    return new Promise((resolve) => {
+        const req = https.request(webhookUrl, {
+            method: 'POST',
+            timeout: 10000,
+            headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+        });
+        req.on('response', (res) => {
+            res.resume();
+            resolve(res.statusCode >= 200 && res.statusCode < 300 ? code : null);
+        });
+        req.on('timeout', () => req.destroy());
+        req.on('error', () => resolve(null));
+        req.end(payload);
+    });
+}
+
+async function main(argv) {
+    const opts = parseArgs(argv);
+    if (opts.help) {
+        console.log(t('setup.help'));
+        return 0;
+    }
+    const dataDir = process.env.DASIIPROXY_DATA_DIR || __dirname;
+    const settings = createSettings({ dataDir, hashLegacyPassword: hashPasswordSync });
+    settings.load();
+    const cur = settings.get();
+
+    const input = opts.nonInteractive ? null : openTty();
+    if (!opts.nonInteractive && !input) {
+        console.log(t('setup.noTty'));
+        return 1;
+    }
+    const ask = (q) => readLine(input, q);
+    const yn = async (key, current) => {
+        const ans = (await ask(t(key, { current: current ? t('setup.yes') : t('setup.no') }))).trim().toLocaleLowerCase('tr-TR');
+        if (ans === '') return current;
+        return ans === 'e' || ans === 'evet' || ans === 'y';
+    };
+
+    console.log(t('setup.title'));
+    console.log(t('setup.intro', { dir: path.resolve(dataDir) }));
+
+    const patch = {};
+    if (opts.nonInteractive) {
+        if (opts.blockAIBots) patch.blockAIBots = true;
+        if (opts.accessLogs === false) patch.enableAccessLogs = false;
+    } else {
+        patch.hotDomainDetect = await yn('setup.hotDomain', cur.hotDomainDetect !== false);
+        patch.enableAccessLogs = await yn('setup.accessLogs', cur.enableAccessLogs !== false);
+        patch.blockAIBots = await yn('setup.aiBots', Boolean(cur.blockAIBots));
+        patch.preferDefaultStaticPages = await yn('setup.staticPages', cur.preferDefaultStaticPages !== false);
+    }
+
+    // ---- dashboard password ----
+    let password = null;
+    if (opts.passwordStdin) password = await readStdinLine();
+    else if (process.env.DASIIPROXY_ADMIN_PASSWORD) password = process.env.DASIIPROXY_ADMIN_PASSWORD;
+    else if (!opts.nonInteractive) {
+        const change = cur.dashboardPasswordHash ? await yn('setup.passwordKeep', false) : true;
+        while (change) {
+            const first = await readLine(input, t('cli.passwordPrompt'), { hidden: true });
+            if (!first && cur.dashboardPasswordHash) break;
+            const problem = passwordProblem(first);
+            if (problem) {
+                console.log(t('cli.passwordWeak', { reason: t(problem) }));
+                continue;
+            }
+            const second = await readLine(input, t('cli.passwordConfirm'), { hidden: true });
+            if (first !== second) {
+                console.log(t('cli.passwordMismatch'));
+                continue;
+            }
+            password = first;
+            break;
+        }
+    }
+    if (password !== null) {
+        const problem = passwordProblem(password);
+        if (problem) {
+            console.log(t('cli.passwordWeak', { reason: t(problem) }));
+            return 1;
+        }
+        settings.setSecret('dashboardPasswordHash', await hashPassword(password));
+        console.log(t('cli.passwordSaved'));
+    }
+
+    // ---- whitelist ----
+    let extraIps = opts.whitelist;
+    if (!opts.nonInteractive) extraIps = extraIps.concat((await ask(t('setup.whitelist'))).split(','));
+    const ips = [];
+    for (const raw of extraIps.map((s) => s.trim()).filter(Boolean)) {
+        const ip = canonicalIp(raw);
+        if (ip) ips.push(ip);
+        else console.log(t('setup.invalidIp', { ip: raw }));
+    }
+    if (ips.length) patch.ipWhitelist = Array.from(new Set([...cur.ipWhitelist, ...ips]));
+
+    // ---- Discord webhook ----
+    if (opts.webhook) {
+        patch.discordWebhook = opts.webhook;
+    } else if (!opts.nonInteractive) {
+        for (;;) {
+            const url = (await ask(t('setup.webhook'))).trim();
+            if (!url) break;
+            try {
+                settings.update({ discordWebhook: url }); // validates host/scheme; reverted below if unverified
+            } catch (e) {
+                if (!(e instanceof ValidationError)) throw e;
+                console.log(t('setup.webhookInvalid'));
+                continue;
+            }
+            const clean = settings.get().discordWebhook;
+            settings.update({ discordWebhook: cur.discordWebhook || '' });
+            console.log(t('setup.webhookSending'));
+            const code = await sendWebhookCode(clean);
+            if (!code) {
+                console.log(t('setup.webhookFailed'));
+                continue;
+            }
+            const entered = (await ask(t('setup.webhookCode'))).trim();
+            if (entered === code) {
+                patch.discordWebhook = clean;
+                console.log(t('setup.webhookOk'));
+                break;
+            }
+            console.log(t('setup.webhookWrongCode'));
+        }
+    }
+
+    // ---- dpsession API key ----
+    const wantKey = opts.genKey || (!opts.nonInteractive && (await yn('setup.genKey', false)));
+    if (wantKey) {
+        const key = generateApiKey();
+        settings.setSecret('dpSessionApiKey', key);
+        console.log(t('cli.keyGenerated', { key }));
+    }
+
+    // ---- public IP ----
+    if (!cur.serverPublicIp) {
+        console.log(t('setup.detectingIp'));
+        const ip = await getPublicIp();
+        if (ip) {
+            patch.serverPublicIp = ip;
+            console.log(t('setup.ipFound', { ip }));
+        } else {
+            console.log(t('setup.ipNotFound'));
+        }
+    }
+
+    settings.update(patch);
+    if (!settings.get().dashboardPasswordHash) console.log(t('setup.noPassword'));
+    console.log(t('setup.done'));
+    if (input && input !== process.stdin) input.destroy();
+    return 0;
+}
+
+if (require.main === module) {
+    main(process.argv.slice(2)).then(
+        (code) => process.exit(code),
+        (err) => {
+            console.error(t('setup.failed', { error: err.message }));
+            process.exit(1);
+        }
+    );
+}
+
+module.exports = { main, parseArgs };

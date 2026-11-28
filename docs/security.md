@@ -1,0 +1,77 @@
+# Security model and hardening checklist
+
+dasiiproxy is designed to sit **behind Cloudflare**. Its protections assume
+that the only way to reach the origin is through Cloudflare (or a Cloudflare
+Tunnel). This page explains what dasiiproxy trusts and what you must do on
+the server.
+
+## What dasiiproxy trusts
+
+| Peer (TCP source address) | Client IP taken from | Counts as "via Cloudflare" |
+|---|---|---|
+| A Cloudflare edge address (bundled list, refreshed daily from cloudflare.com/ips-v4 and /ips-v6) | `CF-Connecting-IP` | yes |
+| An address in `cloudflareTunnelProxies` (e.g. `127.0.0.1` for a local `cloudflared`) | `CF-Connecting-IP` | yes |
+| An address in `trustedProxies` (e.g. nginx in front of dasiiproxy) | last `X-Forwarded-For` hop; `CF-Connecting-IP` only if that hop is a Cloudflare edge | only if the hop is Cloudflare |
+| Anything else | the socket address; all forwarding headers ignored | no |
+
+With `requireCloudflare: true` (the default), every request that is not "via
+Cloudflare" gets 403, for HTTP and WebSocket alike. Set it to `false` only for
+setups without Cloudflare; then forwarding headers from unknown peers are still
+ignored, so bans and rate limits apply to the real peer.
+
+A bare `cf-ray` header proves nothing and is not used for trust decisions.
+
+## Checklist
+
+1. **Firewall the origin to Cloudflare.** Allow inbound 80/443 only from the
+   ranges at <https://www.cloudflare.com/ips/>, or use a Cloudflare Tunnel and
+   close 80/443 entirely. Example with `ufw`:
+
+   ```bash
+   for net in $(curl -fsS https://www.cloudflare.com/ips-v4) $(curl -fsS https://www.cloudflare.com/ips-v6); do
+       ufw allow proto tcp from "$net" to any port 80,443
+   done
+   ufw deny 80/tcp && ufw deny 443/tcp
+   ```
+
+   Re-run it when Cloudflare publishes new ranges. dasiiproxy itself also
+   rejects non-Cloudflare peers, but the firewall stops the traffic before it
+   costs CPU.
+
+2. **Cloudflare Tunnel.** If `cloudflared` runs on the same host and connects
+   to `http://127.0.0.1:80`, add `"cloudflareTunnelProxies": ["127.0.0.1"]`.
+   Do **not** put a generic proxy there; use `trustedProxies` for nginx or a
+   load balancer.
+
+3. **Keep the dashboard private.** It listens on `127.0.0.1:8081` by default.
+   Reach it with an SSH tunnel (`ssh -L 8081:127.0.0.1:8081 server`) or route
+   a dedicated hostname to it through dasiiproxy and Cloudflare (HTTPS). Only
+   change `dashboardHost` if you understand the exposure.
+
+4. **Set a strong dashboard password and enable 2FA.** Run
+   `node bin/dasiiproxy.js set-password` (12+ characters). Enable TOTP under
+   Ayarlar. Login is throttled per IP (5 failures / 15 min) and for the whole
+   account (20 failures / 15 min). During an account lock, logins from
+   loopback or whitelisted IPs still work: that is the admin's way back in.
+
+5. **Secrets.** Secrets live in `secrets.json` (mode 0600) in the data
+   directory, never in `config.json`. You can supply them through
+   `DASIIPROXY_CF_API_TOKEN`, `DASIIPROXY_DISCORD_WEBHOOK` and
+   `DASIIPROXY_DPSESSION_API_KEY` instead. The admin API never returns them.
+
+6. **Run unprivileged.** `install.sh` creates a `dasiiproxy` system user and a
+   systemd unit that only has `CAP_NET_BIND_SERVICE`, a read-only code
+   directory and a writable data directory (`/var/lib/dasiiproxy`).
+
+7. **Cloudflare SSL mode.** Use "Full (strict)" with a Cloudflare Origin
+   Certificate once the HTTPS listener ships; until then traffic between
+   Cloudflare and the origin is plain HTTP, so keep the origin firewalled.
+
+8. **dpsession API.** Off by default. It needs `dpSessionApiDomain` and a key
+   of at least 32 random bytes (`node bin/dasiiproxy.js gen-key`). The key is
+   sent as `Authorization: Bearer <key>`, never in the URL.
+
+## Reporting vulnerabilities
+
+See `SECURITY.md` (added with the documentation phase). Until then, open a
+private security advisory on the GitHub repository.

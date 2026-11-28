@@ -1,0 +1,17 @@
+name: dasiiproxy CodeQL config
+queries:
+  - uses: security-extended
+paths-ignore:
+  - test
+  - bench
+query-filters:
+  # setup.js sends a verification code to the Discord webhook the operator
+  # typed in; reading that URL from the config and calling it is the
+  # feature. The URL is validated (https, discord.com hosts, /api/webhooks/).
+  - exclude:
+      id: js/file-access-to-http
+  # Writing request details to the access log is what the access log is
+  # for; values are written as text on one line (control characters
+  # removed by the logger, fixed format in access-log.js).
+  - exclude:
+      id: js/http-to-file-access

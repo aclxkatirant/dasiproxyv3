@@ -141,3 +141,20 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+# dasiiproxy runtime state (never commit)
+/dpsessions.json
+/visit_stats.json
+/priority_sites.json
+/secrets.json
+/data/
+/cloudflare-ips.json
+/config.json
+/vhosts.json
+/blacklist.json
+/logs/
+
+# local tool state
+/.omc/
+/.claude/
+/stats.json
+/audit.log

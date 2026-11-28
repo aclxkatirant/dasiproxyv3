@@ -1,0 +1,263 @@
+'use strict';
+
+// Operations behind the CLI: status, routes, bans, backup/restore and the
+// v2 -> v3 migration. They work on the data directory directly; a running
+// server picks file changes up through hot reload or `systemctl reload`.
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const http = require('http');
+const { createSettings } = require('../config/settings');
+const { createVhostStore, normalizeHost, parsePort } = require('../config/vhosts');
+const { createBanStore, normalizeTarget } = require('../security/bans');
+const { hashPasswordSync } = require('../admin/password');
+const { writeFileAtomicSync } = require('../util/atomic-write');
+const { createLogger } = require('../logging/logger');
+const { version } = require('../../package.json');
+
+const quiet = createLogger({ silent: true });
+
+// Files that make up an install's state. secrets.json is included in
+// backups, so backup files are written with mode 0600.
+const STATE_FILES = ['config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json'];
+const V2_DROPPED = ['visit_stats.json', 'priority_sites.json']; // ATR state; ATR was removed in v3
+
+const BACKUP_MAGIC = 'dasiiproxy-backup';
+
+function settingsFor(dataDir) {
+    const s = createSettings({ dataDir, hashLegacyPassword: hashPasswordSync, log: quiet });
+    s.load();
+    return s;
+}
+
+function readJsonFile(file) {
+    try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+        if (e.code === 'ENOENT') return undefined;
+        throw new Error(`${path.basename(file)}: ${e.message}`);
+    }
+}
+
+function probe(port) {
+    return new Promise((resolve) => {
+        const req = http.get({ host: '127.0.0.1', port, path: '/healthz', timeout: 1500 }, (res) => {
+            res.resume();
+            resolve(res.statusCode === 200);
+        });
+        req.on('timeout', () => req.destroy());
+        req.on('error', () => resolve(false));
+    });
+}
+
+async function status(dataDir) {
+    const settings = settingsFor(dataDir);
+    const c = settings.get();
+    const vhosts = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+    vhosts.load();
+    const bans = createBanStore({ file: path.join(dataDir, 'blacklist.json'), log: quiet });
+    bans.load();
+    return {
+        version,
+        dataDir: path.resolve(dataDir),
+        running: await probe(c.dashboardPort),
+        dashboard: `${c.dashboardHost}:${c.dashboardPort}`,
+        routes: vhosts.size(),
+        bans: bans.size(),
+        passwordSet: Boolean(c.dashboardPasswordHash),
+        twoFactor: Boolean(c.totpSecret),
+        requireCloudflare: c.requireCloudflare !== false,
+        wafMode: c.wafMode,
+    };
+}
+
+function addRoute(dataDir, domain, port) {
+    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+    store.load();
+    const r = store.set(domain, port);
+    if (!r.ok) return r;
+    store.save();
+    return r;
+}
+
+function removeRoute(dataDir, domain) {
+    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+    store.load();
+    const ok = store.remove(domain);
+    if (ok) store.save();
+    return ok;
+}
+
+async function ban(dataDir, target, { minutes = 0, reason = 'manual' } = {}) {
+    const store = createBanStore({ file: path.join(dataDir, 'blacklist.json'), log: quiet });
+    store.load();
+    const entry = store.ban(target, { source: 'manual', reason, durationMs: minutes > 0 ? minutes * 60000 : null });
+    await store.flush();
+    return entry;
+}
+
+async function unban(dataDir, target) {
+    const store = createBanStore({ file: path.join(dataDir, 'blacklist.json'), log: quiet });
+    store.load();
+    const ok = store.remove(target);
+    await store.flush();
+    return ok;
+}
+
+// ---- backup / restore ----
+// Format: { magic, version, createdAt, files: { name: content } } as JSON.
+// With a passphrase the JSON is sealed with AES-256-GCM, key from scrypt.
+
+function seal(plain, passphrase) {
+    const salt = crypto.randomBytes(16);
+    const iv = crypto.randomBytes(12);
+    const key = crypto.scryptSync(passphrase, salt, 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+    return JSON.stringify({
+        magic: BACKUP_MAGIC,
+        encrypted: true,
+        kdf: 'scrypt',
+        salt: salt.toString('base64'),
+        iv: iv.toString('base64'),
+        tag: cipher.getAuthTag().toString('base64'),
+        data: data.toString('base64'),
+    });
+}
+
+function unseal(obj, passphrase) {
+    if (!passphrase) throw Object.assign(new Error('passphrase required'), { code: 'PASSPHRASE' });
+    const key = crypto.scryptSync(passphrase, Buffer.from(obj.salt, 'base64'), 32, { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(obj.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(obj.tag, 'base64'));
+    try {
+        return Buffer.concat([decipher.update(Buffer.from(obj.data, 'base64')), decipher.final()]).toString('utf8');
+    } catch {
+        throw Object.assign(new Error('wrong passphrase or damaged file'), { code: 'DECRYPT' });
+    }
+}
+
+function stamp(d = new Date()) {
+    return d.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+}
+
+function createBackup(dataDir, { out, passphrase } = {}) {
+    const files = {};
+    for (const name of STATE_FILES) {
+        const p = path.join(dataDir, name);
+        if (fs.existsSync(p)) files[name] = fs.readFileSync(p, 'utf8');
+    }
+    const plain = JSON.stringify({ magic: BACKUP_MAGIC, version, createdAt: new Date().toISOString(), files });
+    const target = out || path.join(dataDir, 'backups', `dasiiproxy-${stamp()}.json`);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    writeFileAtomicSync(target, passphrase ? seal(plain, passphrase) : plain, { mode: 0o600 });
+    return { file: target, files: Object.keys(files), encrypted: Boolean(passphrase) };
+}
+
+function readBackup(file, passphrase) {
+    let obj = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!obj || obj.magic !== BACKUP_MAGIC) throw Object.assign(new Error('not a dasiiproxy backup'), { code: 'FORMAT' });
+    if (obj.encrypted) obj = JSON.parse(unseal(obj, passphrase));
+    if (!obj.files || typeof obj.files !== 'object') throw Object.assign(new Error('not a dasiiproxy backup'), { code: 'FORMAT' });
+    for (const [name, content] of Object.entries(obj.files)) {
+        if (!STATE_FILES.includes(name) || typeof content !== 'string') {
+            throw Object.assign(new Error(`unexpected file in backup: ${name}`), { code: 'FORMAT' });
+        }
+        JSON.parse(content); // every state file must be valid JSON
+    }
+    return obj;
+}
+
+// Restores a backup; the current state is backed up first.
+function restoreBackup(dataDir, file, { passphrase } = {}) {
+    const obj = readBackup(file, passphrase);
+    const safety = createBackup(dataDir, { out: path.join(dataDir, 'backups', `before-restore-${stamp()}.json`) });
+    for (const [name, content] of Object.entries(obj.files)) {
+        writeFileAtomicSync(path.join(dataDir, name), content, { mode: 0o600 });
+    }
+    return { restored: Object.keys(obj.files), safetyBackup: safety.file, from: obj.version };
+}
+
+// ---- v2 -> v3 migration ----
+// Reads v2 files from `from` (default: the data dir itself), converts them
+// and writes v3 files into the data dir. Always backs up first; --dry-run
+// only reports. Returns a report object (also written as JSON).
+function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
+    const report = { from: path.resolve(from), to: path.resolve(dataDir), dryRun, version, steps: [], warnings: [] };
+    const step = (file, action, detail) => report.steps.push({ file, action, ...detail });
+
+    const v2config = readJsonFile(path.join(from, 'config.json'));
+    const v2vhosts = readJsonFile(path.join(from, 'vhosts.json'));
+    const v2bans = readJsonFile(path.join(from, 'blacklist.json'));
+    const v2sessions = readJsonFile(path.join(from, 'dpsessions.json'));
+
+    // vhosts: validate every entry; keep the valid ones.
+    const vhosts = {};
+    let badRoutes = 0;
+    if (v2vhosts && typeof v2vhosts === 'object') {
+        for (const [domain, value] of Object.entries(v2vhosts)) {
+            const host = normalizeHost(domain);
+            const port = value && typeof value === 'object' ? parsePort(value.port) : parsePort(value);
+            if (!host || port === null) {
+                badRoutes++;
+                report.warnings.push({ code: 'route.invalid', domain: String(domain).slice(0, 253) });
+                continue;
+            }
+            vhosts[host] = value && typeof value === 'object' ? value : String(port);
+        }
+    }
+    step('vhosts.json', v2vhosts === undefined ? 'missing' : 'converted', { kept: Object.keys(vhosts).length, dropped: badRoutes });
+
+    // blacklist: plain v2 IP list or v3 entries.
+    const bans = [];
+    let badBans = 0;
+    if (Array.isArray(v2bans)) {
+        for (const item of v2bans) {
+            const target = normalizeTarget(typeof item === 'string' ? item : item && item.target);
+            if (!target) {
+                badBans++;
+                continue;
+            }
+            bans.push(typeof item === 'object' ? { ...item, target } : { target, reason: 'v2 import', source: 'manual', createdAt: Date.now(), expiresAt: null });
+        }
+    }
+    step('blacklist.json', v2bans === undefined ? 'missing' : 'converted', { kept: bans.length, dropped: badBans });
+
+    let sessions = 0;
+    if (v2sessions && typeof v2sessions === 'object' && !Array.isArray(v2sessions)) sessions = Object.keys(v2sessions).length;
+    step('dpsessions.json', v2sessions === undefined ? 'missing' : 'copied', { count: sessions });
+
+    if (v2config && typeof v2config === 'object') {
+        const secretKeys = ['dashboardPassword', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook'].filter((k) => v2config[k]);
+        step('config.json', 'converted', { secretsMoved: secretKeys, passwordHashed: Boolean(v2config.dashboardPassword) });
+        const atr = ['enablePriorityByTraffic', 'priorityEvaluateIntervalDays', 'priorityTopCount', 'highTrafficThresholdRequestsPerWindow'].filter((k) => k in v2config);
+        if (atr.length) report.warnings.push({ code: 'atr.removed', keys: atr });
+    } else step('config.json', 'missing', {});
+
+    for (const name of V2_DROPPED) {
+        if (fs.existsSync(path.join(from, name))) step(name, 'dropped', { reason: 'atr.removed' });
+    }
+
+    if (dryRun) return report;
+
+    report.backup = createBackup(dataDir, { out: path.join(dataDir, 'backups', `before-migrate-${stamp()}.json`) }).file;
+    fs.mkdirSync(dataDir, { recursive: true });
+    if (v2config && path.resolve(from) !== path.resolve(dataDir)) {
+        writeFileAtomicSync(path.join(dataDir, 'config.json'), JSON.stringify(v2config, null, 2), { mode: 0o600 });
+    }
+    // Loading settings performs the config migration: secrets move to
+    // secrets.json (0600) and a plaintext password becomes a scrypt hash.
+    settingsFor(dataDir);
+    if (v2vhosts !== undefined) writeFileAtomicSync(path.join(dataDir, 'vhosts.json'), JSON.stringify(vhosts, null, 2));
+    if (v2bans !== undefined) writeFileAtomicSync(path.join(dataDir, 'blacklist.json'), JSON.stringify(bans, null, 2));
+    if (v2sessions !== undefined && path.resolve(from) !== path.resolve(dataDir)) {
+        writeFileAtomicSync(path.join(dataDir, 'dpsessions.json'), JSON.stringify(v2sessions));
+    }
+    const reportFile = path.join(dataDir, `migration-report-${stamp()}.json`);
+    writeFileAtomicSync(reportFile, JSON.stringify(report, null, 2));
+    report.reportFile = reportFile;
+    return report;
+}
+
+module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, STATE_FILES };

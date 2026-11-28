@@ -1,0 +1,73 @@
+'use strict';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const { startApp, request } = require('./helpers');
+
+const ROOT = path.join(__dirname, '..');
+const html = fs.readFileSync(path.join(ROOT, 'dashboard.html'), 'utf8');
+const js = fs.readFileSync(path.join(ROOT, 'public', 'dashboard.js'), 'utf8');
+
+test('dashboard.html has no inline styles, scripts, event handlers or third-party URLs', () => {
+    assert.doesNotMatch(html, /\sstyle\s*=/i, 'inline style attribute');
+    assert.doesNotMatch(html, /<style[\s>]/i, 'inline style block');
+    assert.doesNotMatch(html, /https?:\/\/(?!www\.w3\.org)/i, 'third-party URL');
+    assert.match(html, /<html lang="tr"/);
+    const scripts = html.match(/<script\b[^>]*>/gi) || [];
+    for (const tag of scripts) assert.match(tag, /\ssrc="\/assets\//, `inline script: ${tag}`);
+    assert.doesNotMatch(html, /<script\b[^>]*>[^<\s]/i, 'script tag with inline body');
+    assert.doesNotMatch(html, /\son[a-z]+\s*=/i, 'inline event handler attribute');
+    assert.doesNotMatch(html, /javascript:/i);
+});
+
+test('dashboard.js never writes HTML strings into the DOM', () => {
+    for (const sink of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function']) {
+        assert.equal(js.includes(sink), false, `forbidden sink in dashboard.js: ${sink}`);
+    }
+});
+
+test('no CSS text-transform on Turkish UI text', () => {
+    const css = fs.readFileSync(path.join(ROOT, 'public', 'dashboard.css'), 'utf8');
+    assert.doesNotMatch(css, /text-transform\s*:\s*(lowercase|uppercase)/);
+});
+
+test('every ui.* key used by dashboard.js exists in tr.json', () => {
+    const dict = JSON.parse(fs.readFileSync(path.join(ROOT, 'locales', 'tr.json'), 'utf8'));
+    const keys = new Set([...js.matchAll(/t\('(ui\.[a-zA-Z.]+)'/g)].map((m) => m[1]));
+    assert.ok(keys.size > 20);
+    for (const key of keys) {
+        const v = key.split('.').reduce((n, k) => (n ? n[k] : undefined), dict);
+        assert.equal(typeof v, 'string', `missing locale key ${key}`);
+    }
+});
+
+let ctx;
+before(async () => {
+    ctx = await startApp();
+});
+after(async () => ctx.close());
+
+test('the page is served with a strict script CSP and security headers', async () => {
+    const res = await request(ctx.ports.dashboard, { path: '/' });
+    assert.equal(res.status, 200);
+    const csp = res.headers['content-security-policy'];
+    const scriptSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src'));
+    assert.equal(scriptSrc, "script-src 'self'");
+    const styleSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('style-src'));
+    assert.equal(styleSrc, "style-src 'self'");
+    assert.doesNotMatch(csp, /https?:/, 'no third-party origins');
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(res.headers['x-content-type-options'], 'nosniff');
+    assert.equal(res.headers['x-frame-options'], 'DENY');
+});
+
+test('static assets are served; anything else is 404', async () => {
+    for (const p of ['/assets/dashboard.js', '/assets/dashboard.css', '/assets/tr.json', '/assets/icon.svg']) {
+        assert.equal((await request(ctx.ports.dashboard, { path: p })).status, 200, p);
+    }
+    for (const p of ['/assets/../config.json', '/config.json', '/secrets.json', '/classic', '/assets/x.js']) {
+        assert.equal((await request(ctx.ports.dashboard, { path: p })).status, 404, p);
+    }
+});
