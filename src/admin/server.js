@@ -7,6 +7,7 @@
 const http = require('http');
 const os = require('os');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
@@ -49,6 +50,7 @@ const AUDIT_EVENTS = {
     'POST /api/v1/workers/restart': 'workers.restarted',
     'POST /api/v1/certs': 'certs.imported',
     'POST /api/v1/tokens': 'tokens.created',
+    'POST /api/setup': 'setup.completed',
     'POST /api/v1/config/apply': 'config.applied',
     'POST /api/v1/tokens/revoke': 'tokens.revoked',
     'POST /api/v1/cloudflare/bans/sync': 'cloudflare.banSync',
@@ -237,7 +239,68 @@ function createDashboardServer(deps) {
     }
 
     // ---- route handlers: (ctx) => result object or throw HttpError ----
+    // First-run wizard: while no password is set, POST /api/setup with the
+    // one-time code from <dataDir>/setup-token sets the password (and
+    // optionally the time zone and the first route) and logs in.
+    function setupCode() {
+        if (!deps.setupTokenFile) return null;
+        try {
+            return fs.readFileSync(deps.setupTokenFile, 'utf8').trim() || null;
+        } catch {
+            return null;
+        }
+    }
+
     const publicRoutes = {
+        'GET /api/setup': () => ({ needed: !cfg().dashboardPasswordHash, codeFile: !cfg().dashboardPasswordHash && deps.setupTokenFile ? path.basename(deps.setupTokenFile) : null }),
+        'POST /api/setup': async ({ req, res, ip }) => {
+            if (cfg().dashboardPasswordHash) throw new HttpError(409, 'setup.done', t('errors.setup_done'));
+            const wait = auth.lockedFor(ip, { exempt: false });
+            if (wait > 0) throw new HttpError(429, 'auth.locked', t('auth.tooManyAttempts', { minutes: Math.ceil(wait / 60000) }));
+            const ticket = auth.reserveAttempt(ip);
+            const body = await readBody(req);
+            const code = setupCode();
+            const given = Buffer.from(String(body.code || ''));
+            const want = Buffer.from(code || '');
+            // Constant-time compare; no code file means the wizard is closed.
+            const ok = Boolean(code) && given.length === want.length && crypto.timingSafeEqual(given, want);
+            if (!ok) {
+                log.warn('[SETUP] wrong setup code from', ip);
+                throw new HttpError(401, 'setup.code', t('errors.setup_code'));
+            }
+            const problem = passwordProblem(body.password);
+            if (problem) {
+                auth.releaseAttempt(ticket);
+                throw new HttpError(400, 'password.weak', t('cli.passwordWeak', { reason: t(problem) }));
+            }
+            const patch = {};
+            if (body.timezone !== undefined && body.timezone !== '') patch.timezone = body.timezone;
+            if (Object.keys(patch).length) {
+                try {
+                    settings.update(patch);
+                } catch (e) {
+                    auth.releaseAttempt(ticket);
+                    throw new HttpError(400, 'setup.timezone', t('errors.setup_timezone'));
+                }
+            }
+            if (body.route && body.route.domain) {
+                const r = vhosts.set(body.route.domain, body.route.port);
+                if (!r.ok) {
+                    auth.releaseAttempt(ticket);
+                    throw new HttpError(400, 'setup.route', t('errors.setup_route'));
+                }
+                vhosts.save();
+                if (deps.onVhostAdded) deps.onVhostAdded(r.host);
+            }
+            settings.setSecret('dashboardPasswordHash', await hashPassword(body.password));
+            fs.rmSync(deps.setupTokenFile, { force: true });
+            auth.releaseAttempt(ticket);
+            auth.recordSuccess(ip);
+            const { token, session } = auth.createSession();
+            res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
+            log.info('[SETUP] first-run setup completed from', ip);
+            return { success: true, csrfToken: session.csrf };
+        },
         'GET /api/session': ({ session }) => ({
             authenticated: Boolean(session),
             csrfToken: session ? session.csrf : null,

@@ -21,7 +21,13 @@ const bearer = (ctx, token, method, p, body) => request(ctx.ports.dashboard, { m
 test('safe lookup: internal addresses are refused for outbound webhooks', () => {
     const { isPublicAddress } = require('../src/util/safe-lookup');
     for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPublicAddress(a), false, a);
+    for (const a of ['::ffff:7f00:1', '::127.0.0.1', '2002:7f00:1::', '2001:0:7f00:1::', '[::1]']) assert.equal(isPublicAddress(a), false, a);
     for (const a of ['93.184.216.34', '2606:4700::6810:84e5', '8.8.8.8']) assert.equal(isPublicAddress(a), true, a);
+    const { urlAllowed } = require('../src/util/safe-lookup');
+    assert.equal(urlAllowed('https://127.0.0.1/x'), false);
+    assert.equal(urlAllowed('https://[::1]/x'), false);
+    assert.equal(urlAllowed('https://169.254.169.254/latest'), false);
+    assert.equal(urlAllowed('https://hooks.example.com/x'), true);
 });
 
 test('scopeFor: reads, writes by area, admin fallback, never-by-token endpoints', () => {

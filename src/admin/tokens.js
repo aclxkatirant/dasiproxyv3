@@ -44,7 +44,7 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest();
 
 // Settings that can send data out, run code, open the proxy or change TLS:
 // only an admin token may change them (POST /api/config, config apply).
-const ADMIN_SETTINGS = new Set(['webhooks', 'plugins', 'notifications', 'ipWhitelist', 'https', 'acme', 'workers', 'cloudflareBanSync', 'statusPage', 'trustedProxies', 'maintenanceMode']);
+const ADMIN_SETTINGS = new Set(['webhooks', 'plugins', 'notifications', 'ipWhitelist', 'https', 'acme', 'workers', 'cloudflareBanSync', 'statusPage', 'trustedProxies', 'cloudflareTunnelProxies', 'requireCloudflare', 'maintenanceMode', 'enableDpSessionApi', 'dpSessionApiDomain']);
 
 // Extra scopes a config document needs besides config:write.
 function scopesForDoc(doc) {

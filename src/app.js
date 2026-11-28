@@ -23,6 +23,7 @@ const { createBanSync } = require('./integrations/cfbans');
 const { createTokenStore } = require('./admin/tokens');
 const { createWebhooks } = require('./integrations/webhooks');
 const { createPluginHost } = require('./plugins/loader');
+const { createStatusPage } = require('./status/page');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -38,7 +39,7 @@ const { createVhostStore } = require('./config/vhosts');
 const { createSettings } = require('./config/settings');
 const { createPipeline } = require('./proxy/pipeline');
 const { createForwarder } = require('./proxy/forward');
-const { createDebouncedWriter, writeFileAtomic } = require('./util/atomic-write');
+const { createDebouncedWriter, writeFileAtomic, writeFileAtomicSync } = require('./util/atomic-write');
 const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 const { createAuth } = require('./admin/auth');
 const { createAuditLog } = require('./admin/audit');
@@ -656,6 +657,8 @@ function createApp(options = {}) {
         if ((decision.action === 'proxy' || decision.reason === 'host.unknown') && dpSessionApi.matches(req, host)) {
             return dpSessionApi.handle(req, res, ip);
         }
+        // The public status page also has its own host name (not a route).
+        if (decision.reason === 'host.unknown' && statusPage.matches(host)) return statusPage.handle(req, res);
         if (decision.action === 'reject') return sendRejection(res, decision);
         // Rule actions: drop closes the socket without an answer; redirect
         // sends the validated location.
@@ -1015,6 +1018,27 @@ function createApp(options = {}) {
         }
     }
 
+    const setupTokenFile = path.join(dataDir, 'setup-token');
+
+    // ---- Public status page (off by default) ----
+    const statusPage = createStatusPage({
+        getConfig: cfg,
+        normalizeHost,
+        attackActive: () => attack.active(),
+        stateOf(domain) {
+            const r = vhosts.get(domain);
+            if (!r) return 'unknown';
+            if (r.maintenance) return 'maintenance';
+            if (health.isDown(domain) || balancer.routeDown(r)) return 'down';
+            return health.statusOf(domain) === 'up' ? 'up' : 'unknown';
+        },
+    });
+    {
+        const timer = setInterval(() => statusPage.tick(), 60000);
+        timer.unref();
+        timers.push(timer);
+    }
+
     const auth = createAuth();
     // API tokens are read and written by the leader (the dashboard owner).
     const tokens = createTokenStore({ file: path.join(dataDir, 'api-tokens.json'), log });
@@ -1043,6 +1067,8 @@ function createApp(options = {}) {
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
         tls: tlsManager,
+        statusPage,
+        setupTokenFile,
         plugins: pluginHost,
         tokens,
         dataDir,
@@ -1143,8 +1169,14 @@ function createApp(options = {}) {
             timer.unref();
             timers.push(timer);
         }
-        if (!cfg().dashboardPasswordHash) {
-            log.warn('[DASHBOARD] no password set; run: node bin/dasiiproxy.js set-password');
+        if (!cfg().dashboardPasswordHash && !follower) {
+            // First-run wizard: a one-time code in a 0600 file (never logged).
+            try {
+                if (!fs.existsSync(setupTokenFile)) writeFileAtomicSync(setupTokenFile, `${crypto.randomBytes(9).toString('base64url')}\n`, { mode: 0o600 });
+                log.warn('[SETUP] no dashboard password yet: open the dashboard and enter the code from', setupTokenFile, '(or run: node bin/dasiiproxy.js set-password)');
+            } catch (e) {
+                log.warn('[DASHBOARD] no password set; run: node bin/dasiiproxy.js set-password', e.message);
+            }
         }
         const ports = {
             proxy: await listen(proxyServer, proxyPort, proxyHost),

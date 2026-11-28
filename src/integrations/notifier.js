@@ -23,7 +23,7 @@
 const crypto = require('crypto');
 const https = require('https');
 const { t } = require('../i18n');
-const { safeLookup } = require('../util/safe-lookup');
+const { safeLookup, urlAllowed, guardSocket } = require('../util/safe-lookup');
 
 const RESOLVES = { 'upstream.up': 'upstream.down', 'attack.ended': 'attack.started' };
 const SEVERITY = {
@@ -227,10 +227,12 @@ function createNotifier({ getConfig, log, now = () => Date.now(), post = default
 function defaultPost(url, body, headers, onError) {
     const data = typeof body === 'string' ? body : JSON.stringify(body);
     const safe = Boolean(headers && headers[SAFE]);
+    if (safe && !urlAllowed(url)) return onError(new Error('blocked address'));
     const req = https.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers }, timeout: 10000, ...(safe ? { lookup: safeLookup } : {}) }, (res) => {
         res.resume();
         if (res.statusCode >= 400) onError(new Error(`HTTP ${res.statusCode}`));
     });
+    if (safe) guardSocket(req);
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', onError);
     req.end(data);

@@ -72,6 +72,7 @@ const DEFAULTS = {
     https: { enabled: false },
     cloudflareBanSync: { enabled: false, mode: 'dry-run' },
     plugins: { enabled: false, list: [] },
+    statusPage: { enabled: false },
     webhooks: [],
     acme: { enabled: false },
     microcacheMaxEntries: 10000,
@@ -425,6 +426,33 @@ const WRITABLE = {
             } else if (Object.prototype.hasOwnProperty.call(lim, k)) {
                 if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
                 out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    // Public status page served by the proxy on its own host name.
+    statusPage: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const { normalizeHost } = require('./vhosts');
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled' || k === 'showUptime') out[k] = bool(`${field}.${k}`, x);
+            else if (k === 'host') {
+                if (typeof x !== 'string' || (x !== '' && normalizeHost(x) !== x.toLowerCase())) throw new ValidationError(`${field}.host`);
+                out.host = x.toLowerCase();
+            } else if (k === 'title') {
+                if (typeof x !== 'string' || x.length > 80) throw new ValidationError(`${field}.title`);
+                out.title = x;
+            } else if (k === 'routes') {
+                if (!Array.isArray(x) || x.length > 50) throw new ValidationError(`${field}.routes`);
+                out.routes = x.map((r, i) => {
+                    const d = typeof r === 'string' ? r : r && r.domain;
+                    const label = typeof r === 'object' && r ? r.label : undefined;
+                    if (typeof d !== 'string' || !normalizeHost(d)) throw new ValidationError(`${field}.routes.${i}`);
+                    if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 60)) throw new ValidationError(`${field}.routes.${i}.label`);
+                    return label === undefined ? normalizeHost(d) : { domain: normalizeHost(d), label: label.trim() };
+                });
             } else throw new ValidationError(`${field}.${k}`);
         }
         return out;

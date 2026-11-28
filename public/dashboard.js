@@ -2949,6 +2949,79 @@
         });
     }
 
+    // First-run wizard inside the login card: code + password, then time zone
+    // and an optional first route; one request at the end.
+    async function showWizard() {
+        let info = { needed: true, codeFile: 'setup-token' };
+        try {
+            info = await api('GET', '/api/setup');
+        } catch {
+            // keep defaults
+        }
+        if (!info.needed) return;
+        const card = document.querySelector('.login__card');
+        const form = $('login-form');
+        form.hidden = true;
+        const code = input({ autocomplete: 'off', spellcheck: 'false', 'aria-label': t('ui.wizard.code') });
+        const pw = input({ type: 'password', autocomplete: 'new-password', 'aria-label': t('ui.wizard.password') });
+        const pw2 = input({ type: 'password', autocomplete: 'new-password', 'aria-label': t('ui.wizard.passwordAgain') });
+        let zone = 'Europe/Istanbul';
+        try {
+            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || zone;
+        } catch {
+            // default
+        }
+        const tz = input({ value: zone, spellcheck: 'false', 'aria-label': t('ui.wizard.timezone') });
+        const domain = input({ spellcheck: 'false', placeholder: 'ornek.com', 'aria-label': t('ui.wizard.domain') });
+        const port = input({ type: 'number', min: 1, max: 65535, placeholder: '3000', 'aria-label': t('ui.wizard.port') });
+        const err = h('p', { class: 'login__error', attrs: { role: 'alert' } });
+        const step1 = h('div', {}, [h('p', { class: 'muted small', text: t('ui.wizard.codeHint', { file: info.codeFile || 'setup-token' }) }), field('ui.wizard.code', code), field('ui.wizard.password', pw, 'ui.wizard.passwordHint'), field('ui.wizard.passwordAgain', pw2)]);
+        const step2 = h('div', { attrs: { hidden: true } }, [field('ui.wizard.timezone', tz), h('p', { class: 'muted small', text: t('ui.wizard.routeHint') }), field('ui.wizard.domain', domain), field('ui.wizard.port', port)]);
+        const next = h('button', { class: 'btn btn--primary', text: t('ui.wizard.next'), attrs: { type: 'button' } });
+        const back = h('button', { class: 'btn btn--secondary', text: t('ui.wizard.back'), attrs: { type: 'button', hidden: true } });
+        const finish = h('button', { class: 'btn btn--primary', text: t('ui.wizard.finish'), attrs: { type: 'submit', hidden: true } });
+        const wizard = h('form', { attrs: { novalidate: true, id: 'setup-form' } }, [h('h2', { text: t('ui.wizard.title') }), step1, step2, err, h('div', { class: 'form-actions' }, [back, next, finish])]);
+        next.addEventListener('click', () => {
+            err.textContent = '';
+            if (!code.value.trim()) return (err.textContent = t('ui.wizard.codeMissing'));
+            if (pw.value !== pw2.value) return (err.textContent = t('ui.wizard.mismatch'));
+            step1.hidden = true;
+            step2.hidden = false;
+            next.hidden = true;
+            back.hidden = false;
+            finish.hidden = false;
+        });
+        back.addEventListener('click', () => {
+            step1.hidden = false;
+            step2.hidden = true;
+            next.hidden = false;
+            back.hidden = true;
+            finish.hidden = true;
+        });
+        wizard.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            finish.disabled = true;
+            err.textContent = '';
+            try {
+                const body = { code: code.value.trim(), password: pw.value, timezone: tz.value.trim() };
+                if (domain.value.trim()) body.route = { domain: domain.value.trim().toLowerCase(), port: port.value.trim() };
+                const r = await api('POST', '/api/setup', body);
+                state.csrf = r.csrfToken;
+                state.session = await api('GET', '/api/session');
+                wizard.remove();
+                form.hidden = false;
+                await showApp();
+            } catch (x) {
+                err.textContent = x.message;
+                if (x.code === 'setup.code' || x.code === 'password.weak') back.click();
+            } finally {
+                finish.disabled = false;
+            }
+        });
+        card.append(wizard);
+        code.focus();
+    }
+
     function applyStaticText() {
         for (const n of document.querySelectorAll('[data-i18n]')) n.textContent = t(n.dataset.i18n);
         for (const n of document.querySelectorAll('[data-i18n-label]')) n.setAttribute('aria-label', t(n.dataset.i18nLabel));
@@ -2974,7 +3047,7 @@
                 await showApp();
             } else {
                 showLogin();
-                if (!s.passwordSet) $('login-error').textContent = t('ui.login.noPassword');
+                if (!s.passwordSet) showWizard();
             }
         } catch (e) {
             showLogin();

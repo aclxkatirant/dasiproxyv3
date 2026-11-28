@@ -14,7 +14,7 @@
 const crypto = require('crypto');
 const https = require('https');
 const { matches } = require('./notifier');
-const { safeLookup } = require('../util/safe-lookup');
+const { safeLookup, urlAllowed, guardSocket } = require('../util/safe-lookup');
 
 const MAX_QUEUE = 1000;
 const RETRY_MS = [1000, 10000, 60000];
@@ -90,11 +90,14 @@ function defaultSend(url, body, headers, done) {
         finished = true;
         done(err, status);
     };
-    // safeLookup refuses internal addresses at connect time (SSRF).
+    // Internal targets are refused: IP literals here, names in safeLookup,
+    // and the connected address in guardSocket (SSRF).
+    if (!urlAllowed(url)) return end(Object.assign(new Error('blocked address'), { code: 'EBLOCKED' }), 0);
     const req = https.request(url, { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, timeout: 10000, lookup: safeLookup }, (res) => {
         res.resume();
         res.on('end', () => end(null, res.statusCode));
     });
+    guardSocket(req);
     req.on('timeout', () => req.destroy(new Error('timeout')));
     req.on('error', (e) => end(e, 0));
     req.end(body);

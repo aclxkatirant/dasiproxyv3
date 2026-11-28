@@ -140,6 +140,8 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
         markFailure,
         markSuccess,
         isDown: (host) => (state.get(host) || {}).status === 'down',
+        // 'up' | 'down' | null (never checked).
+        statusOf: (host) => (state.get(host) || {}).status || null,
         snapshot: () => Object.fromEntries([...state].map(([h, e]) => [h, { status: e.status, since: e.since, lastCheck: e.lastCheck, failures: e.failures, latencyMs: e.latencyMs }])),
     };
 }

@@ -54,7 +54,11 @@
         "tokens_expires": "Geçerlilik 1-3650 gün olmalı.",
         "tokens_limit": "En fazla 50 API anahtarı olabilir.",
         "tokens_notFound": "API anahtarı bulunamadı.",
-        "ascode_invalid": "Yapılandırma belgesi geçersiz."
+        "ascode_invalid": "Yapılandırma belgesi geçersiz.",
+        "setup_done": "Kurulum zaten tamamlanmış.",
+        "setup_code": "Kurulum kodu yanlış.",
+        "setup_timezone": "Saat dilimi geçersiz.",
+        "setup_route": "Rota geçersiz (alan adı ya da port)."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -908,7 +912,8 @@
             "notify_tested": "Test bildirimi gönderildi",
             "tokens_created": "API anahtarı oluşturuldu",
             "tokens_revoked": "API anahtarı iptal edildi",
-            "config_applied": "Yapılandırma belgesi uygulandı"
+            "config_applied": "Yapılandırma belgesi uygulandı",
+            "setup_completed": "İlk kurulum tamamlandı"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1385,6 +1390,23 @@
                 "noSetup": "setup() yok",
                 "setup": "Yüklenemedi"
             }
+        },
+        "wizard": {
+            "title": "İlk kurulum",
+            "codeHint": "Sunucudaki veri klasöründe {{file}} dosyasındaki kurulum kodunu girin (ör. sudo cat /opt/dasiiproxy/{{file}}).",
+            "code": "Kurulum kodu",
+            "codeMissing": "Kurulum kodunu girin.",
+            "password": "Panel şifresi",
+            "passwordHint": "En az 12 karakter; harf, rakam ve sembol karışık olsun.",
+            "passwordAgain": "Şifre (tekrar)",
+            "mismatch": "Şifreler aynı değil.",
+            "timezone": "Saat dilimi",
+            "routeHint": "İsterseniz ilk rotayı şimdi ekleyin: alan adı ve uygulamanın yerel portu. Boş bırakabilirsiniz.",
+            "domain": "Alan adı",
+            "port": "Port",
+            "next": "İleri",
+            "back": "Geri",
+            "finish": "Kurulumu bitir"
         }
     },
     "setup": {
@@ -1502,5 +1524,23 @@
                 "body": "Tarayıcınızı güncelleyip tekrar deneyin."
             }
         }
+    },
+    "status": {
+        "title": "Hizmet durumu",
+        "allUp": "Tüm hizmetler çalışıyor.",
+        "someDown": "Bazı hizmetlerde sorun var.",
+        "allDown": "Hizmetlere şu anda ulaşılamıyor.",
+        "attack": "Yoğun trafik nedeniyle ek güvenlik önlemleri etkin; bazı ziyaretçiler doğrulama görebilir.",
+        "states": {
+            "up": "Çalışıyor",
+            "down": "Erişilemiyor",
+            "maintenance": "Bakımda",
+            "unknown": "Bilinmiyor"
+        },
+        "uptime24h": "Son 24 saat",
+        "uptime7d": "Son 7 gün",
+        "noData": "veri yok",
+        "noRoutes": "Gösterilecek hizmet seçilmemiş.",
+        "updated": "Son güncelleme: {{time}}"
     }
 }
