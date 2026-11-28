@@ -16,6 +16,7 @@ const { createDecisionLog } = require('./stats/decisions');
 const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
 const { createNotifier } = require('./integrations/notifier');
+const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -34,7 +35,6 @@ const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const MAX_DP_SESSIONS = 50000;
-const CF_COMMENT = 'Added via dasiiproxy';
 const CHEAP_REJECT = new Set(['blacklist', 'origin.notCloudflare', 'host.invalid', 'honeypot']);
 const ERROR_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ERROR_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
@@ -471,84 +471,10 @@ function createApp(options = {}) {
     });
 
     // ---- Dashboard ----
-    // Cloudflare API call; resolves { status, body } and never rejects on HTTP errors.
-    function cloudflareApi(method, apiPath, payload) {
-        const data = payload ? JSON.stringify(payload) : null;
-        return new Promise((resolve, reject) => {
-            const req = https.request(
-                {
-                    method,
-                    hostname: 'api.cloudflare.com',
-                    path: `/client/v4${apiPath}`,
-                    timeout: 15000,
-                    headers: {
-                        Authorization: `Bearer ${cfg().cfApiToken}`,
-                        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}),
-                    },
-                },
-                (res) => {
-                    let body = '';
-                    res.setEncoding('utf8');
-                    res.on('data', (c) => {
-                        if (body.length < 1024 * 1024) body += c;
-                    });
-                    res.on('end', () => resolve({ status: res.statusCode, body }));
-                }
-            );
-            req.on('timeout', () => req.destroy(new Error('timeout')));
-            req.on('error', reject);
-            req.end(data);
-        });
-    }
-
-    // Creates a proxied A record unless one with this name already exists.
-    async function createCloudflareRecord(domain) {
-        const c = cfg();
-        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId && c.serverPublicIp)) return;
-        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
-        try {
-            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
-            if (found.status === 200) {
-                const records = JSON.parse(found.body).result || [];
-                if (records.some((r) => ['A', 'AAAA', 'CNAME'].includes(r.type))) {
-                    log.info('[CLOUDFLARE] DNS record already exists:', domain);
-                    return;
-                }
-            }
-            const wanted = [['A', c.serverPublicIp]];
-            if (c.serverPublicIpv6) wanted.push(['AAAA', c.serverPublicIpv6]);
-            for (const [type, content] of wanted) {
-                const res = await cloudflareApi('POST', zone, { type, name: domain, content, proxied: true, comment: CF_COMMENT });
-                if (res.status === 200 || res.status === 201) log.info('[CLOUDFLARE] DNS record created:', type, domain);
-                else log.error('[CLOUDFLARE ERROR]', res.status, res.body.slice(0, 500));
-            }
-        } catch (err) {
-            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
-        }
-    }
+    const cloudflare = createCloudflareClient({ getConfig: cfg, log, baseUrl: options.cloudflareBaseUrl });
 
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
-    // On route removal, delete only the records dasiiproxy created itself
-    // (marked by their comment); hand-made records are never touched.
-    async function deleteCloudflareRecords(domain) {
-        const c = cfg();
-        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId)) return;
-        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
-        try {
-            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
-            if (found.status !== 200) return log.error('[CLOUDFLARE ERROR]', found.status, found.body.slice(0, 500));
-            for (const r of JSON.parse(found.body).result || []) {
-                if (r.comment !== CF_COMMENT || !/^[a-f0-9]{32}$/.test(String(r.id))) continue;
-                const del = await cloudflareApi('DELETE', `${zone}/${r.id}`);
-                if (del.status === 200) log.info('[CLOUDFLARE] DNS record deleted:', r.type, domain);
-                else log.error('[CLOUDFLARE ERROR]', del.status, del.body.slice(0, 500));
-            }
-        } catch (err) {
-            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
-        }
-    }
-
     const auth = createAuth();
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
     authSweep.unref();
@@ -565,7 +491,7 @@ function createApp(options = {}) {
         decisions,
         pipeline,
         health,
-        onVhostRemoved: (domain) => deleteCloudflareRecords(domain),
+        onVhostRemoved: (domain) => cloudflare.deleteRecords(domain),
         audit,
         reload: () => reload(),
         logsDir,
@@ -573,7 +499,7 @@ function createApp(options = {}) {
         ipResolver,
         version,
         generateApiKey,
-        onVhostAdded: createCloudflareRecord,
+        onVhostAdded: (domain) => cloudflare.ensureRecords(domain),
         getDashboardPort: () => dashboardPort,
         isReady: () => ready,
     });
