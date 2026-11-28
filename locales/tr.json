@@ -56,5 +56,85 @@
         "tooShort": "en az 12 karakter olmalı",
         "tooCommon": "çok yaygın bir şifre",
         "lowVariety": "harf, rakam ve sembol karışımı kullanın"
+    },
+    "ui": {
+        "titles": {
+            "overview": "genel bakış",
+            "routes": "rotalar",
+            "security": "güvenlik",
+            "sessions": "oturumlar ve api",
+            "logs": "kayıtlar",
+            "settings": "ayarlar"
+        },
+        "common": {
+            "loading": "yükleniyor...",
+            "saved": "kaydedildi.",
+            "failed": "işlem başarısız oldu.",
+            "serverUnreachable": "sunucuya bağlanılamadı.",
+            "confirmDelete": "{{item}} silinsin mi?",
+            "none": "—"
+        },
+        "login": {
+            "passwordNotSet": "panel şifresi ayarlanmamış. sunucuda \"node bin/dasiiproxy.js set-password\" komutunu çalıştırın.",
+            "totpNeeded": "doğrulama kodunu girin."
+        },
+        "overview": {
+            "aiOn": "kalkan etkin",
+            "aiOff": "koruma kapalı",
+            "latencyFast": "yanıt süresi iyi",
+            "latencyOk": "yanıt süresi stabil",
+            "latencySlow": "hedef sunucular yavaş yanıt veriyor",
+            "uptime": "{{d}}g {{h}}s {{m}}d"
+        },
+        "routes": {
+            "empty": "henüz rota eklenmedi.",
+            "maintenance": "bakım modu",
+            "target": "127.0.0.1:{{port}}",
+            "delete": "{{domain}} rotasını sil"
+        },
+        "sessions": {
+            "empty": "sonuç bulunamadı.",
+            "info": "toplam: {{total}} | sayfa: {{page}}/{{pages}}",
+            "banned": "yasaklı",
+            "active": "aktif",
+            "ban": "yasakla",
+            "unban": "yasağı kaldır",
+            "details": "ayrıntılar",
+            "confirmBan": "{{ip}} adresi yasaklansın mı?",
+            "noHistory": "bu oturum için bugün erişim kaydı yok.",
+            "unknown": "bilinmiyor"
+        },
+        "logs": {
+            "empty": "kayıt bulunamadı.",
+            "failed": "kayıtlar yüklenemedi."
+        },
+        "api": {
+            "keySet": "bir anahtar kayıtlı (güvenlik için gösterilmez).",
+            "keyEnv": "anahtar ortam değişkeninden geliyor.",
+            "keyNotSet": "henüz anahtar yok.",
+            "keyShownOnce": "yeni anahtar aşağıda; bu sayfadan ayrılınca bir daha gösterilmez.",
+            "confirmRotate": "yeni anahtar üretilsin mi? eski anahtar hemen geçersiz olur."
+        },
+        "secret": {
+            "set": "kayıtlı (değiştirmek için yeni değer girin)",
+            "env": "ortam değişkeninden geliyor, panelden değiştirilemez",
+            "notSet": "kayıtlı değil"
+        },
+        "whitelist": {
+            "count": "{{n}} ip kayıtlı",
+            "empty": "beyaz liste boş.",
+            "remove": "{{ip}} beyaz listeden çıkarılsın mı?"
+        },
+        "password": {
+            "changed": "şifre değiştirildi."
+        },
+        "totp": {
+            "on": "iki adımlı doğrulama açık.",
+            "off": "iki adımlı doğrulama kapalı.",
+            "enabled": "iki adımlı doğrulama etkinleştirildi.",
+            "disabled": "iki adımlı doğrulama kapatıldı.",
+            "enable": "etkinleştir",
+            "disable": "kapat"
+        }
     }
 }

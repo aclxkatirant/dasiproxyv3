@@ -414,6 +414,7 @@ function createApp(options = {}) {
         version,
         generateApiKey,
         onVhostAdded: createCloudflareRecord,
+        getDashboardPort: () => dashboardPort,
     });
 
     function detectPublicIp() {
