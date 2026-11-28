@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const httpProxy = require('http-proxy');
 const { createLogger } = require('./logging/logger');
+const { createIpResolver, canonicalIp } = require('./security/ip');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const ERROR_CODES = [400, 401, 403, 404, 429, 500, 502, 503, 504, 505];
@@ -28,9 +29,6 @@ function readJson(file, fallback) {
     }
 }
 
-function normalizeIp(value) {
-    return String(value || '').trim().split(',')[0];
-}
 
 function createApp(options = {}) {
     const dataDir = options.dataDir || ROOT_DIR;
@@ -46,15 +44,14 @@ function createApp(options = {}) {
         fs.writeFileSync(configPath, JSON.stringify(config, null, 4));
     }
 
+    const ipResolver = createIpResolver({ getSettings: () => config, dataDir, log, fetcher: options.fetcher });
     function getClientIp(req) {
-        return normalizeIp(
-            req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for'] || req.socket.remoteAddress
-        );
+        return ipResolver.resolve(req).ip;
     }
 
     function sanitizeIpList(list) {
         if (!Array.isArray(list)) return [];
-        return Array.from(new Set(list.map(normalizeIp).filter(Boolean)));
+        return Array.from(new Set(list.map(canonicalIp).filter(Boolean)));
     }
 
     let whitelist = new Set();
@@ -63,7 +60,7 @@ function createApp(options = {}) {
         config.ipWhitelist = Array.from(whitelist);
     }
     function isWhitelisted(ip) {
-        return whitelist.has(normalizeIp(ip));
+        return whitelist.has(ip);
     }
     function saveWhitelist() {
         config.ipWhitelist = Array.from(whitelist);
@@ -229,7 +226,7 @@ function createApp(options = {}) {
             log.error('[BLACKLIST ERROR] blacklist.json okunamadı veya hatalı:', data.__error.message);
             return;
         }
-        blacklist = new Set(data);
+        blacklist = new Set(sanitizeIpList(data));
         log.info('[BLACKLIST] Liste yüklendi. Yasaklı IP sayısı:', blacklist.size);
     }
     function saveBlacklist() {
@@ -383,7 +380,8 @@ function createApp(options = {}) {
         const rawHost = req.headers.host || '';
         const host = rawHost.split(':')[0];
         const targetPort = vhosts[host];
-        const realIP = getClientIp(req);
+        const client = ipResolver.resolve(req);
+        const realIP = client.ip;
         const dpSessionId = getDpSession(realIP, req);
         recordVisit(host);
 
@@ -400,7 +398,9 @@ function createApp(options = {}) {
             return sendPage(res, 403);
         }
 
-        if (!req.headers['cf-ray']) return sendPage(res, 403);
+        // Only traffic whose TCP peer is Cloudflare (or a trusted proxy that
+        // forwarded CF-Connecting-IP) passes; a cf-ray header alone proves nothing.
+        if (ipResolver.requireCloudflare() && !client.viaCloudflare) return sendPage(res, 403);
 
         if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return sendPage(res, 403);
 
@@ -456,7 +456,9 @@ function createApp(options = {}) {
     proxyServer.headersTimeout = 80000;
 
     proxyServer.on('upgrade', (req, socket, head) => {
-        const realIP = getClientIp(req);
+        const client = ipResolver.resolve(req);
+        const realIP = client.ip;
+        if (ipResolver.requireCloudflare() && !client.viaCloudflare) return socket.destroy();
         if (!isWhitelisted(realIP) && blacklist.has(realIP)) {
             log.warn('[BLACKLIST BLOCKED] WS İsteği reddedildi:', realIP);
             return socket.destroy();
@@ -613,7 +615,7 @@ function createApp(options = {}) {
         if (req.url === '/api/whitelist' && req.method === 'GET') return json(200, Array.from(whitelist));
         if ((req.url === '/api/whitelist/add' || req.url === '/api/whitelist/delete') && req.method === 'POST') {
             return parseBody((data) => {
-                const ip = normalizeIp(data.ip);
+                const ip = canonicalIp(data.ip);
                 if (!ip) return json(400, { error: 'IP required' });
                 if (req.url.endsWith('/add')) whitelist.add(ip);
                 else whitelist.delete(ip);
@@ -682,9 +684,10 @@ function createApp(options = {}) {
         }
         if ((req.url === '/api/sessions/ban' || req.url === '/api/sessions/unban') && req.method === 'POST') {
             return parseBody((data) => {
-                if (!data.ip) return json(400, { error: 'IP required' });
-                if (req.url.endsWith('/ban')) blacklist.add(data.ip);
-                else blacklist.delete(data.ip);
+                const ip = canonicalIp(data.ip);
+                if (!ip) return json(400, { error: 'IP required' });
+                if (req.url.endsWith('/ban')) blacklist.add(ip);
+                else blacklist.delete(ip);
                 saveBlacklist();
                 json(200, { success: true });
             });
@@ -734,6 +737,12 @@ function createApp(options = {}) {
     } = {}) {
         startWatchers();
         if (options.detectPublicIp !== false) detectPublicIp();
+        if (options.refreshCloudflareRanges !== false && config.cloudflareIpRefresh !== false) {
+            ipResolver.refresh();
+            const t = setInterval(() => ipResolver.refresh(), 24 * 60 * 60 * 1000);
+            t.unref();
+            timers.push(t);
+        }
         const ports = {
             proxy: await listen(proxyServer, proxyPort, proxyHost),
             dashboard: await listen(dashboardServer, dashboardPort, dashboardHost),
@@ -755,7 +764,7 @@ function createApp(options = {}) {
         await Promise.all([stop(proxyServer), stop(dashboardServer)]);
     }
 
-    return { proxyServer, dashboardServer, start, close, log, getConfig: () => config };
+    return { proxyServer, dashboardServer, start, close, log, ipResolver, getConfig: () => config };
 }
 
 module.exports = { createApp };

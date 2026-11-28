@@ -20,8 +20,8 @@ const DURATION_MS = Number(process.env.BENCH_DURATION_MS || 5000);
 const CONNECTIONS = Number(process.env.BENCH_CONNECTIONS || 50);
 const UA = 'Mozilla/5.0 (bench)';
 const POST_BODY = Buffer.alloc(10 * 1024, 'y');
-const PASS = { ipWhitelist: ['127.0.0.1'] };
-const base = { host: 'bench.test', 'cf-ray': 'bench', 'user-agent': UA };
+const PASS = { ipWhitelist: ['198.51.100.1'] };
+const base = { host: 'bench.test', 'cf-ray': 'bench', 'cf-connecting-ip': '198.51.100.1', 'user-agent': UA };
 
 const scenarios = {
     // a-c whitelist the load generator so they measure the pass-through path,
@@ -44,7 +44,7 @@ const scenarios = {
         req: (i) =>
             [
                 { path: '/.env', headers: base },
-                { headers: { host: 'bench.test', 'user-agent': UA } },
+                { headers: { host: 'bench.test', 'user-agent': UA } }, // not via Cloudflare
                 { headers: { ...base, 'user-agent': 'x' } },
                 { headers: { ...base, 'user-agent': 'GPTBot/1.0' } },
             ][i % 4],

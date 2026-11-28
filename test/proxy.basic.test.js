@@ -2,7 +2,7 @@
 
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { startApp, startUpstream, request, BROWSER_UA } = require('./helpers');
+const { startApp, startUpstream, request, cfHeaders } = require('./helpers');
 
 let upstream;
 let ctx;
@@ -20,7 +20,7 @@ after(async () => {
 test('proxies a known host to its upstream', async () => {
     const res = await request(ctx.ports.proxy, {
         path: '/hello',
-        headers: { host: 'site.test', 'cf-ray': 'x', 'user-agent': BROWSER_UA },
+        headers: cfHeaders('site.test'),
     });
     assert.equal(res.status, 200);
     assert.equal(res.json.url, '/hello');
@@ -28,7 +28,7 @@ test('proxies a known host to its upstream', async () => {
 
 test('unknown host returns 404', async () => {
     const res = await request(ctx.ports.proxy, {
-        headers: { host: 'nope.test', 'cf-ray': 'x', 'user-agent': BROWSER_UA },
+        headers: cfHeaders('nope.test'),
     });
     assert.equal(res.status, 404);
 });

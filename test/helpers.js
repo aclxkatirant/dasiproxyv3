@@ -22,6 +22,10 @@ const BASE_CONFIG = {
     enableCloudflare: false,
     cfApiToken: '',
     cfZoneId: '',
+    // Tests reach the proxy from 127.0.0.1, standing in for a trusted
+    // cloudflared/edge hop that forwards CF-Connecting-IP.
+    trustedProxies: ['127.0.0.1'],
+    requireCloudflare: true,
 };
 
 function makeDataDir({ config = {}, vhosts = {}, blacklist = [], files = {} } = {}) {
@@ -60,7 +64,7 @@ async function startApp(opts = {}) {
     const { vhosts = {}, ...rest } = opts;
     const resolvedVhosts = typeof vhosts === 'function' ? vhosts() : vhosts;
     const dataDir = makeDataDir({ ...rest, vhosts: resolvedVhosts });
-    const app = createApp({ dataDir, silent: true, detectPublicIp: false, ...(opts.appOptions || {}) });
+    const app = createApp({ dataDir, silent: true, detectPublicIp: false, refreshCloudflareRanges: false, ...(opts.appOptions || {}) });
     const ports = await app.start({
         proxyPort: 0,
         proxyHost: '127.0.0.1',
@@ -107,4 +111,9 @@ function request(port, { method = 'GET', path: p = '/', headers = {}, body } = {
 
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) Test';
 
-module.exports = { makeDataDir, startUpstream, startApp, request, BASE_CONFIG, BROWSER_UA };
+// Headers of a normal browser request arriving through Cloudflare.
+function cfHeaders(host, extra = {}) {
+    return { host, 'cf-ray': 'test', 'cf-connecting-ip': '198.51.100.20', 'user-agent': BROWSER_UA, ...extra };
+}
+
+module.exports = { makeDataDir, startUpstream, startApp, request, cfHeaders, BASE_CONFIG, BROWSER_UA };

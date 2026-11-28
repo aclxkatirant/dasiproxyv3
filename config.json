@@ -16,13 +16,14 @@
     "blockAIBots": false,
     "preferDefaultStaticPages": true,
     "maintenanceMode": false,
-    "ipWhitelist": [
-       
-    ],
+    "ipWhitelist": [],
     "discordWebhook": "",
     "serverPublicIp": "",
     "enableCloudflare": false,
     "version": "v2.1  // May 2026",
     "cfApiToken": "",
-    "cfZoneId": ""
+    "cfZoneId": "",
+    "requireCloudflare": true,
+    "trustedProxies": [],
+    "cloudflareIpRefresh": true
 }
