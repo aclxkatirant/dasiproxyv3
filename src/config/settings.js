@@ -39,6 +39,7 @@ const DEFAULTS = {
     blockAIBots: false,
     preferDefaultStaticPages: true,
     maintenanceMode: false,
+    wafMode: 'block',
     ipWhitelist: [],
     serverPublicIp: '',
     enableCloudflare: false,
@@ -70,6 +71,10 @@ const bool = (field, v) => {
 };
 const int = (min, max) => (field, v) => {
     if (!Number.isInteger(v) || v < min || v > max) throw new ValidationError(field);
+    return v;
+};
+const oneOf = (values) => (field, v) => {
+    if (!values.includes(v)) throw new ValidationError(field);
     return v;
 };
 const pattern = (re) => (field, v) => {
@@ -154,6 +159,7 @@ const WRITABLE = {
     blockAIBots: bool,
     preferDefaultStaticPages: bool,
     maintenanceMode: bool,
+    wafMode: oneOf(['block', 'monitor', 'off']),
     ipWhitelist: list(ipOrCidrItem),
     rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,

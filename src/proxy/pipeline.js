@@ -7,7 +7,7 @@
 const { normalizeHost } = require('../config/vhosts');
 
 const DEFAULT_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const WAF_PATTERN = /(\.\.\/|\.env|union\s+select|<script>|javascript:|base64_decode|etc\/passwd)/i;
+const waf = require('./waf');
 // AI crawlers only. Search engine bots (Googlebot, Bingbot, Applebot) are
 // not blocked: blocking them removes the site from search results.
 const AI_BOT_PATTERN =
@@ -16,7 +16,7 @@ const AI_BOT_PATTERN =
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
 function createPipeline(deps) {
-    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock } = deps;
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, onWafMatch } = deps;
 
     let methodsKey = null;
     let methodsSet = new Set(DEFAULT_METHODS);
@@ -62,13 +62,13 @@ function createPipeline(deps) {
 
         if (!ctx.route) return done(reject(404, 'host.unknown'));
 
-        let decoded;
-        try {
-            decoded = decodeURIComponent(req.url);
-        } catch {
-            return done(reject(400, 'waf.badEncoding'));
+        const wafMode = config.wafMode || 'block';
+        if (wafMode !== 'off') {
+            const rule = waf.inspect(req.url);
+            if (rule === 'bad-encoding') return done(reject(400, 'waf.badEncoding'));
+            if (rule && wafMode === 'block') return done(reject(403, 'waf.blocked', { rule }));
+            if (rule && onWafMatch) onWafMatch(rule, ctx, req);
         }
-        if (WAF_PATTERN.test(decoded)) return done(reject(403, 'waf.blocked'));
 
         // Methods and the minimum User-Agent length are per route, falling back
         // to the global settings (B11). 405 tells clients which methods work.

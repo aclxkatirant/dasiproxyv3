@@ -316,7 +316,10 @@ function createApp(options = {}) {
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
             if (decision.reason === 'bot.ai') stats.aiBotBlocks++;
-            if (decision.reason !== 'host.unknown') log.warn('[BLOCK]', decision.reason, ctx.ip, ctx.host || '-');
+            if (decision.reason !== 'host.unknown') log.warn('[BLOCK]', decision.reason, decision.rule || '', ctx.ip, ctx.host || '-');
+        },
+        onWafMatch(rule, ctx) {
+            log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
         },
     });
 
