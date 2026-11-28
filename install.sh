@@ -65,12 +65,18 @@ install -d -m 0700 -o root -g root "$BACKUP_DIR"
 
 run_as_svc() { runuser -u "$SVC_USER" -- "$@"; }
 
+# git as root never runs repo hooks or fsmonitor and always fetches from
+# $REPO, not from a URL stored in .git/config.
+G() { git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.file.allow=never -C "$CODE_DIR" "$@"; }
+
 checkout() {
-    git -C "$CODE_DIR" fetch --quiet --tags origin
-    git -C "$CODE_DIR" checkout --quiet --force "$1"
-    if git -C "$CODE_DIR" show-ref --verify --quiet "refs/remotes/origin/$1"; then
-        git -C "$CODE_DIR" reset --quiet --hard "origin/$1"
+    G fetch --quiet --tags --force "$REPO" "+refs/heads/*:refs/remotes/origin/*"
+    G checkout --quiet --force "$1"
+    if G show-ref --verify --quiet "refs/remotes/origin/$1"; then
+        G reset --quiet --hard "origin/$1"
     fi
+    # Remove anything not in the commit (e.g. a planted .npmrc).
+    G clean -ffdxq
 }
 
 # npm runs as root inside the root-owned code dir; --ignore-scripts so no
@@ -83,9 +89,23 @@ npm_install() {
 verify_commit() {
     if [ -n "${DASIIPROXY_COMMIT:-}" ]; then
         local head
-        head="$(git -C "$CODE_DIR" rev-parse HEAD)"
+        head="$(G rev-parse HEAD)"
         [ "$head" = "$DASIIPROXY_COMMIT" ] || fail "commit uyuşmuyor: beklenen $DASIIPROXY_COMMIT, gelen $head"
     fi
+}
+
+# v2 kept state next to the code (root-owned /opt); move it into the data
+# dir once, before "git clean" removes untracked files. Root opens the
+# source (no symlinks followed); the service user writes the destination.
+migrate_state() {
+    for f in config.json secrets.json vhosts.json blacklist.json dpsessions.json visit_stats.json priority_sites.json; do
+        src="$CODE_DIR/$f"
+        [ -L "$src" ] && continue
+        if [ -f "$src" ] && [ ! -e "$DATA_DIR/$f" ] && [ ! -L "$DATA_DIR/$f" ]; then
+            run_as_svc sh -c 'umask 077 && cat > "$1"' sh "$DATA_DIR/$f" < "$src"
+            rm -f -- "$src"
+        fi
+    done
 }
 
 PREV_COMMIT=""
@@ -93,33 +113,32 @@ if [ "$MODE" = install ]; then
     say "Depo indiriliyor..."
     git clone --quiet "$REPO" "$CODE_DIR"
     checkout "$REF"
+    MODE=install
 else
-    # Earlier installs may have given the code dir to the service user.
-    chown -R --no-dereference root:root "$CODE_DIR"
-    PREV_COMMIT="$(git -C "$CODE_DIR" rev-parse HEAD)"
+    # A code dir not owned by root may have been modified by someone else:
+    # set it aside and clone fresh instead of trusting its .git.
+    if [ "$(stat -c %u "$CODE_DIR")" != 0 ] || [ -n "$(find "$CODE_DIR" -not -user root -print -quit)" ]; then
+        UNTRUSTED="$CODE_DIR.untrusted-$(date +%Y%m%d-%H%M%S)"
+        say "Uyarı: $CODE_DIR root'a ait değil; kenara alınıyor: $UNTRUSTED"
+        mv "$CODE_DIR" "$UNTRUSTED"
+        chmod 0700 "$UNTRUSTED"
+        git clone --quiet "$REPO" "$CODE_DIR"
+        MODE=install-fresh
+    fi
+    PREV_COMMIT="$(G rev-parse HEAD)"
     STAMP="$(date +%Y%m%d-%H%M%S)"
     say "Veriler yedekleniyor: $BACKUP_DIR/data-$STAMP.tar.gz"
     tar -czf "$BACKUP_DIR/data-$STAMP.tar.gz" -C "$(dirname "$DATA_DIR")" "$(basename "$DATA_DIR")"
     chmod 0600 "$BACKUP_DIR/data-$STAMP.tar.gz"
+    [ "$MODE" = update ] && migrate_state
     say "Kod güncelleniyor..."
     checkout "$REF"
 fi
 verify_commit
-
-# v2 kept state next to the code; move it into the data dir once.
-# The copy runs as the service user, so root never writes through a link.
-for f in config.json secrets.json vhosts.json blacklist.json dpsessions.json visit_stats.json priority_sites.json; do
-    src="$CODE_DIR/$f"
-    [ -L "$src" ] && continue
-    if [ -f "$src" ] && [ ! -e "$DATA_DIR/$f" ] && [ ! -L "$DATA_DIR/$f" ]; then
-        chmod 0644 "$src"
-        run_as_svc sh -c 'umask 077 && cp -- "$1" "$2"' sh "$src" "$DATA_DIR/$f"
-        rm -f -- "$src"
-    fi
-done
 if [ ! -e "$DATA_DIR/config.json" ]; then
-    run_as_svc sh -c 'umask 077 && cp -- "$1" "$2"' sh "$CODE_DIR/config.example.json" "$DATA_DIR/config.json"
+    run_as_svc sh -c 'umask 077 && cat > "$1"' sh "$DATA_DIR/config.json" < "$CODE_DIR/config.example.json"
 fi
+
 
 say "Bağımlılıklar yükleniyor (npm ci --omit=dev)..."
 npm_install
@@ -128,7 +147,7 @@ npm_install
 install -m 0644 -o root -g root "$CODE_DIR/deploy/dasiiproxy.service" "$UNIT"
 systemctl daemon-reload
 
-if [ "$MODE" = install ]; then
+if [ "$MODE" = install ] || [ "$MODE" = install-fresh ]; then
     say "Yapılandırma sihirbazı başlatılıyor..."
     if [ -r /dev/tty ]; then
         run_as_svc env DASIIPROXY_DATA_DIR="$DATA_DIR" node "$CODE_DIR/setup.js" < /dev/tty
@@ -151,7 +170,7 @@ sleep 3
 if ! systemctl is-active --quiet dasiiproxy; then
     if [ -n "$PREV_COMMIT" ]; then
         say "Yeni sürüm başlamadı; önceki sürüme ($PREV_COMMIT) geri dönülüyor..."
-        git -C "$CODE_DIR" checkout --quiet --force "$PREV_COMMIT"
+        G checkout --quiet --force "$PREV_COMMIT"
         npm_install
         systemctl restart dasiiproxy
         sleep 3
