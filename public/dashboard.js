@@ -918,6 +918,7 @@
         { id: 'bans', icon: 'bans', render: renderBans },
         { id: 'logs', icon: 'logs', render: renderLogs },
         { id: 'integrations', icon: 'integrations', render: renderIntegrations },
+        { id: 'certs', icon: 'key', render: renderCerts },
         { sep: true },
         { id: 'settings', icon: 'settings', render: renderSettings },
         { id: 'audit', icon: 'audit', render: renderAudit },
@@ -1591,6 +1592,131 @@
         draw();
         return box;
     }
+    // ------------------------------------------------------------ certificates
+    function renderCerts(root) {
+        root.append(pageHead(t('ui.titles.certs'), t('ui.certs.subtitle')));
+        const listBox = h('div', {}, [skeleton(3)]);
+        const httpsBox = h('div');
+        const acmeBox = h('div');
+        root.append(
+            sectionHead(t('ui.certs.listTitle')),
+            h('div', { class: 'panel' }, [listBox]),
+            h('div', { class: 'grid-2' }, [
+                h('div', {}, [panel('ui.certs.importTitle', 'ui.certs.importHint', [importForm()]), panel('ui.certs.httpsTitle', 'ui.certs.httpsHint', [httpsBox])]),
+                h('div', {}, [panel('ui.certs.acmeTitle', 'ui.certs.acmeHint', [acmeBox]), panel('ui.certs.originPullTitle', 'ui.certs.originPullHint', [originPullForm()])]),
+            ])
+        );
+        let status = null;
+        async function load() {
+            try {
+                status = await api('GET', '/api/v1/certs');
+                draw();
+            } catch (e) {
+                clear(listBox).append(errorState(e));
+            }
+        }
+        function draw() {
+            clear(listBox);
+            if (!status.certs.length) listBox.append(emptyState(t('ui.certs.empty')));
+            for (const c of status.certs) {
+                const kind = c.expired ? 'alert' : c.daysLeft < 21 ? 'warn' : 'ok';
+                const del = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.certs.delete', { name: c.name }) } }, [icon('trash')]);
+                del.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.certs.deleteTitle'), body: t('ui.certs.deleteBody', { name: c.name }), confirm: t('ui.common.remove') }))) return;
+                    try {
+                        await api('POST', '/api/v1/certs/delete', { name: c.name });
+                        toast(t('ui.certs.deleted'));
+                        load();
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                listBox.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { class: 'data', text: c.name }), h('div', { class: 'muted data', text: c.names.join(', ') })]),
+                        chip(c.expired ? t('ui.certs.expired') : t('ui.certs.daysLeft', { n: num(c.daysLeft) }), kind),
+                        c.cloudflareOrigin ? chip(t('ui.certs.cloudflareOrigin')) : chip(c.issuer || t('ui.common.none')),
+                        h('span', { class: 'muted', text: when(c.validTo) }),
+                        del,
+                    ])
+                );
+            }
+            drawHttps();
+            drawAcme();
+        }
+        function drawHttps() {
+            const s = status.https;
+            const c = state.config.https || {};
+            clear(httpsBox).append(
+                h('div', { class: 'chips' }, [chip(s.listening ? t('ui.certs.listening', { port: s.port }) : t('ui.certs.notListening'), s.listening ? 'ok' : '')]),
+                toggle({ labelKey: 'ui.certs.httpsEnable', hintKey: 'ui.certs.restartHint', checked: c.enabled === true, onChange: (v) => saveConfig({ https: { ...c, enabled: v } }) }),
+                toggle({
+                    labelKey: 'ui.certs.originPullEnable',
+                    hintKey: status.originPullCa ? 'ui.certs.restartHint' : 'ui.certs.originPullNeedsCa',
+                    checked: c.originPull === true,
+                    disabled: !status.originPullCa && c.originPull !== true,
+                    onChange: (v) => saveConfig({ https: { ...(state.config.https || {}), originPull: v } }),
+                })
+            );
+        }
+        function drawAcme() {
+            const a = status.acme;
+            const c = state.config.acme || {};
+            const domains = input({ value: (c.domains || []).join(', '), spellcheck: 'false', placeholder: 'ornek.com, www.ornek.com', 'aria-label': t('ui.certs.acmeDomains') });
+            const email = input({ type: 'email', value: c.email || '', 'aria-label': t('ui.certs.acmeEmail') });
+            const save = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.save'), attrs: { type: 'button' } });
+            save.addEventListener('click', () =>
+                saveConfig({ acme: { ...(state.config.acme || {}), email: email.value.trim(), domains: domains.value.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) } })
+                    .then(load)
+                    .catch(fail)
+            );
+            const issue = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.certs.acmeIssue'), attrs: { type: 'button', disabled: !a.enabled || !a.domains.length || a.running } });
+            issue.addEventListener('click', async () => {
+                try {
+                    await api('POST', '/api/v1/certs/acme', {});
+                    toast(t('ui.certs.acmeStarted'));
+                    setTimeout(load, 3000);
+                } catch (e) {
+                    fail(e);
+                }
+            });
+            const line = a.lastError ? chip(t('ui.certs.acmeError', { error: a.lastError }), 'alert') : a.lastIssued ? chip(t('ui.certs.acmeIssued', { when: when(a.lastIssued) }), 'ok') : chip(a.running ? t('ui.certs.acmeRunning') : t('ui.certs.acmeIdle'));
+            clear(acmeBox).append(
+                toggle({ labelKey: 'ui.certs.acmeEnable', hintKey: 'ui.certs.acmeEnableHint', checked: c.enabled === true, onChange: (v) => saveConfig({ acme: { ...(state.config.acme || {}), enabled: v } }).then(load) }),
+                field('ui.certs.acmeDomains', domains, 'ui.certs.acmeDomainsHint'),
+                field('ui.certs.acmeEmail', email),
+                h('div', { class: 'chips' }, [line]),
+                h('div', { class: 'form-actions' }, [save, issue])
+            );
+        }
+        function importForm() {
+            const name = input({ spellcheck: 'false', placeholder: 'ornek-com', 'aria-label': t('ui.certs.name') });
+            const cert = h('textarea', { class: 'input textarea', attrs: { rows: 6, spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----', 'aria-label': t('ui.certs.cert') } });
+            const key = h('textarea', { class: 'input textarea', attrs: { rows: 6, spellcheck: 'false', placeholder: '-----BEGIN PRIVATE KEY-----', 'aria-label': t('ui.certs.key') } });
+            const form = h('form', { attrs: { novalidate: true } }, [field('ui.certs.name', name, 'ui.certs.nameHint'), field('ui.certs.cert', cert), field('ui.certs.key', key), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.certs.import'), attrs: { type: 'submit' } })])]);
+            onSubmit(form, async () => {
+                await api('POST', '/api/v1/certs', { name: name.value.trim().toLowerCase(), cert: cert.value, key: key.value });
+                key.value = '';
+                cert.value = '';
+                toast(t('ui.certs.imported'));
+                load();
+            });
+            return form;
+        }
+        function originPullForm() {
+            const pem = h('textarea', { class: 'input textarea', attrs: { rows: 5, spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----', 'aria-label': t('ui.certs.originPullCa') } });
+            const form = h('form', { attrs: { novalidate: true } }, [field('ui.certs.originPullCa', pem), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--secondary', text: t('ui.common.save'), attrs: { type: 'submit' } })])]);
+            onSubmit(form, async () => {
+                await api('POST', '/api/v1/certs/origin-pull-ca', { pem: pem.value });
+                pem.value = '';
+                toast(t('ui.certs.originPullSaved'));
+                load();
+            });
+            return form;
+        }
+        load();
+    }
+
     function renderIntegrations(root) {
         const c = state.config;
         root.append(pageHead(t('ui.titles.integrations'), t('ui.integrations.subtitle')));

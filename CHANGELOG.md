@@ -53,6 +53,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- HTTPS listener (off by default): SNI certificate store with live reload,
+  self-signed fallback, Cloudflare Origin Certificate import, Authenticated
+  Origin Pulls (mTLS, fail closed without a CA), ACME HTTP-01 issuance and
+  renewal (tested against a mock CA), Sertifikalar page, `/api/v1/certs*`.
 - Worker processes (`workers`, `DASIIPROXY_WORKERS`; default 1 keeps the
   single process): node:cluster supervisor, leader owns files and the
   dashboard, followers send bans and attack samples over IPC, attack state

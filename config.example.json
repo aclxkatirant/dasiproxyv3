@@ -67,5 +67,20 @@
         "eventLoopShedMs": 150,
         "retryAfterSeconds": 5
     },
-    "workers": 1
+    "workers": 1,
+    "https": {
+        "enabled": false,
+        "port": 443,
+        "host": "0.0.0.0",
+        "minVersion": "TLSv1.2",
+        "defaultCert": "",
+        "originPull": false
+    },
+    "acme": {
+        "enabled": false,
+        "directoryUrl": "https://acme-v02.api.letsencrypt.org/directory",
+        "email": "",
+        "domains": [],
+        "renewDays": 30
+    }
 }

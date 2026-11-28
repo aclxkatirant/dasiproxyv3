@@ -246,6 +246,28 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/certs:
+    get:
+      summary: Certificates (never keys), HTTPS listener state, origin-pull CA presence, ACME state
+      responses: { '200': { description: '{ https, certs: [{ name, names, issuer, validFrom, validTo, expired, daysLeft, fingerprint256, cloudflareOrigin }], originPullCa, acme }' } }
+    post:
+      summary: Import a certificate and its private key (PEM); used at once
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, cert, key], properties: { name: { type: string }, cert: { type: string }, key: { type: string } } } } } }
+      responses: { '200': { description: '{ success, certificate }' }, '400': { description: 'certs.name, certs.badCert, certs.badKey, certs.keyMismatch, certs.noNames, certs.expired, certs.invalid' } }
+  /api/v1/certs/delete:
+    post:
+      summary: Delete a certificate and its key
+      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '404': { description: certs.notFound } }
+  /api/v1/certs/origin-pull-ca:
+    post:
+      summary: Store the CA certificate client certificates must chain to (Authenticated Origin Pulls)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { pem: { type: string } } } } } }
+      responses: { '200': { description: '{ success, ca: { subject, validTo } }' }, '400': { description: 'certs.badCert, certs.notCa' } }
+  /api/v1/certs/acme:
+    post:
+      summary: Start an ACME HTTP-01 issuance for acme.domains now (runs in the background)
+      responses: { '200': { description: '{ success, started }' }, '409': { description: acme.disabled } }
   /api/v1/workers:
     get:
       summary: Cluster workers (an empty list and cluster false in single-process mode)

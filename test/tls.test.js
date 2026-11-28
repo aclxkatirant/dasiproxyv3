@@ -350,3 +350,12 @@ test('ACME: a wrong challenge answer is reported, nothing is stored; disabled AC
         await off.close();
     }
 });
+
+test('dashboard: Sertifikalar page, strings exist', () => {
+    const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'dashboard.js'), 'utf8');
+    const dict = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'locales', 'tr.json'), 'utf8'));
+    for (const s of ["{ id: 'certs', icon: 'key', render: renderCerts }", "'/api/v1/certs'", "'/api/v1/certs/acme'", "'/api/v1/certs/origin-pull-ca'"]) assert.ok(js.includes(s), s);
+    assert.equal(dict.ui.titles.certs, 'Sertifikalar');
+    for (const k of ['subtitle', 'listTitle', 'empty', 'importTitle', 'httpsTitle', 'acmeTitle', 'originPullTitle', 'acmeIssue', 'imported']) assert.equal(typeof dict.ui.certs[k], 'string', k);
+    for (const k of ['certs_badCert', 'certs_keyMismatch', 'certs_notCa', 'acme_disabled']) assert.equal(typeof dict.errors[k], 'string', k);
+});

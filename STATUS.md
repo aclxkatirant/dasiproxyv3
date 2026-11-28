@@ -40,11 +40,14 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
   split, leader/follower roles in `src/app.js`, `/api/v1/workers*`,
   docs/workers.md
 
+- S9 TLS: `src/tls/{der,certs,acme,manager}.js`, HTTPS listener in app,
+  `/api/v1/certs*`, Sertifikalar page, docs/https.md
+
 ## Next
 
-- S9: HTTPS listener (SNI, cert hot reload), Cloudflare Origin Certificate
-  import, ACME HTTP-01 with a mock (may stay incomplete, non-default), mTLS
-  origin pulls, Sertifikalar UI.
+- S10: Cloudflare ban sync with drift detection (dry-run default), DNS
+  polish, notification center (Telegram, HMAC webhook, routing, quiet hours,
+  dedup, digest, test button).
 
 ## Notes
 

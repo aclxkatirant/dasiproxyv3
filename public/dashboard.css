@@ -1970,3 +1970,19 @@ textarea {
         transition: none !important;
     }
 }
+
+/* Sertifikalar: one line per certificate */
+.cert-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2, 8px) var(--space-3, 12px);
+    padding: var(--space-3, 12px) 0;
+    border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.2));
+}
+.cert-row:last-child {
+    border-bottom: 0;
+}
+.cert-row .grow {
+    min-width: 12rem;
+}
