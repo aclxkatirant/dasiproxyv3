@@ -1654,6 +1654,13 @@ textarea {
     color: var(--heading);
 }
 
+.dialog--wide {
+    width: min(720px, 100%);
+}
+.chip input {
+    margin: 0 4px 0 0;
+}
+
 /* ---------- Attack mode banner ---------- */
 .attack-banner {
     position: relative;

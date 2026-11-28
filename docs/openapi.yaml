@@ -237,6 +237,20 @@ paths:
   /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
   /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
   /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/v1/routes:
+    get:
+      summary: Upstreams of every route with live state
+      responses: { '200': { description: '{ host: { balance, canary: { label, percent, stickyBy } | null, upstreams: [{ label, protocol, weight, backup, drain, canary, down, inFlight }] } }' } }
+  /api/v1/routes/upstreams:
+    post:
+      summary: Replace upstream settings of a route (null removes a key)
+      requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
+      responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/routes/canary:
+    post:
+      summary: Promote (canary becomes the only primary, backups kept) or abort a canary
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string }, action: { type: string, enum: [promote, abort] } } } } } }
+      responses: { '200': { description: '{ success, vhosts }' }, '404': { description: vhost.canary } }
   /api/v1/attack:
     get:
       summary: Attack mode status (state, override, reasons, baseline, effects, recent transitions)

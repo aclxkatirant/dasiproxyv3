@@ -47,6 +47,12 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   works); manual control in the dashboard, API and `dasiiproxy attack
   on|off|auto|status`; Discord alerts with peak stats; banner and timeline
   in the dashboard. See `docs/attack-mode.md`.
+- Several upstreams per route (TCP, Unix sockets, HTTPS with certificate
+  checks), load balancing (round-robin, weighted, least-conn, ip-hash),
+  per-upstream health with backups, one retry of idempotent requests on
+  another upstream, canary with promote/abort, drain; upstream editor on
+  the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
+  `docs/upstreams.md`.
 - Settings `blockedCountries` (country pack, off by default) and
   `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`

@@ -136,3 +136,7 @@ always `127.0.0.1:<port>`. Per-route options:
 | `wsIdleMs` | 1000-86400000 | 600000 | WebSocket idle timeout. |
 | `maxBodyBytes` | bytes | global | Body limit for this route. |
 | `honeypot` | bool | `true` | `false` for sites that really serve e.g. `/wp-login.php`. |
+| `upstreams` | list | `127.0.0.1:<port>` | Several upstreams, see [upstreams.md](upstreams.md). With a list, `port` may be left out. |
+| `balance` | `round-robin`/`weighted`/`least-conn`/`ip-hash` | `round-robin` | How requests are spread. |
+| `canary` | object | none | `{ upstream, percent (0-100), stickyBy: ip/session }` |
+| `maxSocketsPerUpstream` | 1-4096 | 512 | Keep-alive socket limit per upstream. |

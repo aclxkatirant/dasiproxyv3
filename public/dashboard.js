@@ -415,16 +415,19 @@
         ]);
         const facts = h('div', { class: 'row__facts' }, [
             healthChip(route),
-            route.maintenance ? null : h('span', { class: 'data', text: `127.0.0.1:${route.port}` }),
+            route.maintenance ? null : h('span', { class: 'data', text: route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}` }),
+            route.options.canary ? chip(t('ui.upstreams.canaryTag', { p: route.options.canary.percent }), 'warn') : null,
             st ? h('span', { text: t('ui.routes.requests', { n: num(st.requests) }) }) : null,
             st && st.errors ? chip(t('ui.routes.errors', { n: num(st.errors) }), 'alert') : null,
         ]);
         const edit = h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
         const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
+        const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
+        if (ups) ups.addEventListener('click', () => upstreamDialog(route, onChanged));
         const head = h('div', { class: 'row__head' }, [
             h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]),
             h('div', { class: 'row__main' }, [name, facts]),
-            h('div', { class: 'row__actions' }, [edit, del]),
+            h('div', { class: 'row__actions' }, [ups, edit, del]),
         ]);
         const body = h('div', { class: 'row__body', attrs: { id: bodyId, hidden: true } });
         row.append(head, body);
@@ -439,13 +442,14 @@
                 const o = route.options;
                 clear(body).append(
                     card(t('ui.routes.cardTarget'), [
-                        [t('ui.routes.address'), route.maintenance ? t('ui.routes.maintenance') : `127.0.0.1:${route.port}`],
+                        [t('ui.routes.address'), route.maintenance ? t('ui.routes.maintenance') : route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}`],
                         [t('ui.routes.timeout'), o.timeoutMs ? ms(o.timeoutMs) : t('ui.routes.default')],
                         [t('ui.routes.methods'), o.methods ? o.methods.join(', ') : t('ui.routes.default')],
                         [t('ui.routes.honeypot'), o.honeypot === false ? t('ui.common.off') : t('ui.common.on')],
                         [t('ui.routes.lastCheck'), routeHealth(route.domain) && routeHealth(route.domain).lastCheck ? clock(routeHealth(route.domain).lastCheck) : t('ui.common.none')],
                         [t('ui.routes.probe'), routeHealth(route.domain) ? ms(routeHealth(route.domain).latencyMs) : t('ui.common.none')],
                     ]),
+                    upstreamCard(route),
                     card(t('ui.routes.cardTraffic'), [
                         [t('ui.routes.requestsLabel'), s ? num(s.requests) : t('ui.common.none')],
                         [t('ui.routes.errorsLabel'), s ? num(s.errors) : t('ui.common.none')],
@@ -477,6 +481,147 @@
         });
         return row;
     }
+    // Live upstream list of a route (health badges, weights, canary).
+    function upstreamCard(route) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.upstreams.title') }), skeleton(2)]);
+        if (route.maintenance) return box;
+        api('GET', '/api/v1/routes').then(
+            (all) => {
+                const r = all[route.domain];
+                box.lastChild.remove();
+                if (!r) return;
+                const list = h('ul', { class: 'list' });
+                for (const u of r.upstreams) {
+                    const badge = u.drain ? chip(t('ui.upstreams.draining'), 'warn') : u.down ? chip(t('ui.routes.down'), 'alert') : chip(t('ui.routes.active'), 'ok');
+                    const tags = [u.canary ? t('ui.upstreams.canaryTag', { p: r.canary.percent }) : null, u.backup ? t('ui.upstreams.backupTag') : null, t('ui.upstreams.weightTag', { w: u.weight }), u.protocol === 'https' ? 'HTTPS' : null].filter(Boolean).join(' · ');
+                    list.append(h('li', {}, [h('span', { class: 'grow' }, [h('div', { class: 'data', text: u.label }), h('div', { class: 'muted', text: tags })]), badge]));
+                }
+                box.append(h('p', { class: 'small muted', text: t('ui.upstreams.balanceIs', { b: tCode('upstreams.balance', r.balance) }) }), list);
+            },
+            (e) => box.append(errorState(e))
+        );
+        return box;
+    }
+
+    // Editor for the upstreams of a route: rows, balance, canary.
+    function upstreamDialog(route, onChanged) {
+        const titleId = 'upstream-dlg';
+        const o = route.options || {};
+        const rows = (o.upstreams || [{ host: '127.0.0.1', port: route.port }]).map((u) => ({ target: u.socket ? `unix:${u.socket}` : `${u.host.includes(':') ? `[${u.host}]` : u.host}:${u.port}`, weight: u.weight || 1, backup: Boolean(u.backup), drain: Boolean(u.drain), https: u.protocol === 'https', servername: u.servername || '', insecure: u.rejectUnauthorized === false }));
+        const canary = o.canary ? { target: o.canary.upstream.socket ? `unix:${o.canary.upstream.socket}` : `${o.canary.upstream.host}:${o.canary.upstream.port}`, percent: o.canary.percent, stickyBy: o.canary.stickyBy || 'ip' } : { target: '', percent: 10, stickyBy: 'ip' };
+        let balance = o.balance || 'round-robin';
+        const errorBox = h('div', { attrs: { role: 'alert' } });
+        const listBox = h('div', { class: 'cond-rows' });
+        const toUpstream = (r) => {
+            const m = /^unix:(.+)$/.exec(r.target.trim());
+            const tcp = /^\[([0-9a-fA-F:.]+)\]:(\d{1,5})$/.exec(r.target.trim()) || /^([^:[\]]+):(\d{1,5})$/.exec(r.target.trim());
+            const u = m ? { socket: m[1] } : tcp ? { host: tcp[1], port: Number(tcp[2]) } : { host: r.target.trim(), port: 0 };
+            if (Number(r.weight) !== 1) u.weight = Number(r.weight);
+            if (r.backup) u.backup = true;
+            if (r.drain) u.drain = true;
+            if (r.https) {
+                u.protocol = 'https';
+                if (r.servername) u.servername = r.servername.trim();
+                if (r.insecure) u.rejectUnauthorized = false;
+            }
+            return u;
+        };
+        function drawRows() {
+            clear(listBox);
+            rows.forEach((r, i) => {
+                const target = input({ value: r.target, spellcheck: 'false', placeholder: '10.0.0.5:3000', 'aria-label': t('ui.upstreams.target') });
+                target.addEventListener('input', () => (r.target = target.value));
+                const weight = input({ type: 'number', min: 1, max: 100, value: r.weight, 'aria-label': t('ui.upstreams.weight') });
+                weight.addEventListener('input', () => (r.weight = weight.value));
+                const flags = h('div', { class: 'chips' });
+                for (const [k, label] of [['backup', 'ui.upstreams.backup'], ['drain', 'ui.upstreams.drain'], ['https', 'ui.upstreams.https'], ['insecure', 'ui.upstreams.insecure']]) {
+                    const cb = h('input', { attrs: { type: 'checkbox', checked: r[k] } });
+                    cb.addEventListener('change', () => {
+                        r[k] = cb.checked;
+                        if (k === 'https') drawRows();
+                    });
+                    if (k === 'insecure' && !r.https) continue;
+                    flags.append(h('label', { class: 'chip chip--plain' }, [cb, t(label)]));
+                }
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', disabled: rows.length === 1, 'aria-label': t('ui.upstreams.remove') } }, [icon('trash')]);
+                rm.addEventListener('click', () => {
+                    rows.splice(i, 1);
+                    drawRows();
+                });
+                const cells = [target, weight];
+                if (r.https) {
+                    const sn = input({ value: r.servername, spellcheck: 'false', placeholder: 'api.ornek.com', 'aria-label': t('ui.upstreams.servername') });
+                    sn.addEventListener('input', () => (r.servername = sn.value));
+                    cells.push(sn);
+                }
+                listBox.append(h('div', { class: 'cond-row' }, [...cells, rm]), flags);
+            });
+            const add = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('plus'), t('ui.upstreams.add')]);
+            add.addEventListener('click', () => {
+                rows.push({ target: '', weight: 1, backup: false, drain: false, https: false, servername: '', insecure: false });
+                drawRows();
+            });
+            listBox.append(add);
+        }
+        const bal = select(['round-robin', 'weighted', 'least-conn', 'ip-hash'].map((b) => [b, tCode('upstreams.balance', b)]), balance);
+        bal.addEventListener('change', () => (balance = bal.value));
+        const cTarget = input({ value: canary.target, spellcheck: 'false', placeholder: '10.0.0.9:3000' });
+        const cPercent = input({ type: 'number', min: 0, max: 100, value: canary.percent });
+        const cSticky = select([['ip', t('ui.upstreams.stickyIp')], ['session', t('ui.upstreams.stickySession')]], canary.stickyBy);
+        const canaryActions = h('div', { class: 'form-actions' });
+        const finish = async (action) => {
+            if (!(await confirmDialog({ title: t(`ui.upstreams.${action}Title`), body: t(`ui.upstreams.${action}Body`), confirm: t(`ui.upstreams.${action}`), danger: action === 'abort' }))) return;
+            try {
+                const r = await api('POST', '/api/v1/routes/canary', { domain: route.domain, action });
+                toast(t('ui.common.saved'));
+                close();
+                onChanged(r.vhosts);
+            } catch (e) {
+                fail(e);
+            }
+        };
+        if (o.canary) {
+            const promote = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.upstreams.promote'), attrs: { type: 'button' } });
+            const abort = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.upstreams.abort'), attrs: { type: 'button' } });
+            promote.addEventListener('click', () => finish('promote'));
+            abort.addEventListener('click', () => finish('abort'));
+            canaryActions.append(promote, abort);
+        }
+        const save = h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'button' } });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
+        const dialog = h('div', { class: 'dialog dialog--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+            h('h2', { text: t('ui.upstreams.dialogTitle', { domain: route.domain }), attrs: { id: titleId } }),
+            h('p', { text: t('ui.upstreams.dialogHelp') }),
+            errorBox,
+            listBox,
+            field('ui.upstreams.balanceLabel', bal, 'ui.upstreams.balanceHint'),
+            h('h3', { class: 'small', text: t('ui.upstreams.canary') }),
+            h('p', { class: 'small muted', text: t('ui.upstreams.canaryHelp') }),
+            h('div', { class: 'form-grid' }, [field('ui.upstreams.canaryTarget', cTarget), field('ui.upstreams.canaryPercent', cPercent), field('ui.upstreams.sticky', cSticky)]),
+            canaryActions,
+            h('div', { class: 'dialog__actions' }, [cancel, save]),
+        ]);
+        const close = openLayer(dialog);
+        cancel.addEventListener('click', close);
+        save.addEventListener('click', async () => {
+            clear(errorBox);
+            save.disabled = true;
+            try {
+                const body = { domain: route.domain, upstreams: rows.map(toUpstream), balance, canary: null };
+                if (cTarget.value.trim()) body.canary = { upstream: toUpstream({ target: cTarget.value, weight: 1 }), percent: Number(cPercent.value), stickyBy: cSticky.value };
+                const r = await api('POST', '/api/v1/routes/upstreams', body);
+                toast(t('ui.common.saved'));
+                close();
+                onChanged(r.vhosts);
+            } catch (e) {
+                clear(errorBox).append(errorState(e));
+            } finally {
+                save.disabled = false;
+            }
+        });
+        drawRows();
+    }
+
     function card(title, facts) {
         const dl = h('dl', { class: 'card__facts' });
         for (const [k, v] of facts) dl.append(h('dt', { text: k }), h('dd', { class: 'data', text: v }));

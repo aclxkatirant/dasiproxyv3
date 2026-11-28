@@ -26,10 +26,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S4 attack mode: `src/security/attack.js`, effects via `effectiveConfig()`
   in `src/app.js`, Cloudflare security level, CLI `attack`, banner
 
+- S5 upstreams: `src/proxy/upstreams.js`, `src/proxy/balancer.js`,
+  forwarder per-upstream agents and retry, API, CLI, Rotalar editor
+
 ## Next
 
-- S5: multiple upstreams per route (`src/config/vhosts.js` model,
-  `src/proxy/balancer.js`, forward.js agents per upstream), canary, drain.
+- S6: microcache (`src/proxy/cache.js`, coalescing, purge) and compression
+  (zlib streams, only outside Cloudflare mode).
 
 ## Notes
 

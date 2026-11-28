@@ -270,3 +270,14 @@ test('API: replace upstreams, canary promote and abort; validation; CLI add/drai
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('dashboard: upstream editor and live list on the Rotalar page, strings exist', () => {
+    const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'dashboard.js'), 'utf8');
+    const dict = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'locales', 'tr.json'), 'utf8'));
+    for (const need of ['function upstreamDialog(', 'function upstreamCard(', "'/api/v1/routes/upstreams'", "'/api/v1/routes/canary'", "'/api/v1/routes'"]) assert.ok(js.includes(need), need);
+    for (const b of ['round-robin', 'weighted', 'least-conn', 'ip-hash']) assert.equal(typeof dict.ui.upstreams.balance[b], 'string', b);
+    for (const a of ['promote', 'abort']) {
+        assert.equal(typeof dict.ui.upstreams[`${a}Title`], 'string');
+        assert.equal(typeof dict.ui.upstreams[`${a}Body`], 'string');
+    }
+});

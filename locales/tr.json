@@ -1050,6 +1050,48 @@
                 "dropBanned": "Yasaklı istemcilere yanıt verilmez",
                 "cloudflareUnderAttack": "Cloudflare \"Under Attack\" modu"
             }
+        },
+        "upstreams": {
+            "title": "Hedef Sunucular",
+            "editLabel": "{{domain}} Hedef Sunucularını düzenle",
+            "count": "{{n}} Hedef Sunucu",
+            "dialogTitle": "{{domain}}: Hedef Sunucular",
+            "dialogHelp": "İstekler aşağıdaki sunuculara dağıtılır. Yedekler yalnızca birincil sunucular yanıt vermediğinde kullanılır.",
+            "target": "Adres (host:port ya da unix:/yol)",
+            "weight": "Ağırlık",
+            "servername": "TLS sunucu adı",
+            "backup": "Yedek",
+            "drain": "Boşalt (yeni istek alma)",
+            "https": "HTTPS",
+            "insecure": "Sertifikayı doğrulama",
+            "add": "Hedef Sunucu ekle",
+            "remove": "Hedef Sunucuyu kaldır",
+            "balanceLabel": "Dağıtım yöntemi",
+            "balanceHint": "Ağırlıklar yalnızca ağırlıklı dağıtımda kullanılır.",
+            "balanceIs": "Dağıtım: {{b}}",
+            "balance": {
+                "round-robin": "Sırayla",
+                "weighted": "Ağırlıklı",
+                "least-conn": "En az bağlantı",
+                "ip-hash": "İstemciye sabit (IP)"
+            },
+            "canary": "Canary",
+            "canaryHelp": "Yeni bir sürümü trafiğin küçük bir bölümüyle deneyin. Boş bırakırsanız canary kapalıdır.",
+            "canaryTarget": "Canary adresi",
+            "canaryPercent": "Trafik yüzdesi",
+            "sticky": "Sabitleme",
+            "stickyIp": "IP'ye göre",
+            "stickySession": "Oturuma göre",
+            "promote": "Canary'yi kalıcı yap",
+            "abort": "Canary'yi iptal et",
+            "promoteTitle": "Canary kalıcı yapılsın mı?",
+            "promoteBody": "Tüm trafik canary sunucusuna gider; mevcut birincil sunucular kaldırılır (yedekler kalır).",
+            "abortTitle": "Canary iptal edilsin mi?",
+            "abortBody": "Canary kaldırılır; trafik yalnızca mevcut sunuculara gider.",
+            "canaryTag": "Canary %{{p}}",
+            "backupTag": "Yedek",
+            "weightTag": "Ağırlık {{w}}",
+            "draining": "Boşaltılıyor"
         }
     },
     "setup": {
