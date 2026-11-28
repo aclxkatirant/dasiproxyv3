@@ -79,8 +79,12 @@ function contains(blockList, ip) {
 // Rebuilds a BlockList only when the configured entries change.
 function cachedList() {
     let key = null;
+    let ref = null;
     let list = new net.BlockList();
     return (entries) => {
+        // Settings arrays are replaced on reload, so the same array means no change.
+        if (entries === ref) return list;
+        ref = entries;
         const k = entries.join(',');
         if (k !== key) {
             key = k;
