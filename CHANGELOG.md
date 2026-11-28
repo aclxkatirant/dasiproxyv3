@@ -4,6 +4,13 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- Error pages (`staticPages/*.html`) are simpler (plain numeral instead of
+  the halftone SVG, no radar rings; about 3.6 KB each instead of 40 KB) with
+  the same look, and English by default. Their text lives in
+  `scripts/build-error-pages.js`, no longer in `locales/tr.json`.
+
 ## [3.1.0] - 2026-11-28
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Every new feature is
