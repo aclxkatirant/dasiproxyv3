@@ -13,9 +13,15 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test --test-concurrency=1 --test-timeout=20000 \"test/**/*.test.js\"",
-    "bench": "node bench/run.js"
+    "bench": "node bench/run.js",
+    "lint": "node scripts/lint.js"
   },
   "bin": {
     "dasiiproxy": "bin/dasiiproxy.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0"
   }
 }

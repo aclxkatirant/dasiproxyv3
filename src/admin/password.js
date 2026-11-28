@@ -46,7 +46,7 @@ async function verifyPassword(password, stored) {
 
 const COMMON = new Set([
     'password', 'password1', 'password123', '123456789012', 'qwertyuiop12', 'administrator',
-    'dasiiproxy', 'dasiproxy', 'sifre123456', 'şifre123456', 'admin1234567', 'letmein12345',
+    'dasiiproxy', 'dasiproxy', 'sifre123456', 'şifre123456', 'admin1234567', 'letmein12345', // lint-allow: common-password data, not UI text
 ]);
 
 // Returns null when acceptable, or a locale key explaining the problem.
