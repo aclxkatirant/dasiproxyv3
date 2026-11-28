@@ -52,7 +52,7 @@ function createPipeline(deps) {
         // Direct access by IP or a malformed Host header never reaches a route.
         if (!ctx.host) return done(reject(403, 'host.invalid'));
 
-        if (!whitelisted && rateLimiter.isLimited(ip) && !rateLimiter.allowPriority(ctx.host)) {
+        if (!whitelisted && rateLimiter.isLimited(ip)) {
             return done(reject(429, 'rateLimit'));
         }
 

@@ -181,3 +181,19 @@ test('blockAIBots blocks AI crawlers but not search engines', async () => {
         await up.close();
     }
 });
+
+test('app.reload() picks up file edits when hot reload is off', async () => {
+    const up = await startUpstream((req, res) => res.end('ok'));
+    const ctx = await startApp({ vhosts: {} });
+    try {
+        fs.writeFileSync(path.join(ctx.dataDir, 'vhosts.json'), JSON.stringify({ 'r.test': String(up.port) }));
+        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), JSON.stringify(['203.0.113.50']));
+        ctx.app.reload();
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('r.test') })).status, 200);
+        const banned = await request(ctx.ports.proxy, { headers: cfHeaders('r.test', { 'cf-connecting-ip': '203.0.113.50' }) });
+        assert.equal(banned.status, 403);
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});

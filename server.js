@@ -30,6 +30,8 @@ function main() {
 
     process.on('SIGTERM', () => shutdown('SIGTERM'));
     process.on('SIGINT', () => shutdown('SIGINT'));
+    // systemctl reload / kill -HUP: re-read config files without a restart.
+    if (process.platform !== 'win32') process.on('SIGHUP', () => app.reload());
     process.on('uncaughtException', (err) => {
         app.log.error('[FATAL] uncaught exception:', err && err.stack ? err.stack : err);
         shutdown('uncaughtException', 1);

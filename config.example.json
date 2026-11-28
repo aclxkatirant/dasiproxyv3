@@ -5,10 +5,6 @@
         "limit": 120,
         "window": 60000
     },
-    "enablePriorityByTraffic": false,
-    "priorityEvaluateIntervalDays": 30,
-    "priorityTopCount": 10,
-    "highTrafficThresholdRequestsPerWindow": 1000,
     "enableDpSessionApi": false,
     "dpSessionApiDomain": "",
     "blockAIBots": false,

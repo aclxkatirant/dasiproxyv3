@@ -19,6 +19,7 @@ WorkingDirectory=/opt/dasiiproxy
 Environment=NODE_ENV=production
 Environment=DASIIPROXY_DATA_DIR=/var/lib/dasiiproxy
 ExecStart=/usr/bin/env node /opt/dasiiproxy/server.js
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=20

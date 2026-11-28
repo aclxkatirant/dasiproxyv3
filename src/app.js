@@ -200,18 +200,8 @@ function createApp(options = {}) {
         }, 30000)
     );
 
-    // ---- dasii Adaptive Traffic Router (ATR): visit stats and priority sites ----
-    const visitStats = readJson(path.join(dataDir, 'visit_stats.json'), {}).value || {};
-    const topSites = new Set(readJson(path.join(dataDir, 'priority_sites.json'), []).value || []);
-    function recordVisit(host) {
-        visitStats[host] = (visitStats[host] || 0) + 1;
-    }
-
     const rateLimiter = {
         isLimited: (ip) => limiter.hit(ip).limited,
-        allowPriority(host) {
-            return Boolean(cfg().enablePriorityByTraffic && options.isHighTraffic && topSites.has(host));
-        },
     };
 
     // ---- Vhosts ----
@@ -373,7 +363,6 @@ function createApp(options = {}) {
         const declared = Number(req.headers['content-length'] || 0);
         if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
 
-        recordVisit(host);
         const dpSessionId = getDpSession(ip, req);
         if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
@@ -423,32 +412,56 @@ function createApp(options = {}) {
     });
 
     // ---- Dashboard ----
-    function createCloudflareRecord(domain) {
+    // Cloudflare API call; resolves { status, body } and never rejects on HTTP errors.
+    function cloudflareApi(method, apiPath, payload) {
+        const data = payload ? JSON.stringify(payload) : null;
+        return new Promise((resolve, reject) => {
+            const req = https.request(
+                {
+                    method,
+                    hostname: 'api.cloudflare.com',
+                    path: `/client/v4${apiPath}`,
+                    timeout: 15000,
+                    headers: {
+                        Authorization: `Bearer ${cfg().cfApiToken}`,
+                        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}),
+                    },
+                },
+                (res) => {
+                    let body = '';
+                    res.setEncoding('utf8');
+                    res.on('data', (c) => {
+                        if (body.length < 1024 * 1024) body += c;
+                    });
+                    res.on('end', () => resolve({ status: res.statusCode, body }));
+                }
+            );
+            req.on('timeout', () => req.destroy(new Error('timeout')));
+            req.on('error', reject);
+            req.end(data);
+        });
+    }
+
+    // Creates a proxied A record unless one with this name already exists.
+    async function createCloudflareRecord(domain) {
         const c = cfg();
         if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId && c.serverPublicIp)) return;
-        const cfData = JSON.stringify({ type: 'A', name: domain, content: c.serverPublicIp, proxied: true, comment: 'Added via dasiiproxy' });
-        const cfReq = https.request(
-            {
-                method: 'POST',
-                hostname: 'api.cloudflare.com',
-                path: `/client/v4/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`,
-                headers: {
-                    'Content-Type': 'application/json',
-                    Authorization: `Bearer ${c.cfApiToken}`,
-                    'Content-Length': Buffer.byteLength(cfData),
-                },
-            },
-            (cfRes) => {
-                let cfBody = '';
-                cfRes.on('data', (chunk) => (cfBody += chunk));
-                cfRes.on('end', () => {
-                    if (cfRes.statusCode === 200 || cfRes.statusCode === 201) log.info('[CLOUDFLARE] DNS record created:', domain);
-                    else log.error('[CLOUDFLARE ERROR]', cfRes.statusCode, cfBody.slice(0, 500));
-                });
+        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
+        try {
+            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
+            if (found.status === 200) {
+                const records = JSON.parse(found.body).result || [];
+                if (records.some((r) => ['A', 'AAAA', 'CNAME'].includes(r.type))) {
+                    log.info('[CLOUDFLARE] DNS record already exists:', domain);
+                    return;
+                }
             }
-        );
-        cfReq.on('error', (err) => log.error('[CLOUDFLARE ERROR] request failed:', err.message));
-        cfReq.end(cfData);
+            const res = await cloudflareApi('POST', zone, { type: 'A', name: domain, content: c.serverPublicIp, proxied: true, comment: 'Added via dasiiproxy' });
+            if (res.status === 200 || res.status === 201) log.info('[CLOUDFLARE] DNS record created:', domain);
+            else log.error('[CLOUDFLARE ERROR]', res.status, res.body.slice(0, 500));
+        } catch (err) {
+            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
+        }
     }
 
     const auth = createAuth();
@@ -530,6 +543,18 @@ function createApp(options = {}) {
         return ports;
     }
 
+    // Re-reads config.json, secrets, vhosts.json and blacklist.json (SIGHUP).
+    function reload() {
+        try {
+            settings.load();
+        } catch (e) {
+            log.error('[CONFIG ERROR]', e.message);
+        }
+        vhosts.load();
+        banStore.load();
+        log.info('[RELOAD] configuration reloaded');
+    }
+
     async function close() {
         for (const timer of timers) clearInterval(timer);
         for (const w of watchers) w.close();
@@ -546,7 +571,7 @@ function createApp(options = {}) {
         await Promise.all(writers.map((w) => w.flush()));
     }
 
-    return { proxyServer, dashboardServer, start, close, log, ipResolver, settings, auth, getConfig: cfg };
+    return { proxyServer, dashboardServer, start, close, reload, log, ipResolver, settings, auth, getConfig: cfg };
 }
 
 module.exports = { createApp };
