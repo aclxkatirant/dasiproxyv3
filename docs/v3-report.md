@@ -91,6 +91,15 @@ attack mix is now as fast as the direct upstream.
 - Honeypot bans skip any request with `Sec-Fetch-Site`; a scanner that
   fakes it avoids the extra ban (it still gets 403, WAF and rate limits).
 
+- CodeQL (security-extended) reports one open item,
+  `js/remote-property-injection` in `src/proxy/forward.js`: the forwarder
+  passes upstream response header names to the client. That is the job of a
+  reverse proxy; names are validated against the RFC 9110 token grammar,
+  kept in a Map and checked again by node:http. It needs a maintainer
+  decision (dismiss in GitHub code scanning, or an exclusion in
+  `.github/codeql/codeql-config.yml`); until then the `codeql` workflow
+  fails on it while `ci` is green.
+
 ## Next steps
 
 1. Run `install.sh` on a fresh Ubuntu LTS VM and `install.ps1` on Windows;
