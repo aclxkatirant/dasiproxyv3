@@ -341,6 +341,7 @@ function createSettings({ dataDir, env = process.env, log, hashLegacyPassword })
     }
 
     return {
+        secretsInConfigFile: () => [...SECRET_KEYS, ...LEGACY_SECRET_KEYS].some((k) => k in fileConfig),
         load,
         update,
         setSecret,

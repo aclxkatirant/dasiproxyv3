@@ -157,3 +157,4 @@ vite.config.ts.timestamp-*
 /.omc/
 /.claude/
 /stats.json
+/audit.log

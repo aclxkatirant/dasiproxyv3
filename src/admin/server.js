@@ -19,6 +19,35 @@ const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
 const MAX_BODY = 64 * 1024;
 const LOOPBACK = new Set(['127.0.0.1', '::1']);
 
+// Admin actions written to the audit log, by route.
+const AUDIT_EVENTS = {
+    'POST /api/login': 'auth.login',
+    'POST /api/logout': 'auth.logout',
+    'POST /api/password': 'auth.password.changed',
+    'POST /api/2fa/enable': 'auth.2fa.enabled',
+    'POST /api/2fa/disable': 'auth.2fa.disabled',
+    'POST /api/config': 'config.updated',
+    'POST /api/whitelist/add': 'whitelist.added',
+    'POST /api/whitelist/delete': 'whitelist.removed',
+    'POST /api/vhosts/add': 'vhost.added',
+    'POST /api/vhosts/delete': 'vhost.removed',
+    'POST /api/dpsession/key': 'dpsession.key.rotated',
+    'POST /api/sessions/ban': 'ban.created',
+    'POST /api/sessions/unban': 'ban.removed',
+    'POST /api/bans/add': 'ban.created',
+    'POST /api/bans/remove': 'ban.removed',
+    'POST /api/reload': 'config.reloaded',
+};
+// Only these body fields reach the audit log; passwords, codes and tokens never do.
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes'];
+function auditDetail(key, body) {
+    if (!body || typeof body !== 'object') return null;
+    if (key === 'POST /api/config') return { keys: Object.keys(body) };
+    const out = {};
+    for (const f of AUDIT_FIELDS) if (body[f] !== undefined) out[f] = typeof body[f] === 'string' ? body[f].slice(0, 200) : body[f];
+    return Object.keys(out).length ? out : null;
+}
+
 const STATIC_FILES = {
     '/': { file: 'dashboard.html', type: 'text/html; charset=utf-8' },
     '/assets/dashboard.css': { file: 'public/dashboard.css', type: 'text/css; charset=utf-8' },
@@ -75,6 +104,7 @@ function readBody(req) {
             try {
                 const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
                 if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not an object');
+                req.parsedBody = data; // for the audit log (allow-listed fields only)
                 resolve(data);
             } catch {
                 reject(new HttpError(400, 'body.invalidJson', t('errors.invalidJson')));
@@ -351,6 +381,51 @@ function createDashboardServer(deps) {
         },
 
         'GET /api/blacklist': () => lists.blacklistArray(),
+        // Bans with reason, source and expiry (IPs and CIDR ranges).
+        'GET /api/bans': () => lists.blacklistEntries(),
+        'POST /api/bans/add': async ({ req }) => {
+            const body = await readBody(req);
+            const target = normalizeTarget(body.target);
+            if (!target) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            const minutes = body.durationMinutes === undefined || body.durationMinutes === null ? 0 : Number(body.durationMinutes);
+            if (!Number.isInteger(minutes) || minutes < 0 || minutes > 525600) throw new HttpError(400, 'ban.duration', t('errors.banDuration'));
+            const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'manual';
+            lists.ban(target, { source: 'manual', reason, durationMs: minutes ? minutes * 60000 : null });
+            return { success: true, bans: lists.blacklistEntries() };
+        },
+        'POST /api/bans/remove': async ({ req }) => {
+            const target = normalizeTarget((await readBody(req)).target);
+            if (!target || !lists.unban(target)) throw new HttpError(404, 'ban.notFound', t('errors.banNotFound'));
+            return { success: true, bans: lists.blacklistEntries() };
+        },
+        'POST /api/reload': () => {
+            deps.reload();
+            return { success: true };
+        },
+        'GET /api/audit': ({ url }) => deps.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
+        'GET /api/posture': () => posture(),
+        // Everything the overview needs in one call (P23).
+        'GET /api/summary': () => summary(),
+        // Server-sent events: a summary every few seconds instead of polling.
+        'GET /api/events': ({ req, res }) => {
+            if (sseClients.size >= MAX_SSE) throw new HttpError(429, 'events.tooMany', t('errors.tooManyStreams'));
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-store',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no',
+            });
+            const push = () => res.write(`event: summary\ndata: ${JSON.stringify(live())}\n\n`);
+            push();
+            const timer = setInterval(push, SSE_INTERVAL_MS);
+            sseClients.add(res);
+            const stop = () => {
+                clearInterval(timer);
+                sseClients.delete(res);
+            };
+            req.on('close', stop);
+            res.on('error', stop);
+        },
 
         'GET /api/vhosts': () => vhosts.toJSON(),
         'POST /api/vhosts/add': async ({ req }) => {
@@ -419,6 +494,70 @@ function createDashboardServer(deps) {
             return { success: true };
         },
     };
+
+    const MAX_SSE = 10;
+    const SSE_INTERVAL_MS = deps.sseIntervalMs || 3000;
+    const sseClients = new Set();
+
+    // Small, frequently refreshed part of the overview (sent over SSE).
+    function live() {
+        const m = metrics.snapshot();
+        return {
+            time: Date.now(),
+            metrics: m,
+            memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() },
+            loadAvg: os.loadavg(),
+            sessions: dpSessions.size(),
+            bans: lists.blacklistEntries().length,
+            maintenanceMode: Boolean(cfg().maintenanceMode),
+            recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
+                id: d.id,
+                time: d.time,
+                ip: d.ip,
+                host: d.host,
+                path: d.path,
+                reason: d.reason,
+                rule: d.rule,
+            })),
+        };
+    }
+
+    function summary() {
+        return {
+            version: deps.version,
+            uptime: Math.floor(process.uptime()),
+            cpus: os.cpus().length,
+            config: settings.publicView(),
+            vhosts: vhosts.toJSON(),
+            whitelist: cfg().ipWhitelist,
+            posture: posture(),
+            live: live(),
+        };
+    }
+
+    // Security posture checks (v3 feature 18). Each check has a stable id;
+    // the UI maps ids to Turkish text and guidance.
+    function posture() {
+        const c = cfg();
+        const loop = ['127.0.0.1', '::1', 'localhost'].includes(String(c.dashboardHost));
+        const nodeMajor = Number(process.versions.node.split('.')[0]);
+        const isRoot = typeof process.getuid === 'function' ? process.getuid() === 0 : null;
+        const checks = [
+            { id: 'passwordSet', ok: Boolean(c.dashboardPasswordHash), weight: 3 },
+            { id: 'twoFactor', ok: Boolean(c.totpSecret), weight: 2 },
+            { id: 'dashboardLocal', ok: loop, weight: 2 },
+            { id: 'requireCloudflare', ok: c.requireCloudflare !== false, weight: 2 },
+            { id: 'secretsSeparate', ok: !settings.secretsInConfigFile(), weight: 2 },
+            { id: 'wafBlocking', ok: c.wafMode === 'block' || c.wafMode === undefined, weight: 1 },
+            { id: 'nonRoot', ok: isRoot === null ? null : !isRoot, weight: 2 },
+            { id: 'nodeSupported', ok: nodeMajor >= 22, weight: 1 },
+            { id: 'accessLogRetention', ok: !c.enableAccessLogs || c.accessLogRetentionDays > 0, weight: 1 },
+        ];
+        const scored = checks.filter((x) => x.ok !== null);
+        const total = scored.reduce((a, x) => a + x.weight, 0);
+        const got = scored.filter((x) => x.ok).reduce((a, x) => a + x.weight, 0);
+        return { score: total ? Math.round((got / total) * 100) : 0, checks };
+    }
 
     function originAllowed(req) {
         const origin = req.headers.origin;
@@ -490,8 +629,11 @@ function createDashboardServer(deps) {
                 }
             }
             const result = await handler(ctx);
+            const event = AUDIT_EVENTS[key];
+            if (event && deps.audit) deps.audit.record(event, ip, auditDetail(key, req.parsedBody));
             if (!res.headersSent) send(res, 200, result);
         } catch (err) {
+            if (key === 'POST /api/login' && deps.audit) deps.audit.record('auth.login.failed', ip, { code: err.code || 'error' });
             if (!res.headersSent) fail(res, err);
         }
     }

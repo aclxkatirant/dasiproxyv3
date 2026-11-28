@@ -24,6 +24,7 @@ const { createForwarder } = require('./proxy/forward');
 const { createDebouncedWriter } = require('./util/atomic-write');
 const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 const { createAuth } = require('./admin/auth');
+const { createAuditLog } = require('./admin/audit');
 const { createDashboardServer } = require('./admin/server');
 const { hashPasswordSync } = require('./admin/password');
 const { t } = require('./i18n');
@@ -311,11 +312,25 @@ function createApp(options = {}) {
 
     // ---- Proxy server ----
     const decisions = createDecisionLog();
+    const HONEYPOT_STRIKES = 3;
+    const honeypotHits = new Map(); // ip -> { count, first }
+    function honeypotStrike(ip) {
+        const t = Date.now();
+        let h = honeypotHits.get(ip);
+        if (!h || t - h.first > 10 * 60 * 1000) h = { count: 0, first: t };
+        h.count++;
+        honeypotHits.delete(ip);
+        honeypotHits.set(ip, h);
+        if (honeypotHits.size > 10000) honeypotHits.delete(honeypotHits.keys().next().value);
+        return h.count;
+    }
     const botVerifier = options.botVerifier || createVerifier();
     const pipeline = createPipeline({
         botVerifier,
-        onHoneypot(ip) {
+        onHoneypot(ip, { subrequest }) {
             const minutes = cfg().honeypotBanMinutes;
+            // Browser sub-requests ban only after HONEYPOT_STRIKES hits in 10 min.
+            if (subrequest && honeypotStrike(ip) < HONEYPOT_STRIKES) return;
             if (minutes > 0) {
                 const durationMs = minutes * 60 * 1000;
                 if (lists.ban(ip, { source: 'honeypot', reason: 'honeypot', durationMs })) log.warn('[HONEYPOT BAN]', ip, `${minutes} min`);
@@ -494,6 +509,8 @@ function createApp(options = {}) {
         }
     }
 
+    const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
+    writers.push(audit);
     const auth = createAuth();
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
     authSweep.unref();
@@ -509,6 +526,8 @@ function createApp(options = {}) {
         metrics,
         decisions,
         pipeline,
+        audit,
+        reload: () => reload(),
         logsDir,
         assetsDir,
         ipResolver,
