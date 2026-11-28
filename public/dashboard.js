@@ -505,6 +505,31 @@
         return box;
     }
 
+    // Cluster workers: one line per worker and a rolling restart button.
+    function workersBox() {
+        const box = h('div', {}, [skeleton(1)]);
+        api('GET', '/api/v1/workers')
+            .then((r) => {
+                clear(box);
+                if (!r.cluster) return box.append(h('p', { class: 'muted', text: t('ui.workers.single') }));
+                const list = h('ul', { class: 'rule-list' });
+                for (const w of r.workers) list.append(h('li', { class: 'data', text: t('ui.workers.row', { slot: w.slot, role: t(`ui.workers.roles.${w.role}`), pid: w.pid, requests: num(w.requests), rss: bytes(w.rssBytes) }) }));
+                const restart = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.workers.restart'), attrs: { type: 'button' } });
+                restart.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.workers.restart'), body: t('ui.workers.restartConfirm'), confirm: t('ui.workers.restart'), danger: false }))) return;
+                    try {
+                        await api('POST', '/api/v1/workers/restart', {});
+                        toast(t('ui.workers.restarting'));
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                box.append(list, h('div', { class: 'form-actions' }, [restart]));
+            })
+            .catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
     // Global dasiiATR settings: switch, capacity, reservation, wait.
     function atrSettings(c) {
         const a = c.atr || {};
@@ -1744,6 +1769,7 @@
                         toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
                     ]),
                     panel('ui.atr.globalTitle', null, [atrSettings(c)]),
+                    panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
                     panel('ui.settings.logsTitle', null, [
                         toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
                         toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),

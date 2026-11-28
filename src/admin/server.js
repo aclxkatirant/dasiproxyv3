@@ -43,6 +43,7 @@ const AUDIT_EVENTS = {
     'POST /api/v1/routes/upstreams': 'vhost.upstreams',
     'POST /api/v1/routes/canary': 'vhost.canary',
     'POST /api/v1/cache/purge': 'cache.purged',
+    'POST /api/v1/workers/restart': 'workers.restarted',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -594,6 +595,13 @@ function createDashboardServer(deps) {
         // Microcache statistics and purge (by route, optionally by path prefix).
         'GET /api/v1/cache': () => deps.microcache.stats(),
         'GET /api/v1/atr': () => deps.atr.status(),
+        // Cluster workers (null list in single-process mode).
+        'GET /api/v1/workers': () => ({ cluster: Boolean(deps.workers), workers: deps.workers ? deps.workers.status() : [] }),
+        'POST /api/v1/workers/restart': () => {
+            if (!deps.workers) throw new HttpError(409, 'workers.single', t('errors.workersSingle'));
+            deps.workers.rollingRestart();
+            return { success: true };
+        },
         'POST /api/v1/cache/purge': async ({ req }) => {
             const body = await readBody(req);
             const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
@@ -747,6 +755,7 @@ function createDashboardServer(deps) {
             bans: lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: deps.health ? deps.health.snapshot() : {},
+            workers: deps.workers ? deps.workers.status() : null,
             atr: deps.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(deps.atr.status()) : null,
             attack: deps.attack ? { state: deps.attack.status().state, active: deps.attack.active(), override: deps.attack.status().override, since: deps.attack.status().since } : null,
             recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({

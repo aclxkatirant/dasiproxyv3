@@ -66,5 +66,6 @@
         "shedNormalAt": 0.97,
         "eventLoopShedMs": 150,
         "retryAfterSeconds": 5
-    }
+    },
+    "workers": 1
 }

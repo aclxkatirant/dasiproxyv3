@@ -31,7 +31,8 @@
         "upstreamsInvalid": "Hedef sunucu ayarları geçersiz. Adresleri, portları ve ağırlıkları kontrol edin; en az bir birincil Hedef Sunucu gerekir.",
         "canaryNotFound": "Bu rotada canary yok.",
         "canaryAction": "İşlem promote ya da abort olmalı.",
-        "cachePrefix": "Yol öneki / ile başlamalı ve en fazla 512 karakter olmalı."
+        "cachePrefix": "Yol öneki / ile başlamalı ve en fazla 512 karakter olmalı.",
+        "workersSingle": "Tek süreç modunda çalışıyor; yeniden başlatılacak çalışan yok."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -838,7 +839,8 @@
             "attack_override": "Saldırı Modu elle değiştirildi",
             "vhost_upstreams": "Hedef sunucular değiştirildi",
             "vhost_canary": "Canary sonuçlandırıldı",
-            "cache_purged": "Önbellek temizlendi"
+            "cache_purged": "Önbellek temizlendi",
+            "workers_restarted": "Çalışanlar sırayla yeniden başlatıldı"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1131,6 +1133,19 @@
             "capacity": "Toplam kapasite (eşzamanlı istek)",
             "reserved": "Kritik rotalara ayrılan",
             "maxWait": "En fazla bekleme (ms)"
+        },
+        "workers": {
+            "title": "Çalışan süreçler",
+            "hint": "Birden çok çalışan, istekleri işlemci çekirdeklerine dağıtır. Sayı `workers` ayarıyla değişir ve yeniden başlatma gerektirir.",
+            "single": "Tek süreç modunda çalışıyor.",
+            "row": "#{{slot}} · {{role}} · PID {{pid}} · {{requests}} istek · {{rss}}",
+            "roles": {
+                "leader": "lider",
+                "follower": "yardımcı"
+            },
+            "restart": "Sırayla yeniden başlat",
+            "restartConfirm": "Çalışanlar tek tek yeniden başlatılacak; trafik kesilmez. Devam edilsin mi?",
+            "restarting": "Yeniden başlatma başladı."
         }
     },
     "setup": {

@@ -179,6 +179,16 @@ function createAttackMode({ getSettings, onTransition, now = () => Date.now(), h
         return status();
     }
 
+    // Worker processes follow the leader's state without running detection
+    // or transition side effects (notifications, Cloudflare) themselves.
+    function mirror(remote) {
+        if (!remote || !STATES.includes(remote.state)) return false;
+        state = remote.state;
+        since = Number.isFinite(remote.since) ? remote.since : now();
+        override = remote.override === 'on' || remote.override === 'off' ? remote.override : null;
+        return true;
+    }
+
     function status() {
         const s = settings();
         return {
@@ -198,6 +208,7 @@ function createAttackMode({ getSettings, onTransition, now = () => Date.now(), h
         sample,
         setOverride,
         status,
+        mirror,
         state: () => state,
         active: () => ACTIVE.has(state),
         effects: () => (ACTIVE.has(state) ? settings().effects : null),

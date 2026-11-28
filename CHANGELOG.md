@@ -53,6 +53,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Worker processes (`workers`, `DASIIPROXY_WORKERS`; default 1 keeps the
+  single process): node:cluster supervisor, leader owns files and the
+  dashboard, followers send bans and attack samples over IPC, attack state
+  mirrored, rolling restart (dashboard, API, SIGUSR2), crash respawn with
+  backoff.
 - dasiiATR 2 capacity management (off by default): priority classes per
   route (`critical`, `normal`, `low`), reserved capacity for critical,
   per-route `maxConcurrent`, bounded FIFO queues, shedding low then normal,

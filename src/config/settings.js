@@ -66,6 +66,7 @@ const DEFAULTS = {
     attackMode: { enabled: false },
     compression: { enabled: false },
     atr: { enabled: false },
+    workers: 1, // read at startup (server.js); a change needs a restart
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
 };
@@ -301,6 +302,7 @@ const WRITABLE = {
     threatScore: threatScoreObj,
     attackMode: attackModeObj,
     microcacheMaxEntries: int(100, 1000000),
+    workers: int(1, 64),
     atr: (field, v) => {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
         const lim = { capacity: [1, 1000000], reservedCritical: [0, 1000000], queueSize: [0, 1000000], maxWaitMs: [0, 60000], retryAfterSeconds: [1, 3600], eventLoopShedMs: [10, 60000] };

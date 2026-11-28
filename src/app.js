@@ -66,6 +66,14 @@ function createApp(options = {}) {
     const watchers = [];
     const writers = [];
     let dashboardPort = 8081;
+    // Cluster role (src/cluster/supervisor.js): null for a single process,
+    // else { role: 'leader' | 'follower', slot, send(msg), onMessage(fn) }.
+    // The leader serves the dashboard and owns every data file; followers
+    // only proxy, send bans and samples to the leader, and reload the files
+    // the leader writes.
+    const clusterRole = options.cluster || null;
+    const follower = Boolean(clusterRole && clusterRole.role === 'follower');
+    const NO_WRITER = { schedule() {}, flush: () => Promise.resolve() };
 
     const settings = createSettings({ dataDir, env: options.env || process.env, log, hashLegacyPassword: hashPasswordSync });
     settings.load();
@@ -184,7 +192,13 @@ function createApp(options = {}) {
 
     // ---- Blacklist (IPs and CIDR ranges, optional expiry) ----
     const blacklistPath = path.join(dataDir, 'blacklist.json');
-    const banStore = createBanStore({ file: blacklistPath, log });
+    const banStore = createBanStore({ file: blacklistPath, log, readOnly: follower });
+    // A follower applies a ban at once and asks the leader to store it.
+    function storeBan(target, opts) {
+        const entry = banStore.ban(target, opts);
+        if (follower && entry) clusterRole.send({ type: 'ban', target, opts });
+        return entry;
+    }
     banStore.load();
     writers.push(banStore);
 
@@ -210,7 +224,7 @@ function createApp(options = {}) {
         // a ban; a range covering the IP does not stop an exact entry.
         ban(ip, opts) {
             const before = banStore.get(ip);
-            const entry = banStore.ban(ip, opts);
+            const entry = storeBan(ip, opts);
             return Boolean(entry) && entry !== before;
         },
         unban: (ip) => banStore.remove(ip),
@@ -221,7 +235,7 @@ function createApp(options = {}) {
         onBan(ip, key, durationMs, strike) {
             // Ban the whole IPv6 /64, since the limiter counts it as one client.
             const target = key.includes('/') ? key : ip;
-            banStore.ban(target, { reason: `rate limit (strike ${strike})`, source: 'rateLimit', durationMs });
+            storeBan(target, { reason: `rate limit (strike ${strike})`, source: 'rateLimit', durationMs });
             log.warn('[AUTO BAN]', target, `${Math.round(durationMs / 60000)} min`);
         },
     });
@@ -260,7 +274,7 @@ function createApp(options = {}) {
             [path.basename(vhostsPath)]: () => reloadVhosts(),
             [path.basename(blacklistPath)]: () => banStore.load(),
             'rules.json': () => ruleStore.load(),
-            'attack-control.json': () => readAttackControl(),
+            'attack-control.json': () => follower || readAttackControl(),
             [path.basename(settings.paths.configPath)]: () => {
                 try {
                     settings.load();
@@ -276,7 +290,8 @@ function createApp(options = {}) {
             try {
                 const w = fs.watch(dir, (eventType, filename) => {
                     const fn = filename && reloaders[String(filename)];
-                    if (!fn || !cfg().hotDomainDetect) return;
+                    // Followers always follow the leader's files.
+                    if (!fn || (!cfg().hotDomainDetect && !follower)) return;
                     clearTimeout(pending.get(fn));
                     pending.set(fn, setTimeout(fn, 150));
                 });
@@ -297,7 +312,7 @@ function createApp(options = {}) {
         else dpSessions = new Map(Object.entries(value || {}));
         log.info('[dpSession] loaded', dpSessions.size, 'session(s)');
     }
-    const sessionsWriter = createDebouncedWriter(dpSessionsPath, () => JSON.stringify(Object.fromEntries(dpSessions)), {
+    const sessionsWriter = follower ? NO_WRITER : createDebouncedWriter(dpSessionsPath, () => JSON.stringify(Object.fromEntries(dpSessions)), {
         delayMs: 2000,
         onError: (e) => log.error('[dpSession ERROR] save failed:', e.message),
     });
@@ -345,7 +360,7 @@ function createApp(options = {}) {
     const metrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
     const metricsPath = path.join(dataDir, 'stats.json');
     metrics.restore(readJson(metricsPath, null).value);
-    const metricsWriter = createDebouncedWriter(metricsPath, () => JSON.stringify(metrics), {
+    const metricsWriter = follower ? NO_WRITER : createDebouncedWriter(metricsPath, () => JSON.stringify(metrics), {
         delayMs: 1000,
         onError: (e) => log.error('[STATS] save failed:', e.message),
     });
@@ -727,7 +742,7 @@ function createApp(options = {}) {
     }
 
     // ---- Attack mode: sampling, transitions, effects ----
-    const attackWindow = { requests: 0, blocked: 0, proxied: 0, s5xx: 0, newSessions: 0, ips: new Set() };
+    const attackWindow = { requests: 0, blocked: 0, proxied: 0, s5xx: 0, newSessions: 0, remoteIps: 0, ips: new Set() };
     const loopDelay = monitorEventLoopDelay({ resolution: 20 });
     loopDelay.enable();
     let lastSample = Date.now();
@@ -738,20 +753,21 @@ function createApp(options = {}) {
         const w = attackWindow;
         const m = {
             rps: w.requests / secs,
-            uniqueIps: w.ips.size / secs,
+            // Followers' unique IPs are summed; one IP on two workers counts twice.
+            uniqueIps: (w.ips.size + w.remoteIps) / secs,
             newSessions: w.newSessions / secs,
             blockRatio: w.requests ? w.blocked / w.requests : 0,
             upstream5xxRatio: w.proxied ? w.s5xx / w.proxied : 0,
             eventLoopDelayMs: loopDelay.percentile(99) / 1e6,
         };
         loopDelay.reset();
-        w.requests = w.blocked = w.proxied = w.s5xx = w.newSessions = 0;
+        w.requests = w.blocked = w.proxied = w.s5xx = w.newSessions = w.remoteIps = 0;
         w.ips.clear();
         attack.sample(m);
         return m;
     }
     const attackSampleSeconds = Math.max(1, Math.min(60, (cfg().attackMode && cfg().attackMode.sampleSeconds) || 5));
-    if (options.attackSampling !== false) {
+    if (options.attackSampling !== false && !follower) {
         const timer = setInterval(attackTick, attackSampleSeconds * 1000);
         timer.unref();
         timers.push(timer);
@@ -794,6 +810,7 @@ function createApp(options = {}) {
         else if (to === 'attack') notifier.notify('attack.started', 'global', summary);
         if (to === 'normal' && wasActive) notifier.notify('attack.ended', 'global', summary);
         saveAttackState();
+        broadcastAttack();
         const fx = attack.status().effects;
         if (isActive && !wasActive && fx.cloudflareUnderAttack) {
             const prev = await cloudflare.getSecurityLevel();
@@ -808,7 +825,13 @@ function createApp(options = {}) {
     function setAttackOverride(mode, who) {
         const st = attack.setOverride(mode, who);
         saveAttackState();
+        broadcastAttack();
         return st;
+    }
+    function broadcastAttack() {
+        if (!clusterRole || follower) return;
+        const st = attack.status();
+        clusterRole.send({ type: 'attack', state: st.state, since: st.since, override: st.override });
     }
     // CLI control: attack-control.json { mode: 'on' | 'off' | 'auto' }.
     const attackControlPath = path.join(dataDir, 'attack-control.json');
@@ -820,7 +843,71 @@ function createApp(options = {}) {
         const mode = value.mode === 'auto' ? null : value.mode;
         if (mode === 'on' || mode === 'off' || mode === null) setAttackOverride(mode, 'cli');
     }
-    readAttackControl();
+    if (!follower) readAttackControl();
+
+    // ---- Cluster: snapshots to the leader, messages from the supervisor ----
+    const workerSnapshots = new Map(); // slot -> last snapshot (leader only)
+    function ownSnapshot() {
+        return {
+            slot: clusterRole.slot,
+            role: clusterRole.role,
+            pid: process.pid,
+            time: Date.now(),
+            requests: metrics.snapshot().totals.requests,
+            rssBytes: process.memoryUsage().rss,
+            inFlight: atr.status().inFlight,
+        };
+    }
+    // Followers hand their attack window to the leader and start a new one.
+    function takeWindow() {
+        const w = attackWindow;
+        const out = { requests: w.requests, blocked: w.blocked, proxied: w.proxied, s5xx: w.s5xx, newSessions: w.newSessions, ips: w.ips.size };
+        w.requests = w.blocked = w.proxied = w.s5xx = w.newSessions = 0;
+        w.ips.clear();
+        return out;
+    }
+    const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+    function onClusterMessage(msg) {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'reload') return reload();
+        if (follower) {
+            if (msg.type === 'attack') attack.mirror(msg);
+            return;
+        }
+        if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') banStore.ban(msg.target, msg.opts);
+        else if (msg.type === 'hello') broadcastAttack();
+        else if (msg.type === 'snapshot' && Number.isInteger(msg.slot)) {
+            const { window: w, ...rest } = msg;
+            workerSnapshots.set(msg.slot, rest);
+            if (w && typeof w === 'object') {
+                attackWindow.requests += count(w.requests);
+                attackWindow.blocked += count(w.blocked);
+                attackWindow.proxied += count(w.proxied);
+                attackWindow.s5xx += count(w.s5xx);
+                attackWindow.newSessions += count(w.newSessions);
+                attackWindow.remoteIps += count(w.ips);
+            }
+        }
+    }
+    function workersStatus() {
+        if (!clusterRole) return null;
+        const t = Date.now();
+        const own = ownSnapshot();
+        const list = [own];
+        for (const [slot, s] of workerSnapshots) {
+            if (t - s.time > 15000) workerSnapshots.delete(slot);
+            else if (slot !== own.slot) list.push({ slot, role: s.role, pid: s.pid, time: s.time, requests: s.requests, rssBytes: s.rssBytes, inFlight: s.inFlight });
+        }
+        return list.sort((a, b) => a.slot - b.slot);
+    }
+    if (clusterRole) {
+        clusterRole.onMessage(onClusterMessage);
+        if (follower) {
+            const timer = setInterval(() => clusterRole.send({ type: 'snapshot', ...ownSnapshot(), window: takeWindow() }), options.snapshotIntervalMs || 2000);
+            timer.unref();
+            timers.push(timer);
+        }
+    }
 
     const auth = createAuth();
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
@@ -846,6 +933,7 @@ function createApp(options = {}) {
         health,
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
+        workers: clusterRole ? { status: workersStatus, rollingRestart: () => clusterRole.send({ type: 'rollingRestart' }) } : null,
         recentSamples,
         health,
         onVhostRemoved: (domain) => cloudflare.deleteRecords(domain),
@@ -913,9 +1001,11 @@ function createApp(options = {}) {
         }
         const ports = {
             proxy: await listen(proxyServer, proxyPort, proxyHost),
-            dashboard: await listen(dashboardServer, dPort, dashboardHost),
+            // Followers do not serve the dashboard.
+            dashboard: follower ? null : await listen(dashboardServer, dPort, dashboardHost),
         };
-        dashboardPort = ports.dashboard;
+        dashboardPort = follower ? dPort : ports.dashboard;
+        if (clusterRole) clusterRole.send({ type: 'hello', slot: clusterRole.slot });
         ready = true;
         log.info('[START] dasiiproxy', version, 'proxy:', ports.proxy, 'dashboard:', `${dashboardHost}:${ports.dashboard}`);
         return ports;
@@ -931,7 +1021,7 @@ function createApp(options = {}) {
         reloadVhosts();
         banStore.load();
         ruleStore.load();
-        readAttackControl();
+        if (!follower) readAttackControl();
         log.info('[RELOAD] configuration reloaded');
     }
 

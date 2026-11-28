@@ -36,10 +36,15 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
   in app (coalesced waiters included), `/api/v1/atr`, route priority and
   quota, dashboard controls, docs/atr.md, migrate priority_sites.json
 
+- S8 workers: `src/cluster/supervisor.js`, `server.js` supervisor/worker
+  split, leader/follower roles in `src/app.js`, `/api/v1/workers*`,
+  docs/workers.md
+
 ## Next
 
-- S8: workers via `node:cluster` (default 1 keeps current behaviour; IPC
-  snapshots; rolling restart; one benchmark run allowed).
+- S9: HTTPS listener (SNI, cert hot reload), Cloudflare Origin Certificate
+  import, ACME HTTP-01 with a mock (may stay incomplete, non-default), mTLS
+  origin pulls, Sertifikalar UI.
 
 ## Notes
 
