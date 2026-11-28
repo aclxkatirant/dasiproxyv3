@@ -15,6 +15,11 @@
         "password_same": "Yeni şifre eskisiyle aynı olamaz.",
         "port_outsideAllowlist": "Uyarı: {{port}} portu bu Çalışma Alanına ayrılan port listesinde değil.",
         "port_usedElsewhere": "Uyarı: {{port}} portunu başka bir Çalışma Alanının rotası da kullanıyor.",
+        "errorPages_platform": "Varsayılan Çalışma Alanı platformun hata sayfalarını kullanır.",
+        "errorPages_code": "Bu durum kodu için özel hata sayfası tanımlanamaz.",
+        "errorPages_content": "Hata sayfası geçersiz: en çok 48 KB, yalnızca durağan HTML; betik, form ve dış bağlantı içeremez.",
+        "statusPage_host": "Durum sayfası alan adı, bu Çalışma Alanına atanmış bir alan adının alt alan adı olmalı ve başka yerde kullanılmamalı.",
+        "statusPage_routes": "Durum sayfasında yalnızca bu Çalışma Alanının rotaları listelenebilir.",
         "upstreamsForbidden": "Rotanın hedef sunucusunu yalnızca Platform Yöneticisi değiştirebilir.",
         "routeOptionsInvalid": "Rota ayarları geçersiz.",
         "domainTaken": "{{domain}} başka bir Çalışma Alanına atanmış.",
@@ -44,6 +49,7 @@
         "certs_foreign": "Sertifikadaki alan adlarının tümü bu Çalışma Alanına atanmış olmalı.",
         "tokens_role": "API anahtarının rolü geçersiz.",
         "ascode_routesForbidden": "Rota eklemek, silmek ya da hedefini değiştirmek için Platform Yöneticisi gerekir.",
+        "export_invalid": "Dışa aktarma dosyası açılamadı: parola yanlış ya da dosya bozuk.",
         "export_passphrase": "Dışa aktarma parolası en az 12 karakter olmalı.",
         "password_changeRequired": "Devam etmeden önce şifrenizi değiştirmelisiniz.",
         "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",
@@ -136,6 +142,10 @@
                 "title": "Hedef sunucu yeniden çevrimiçi",
                 "body": "{{domain}} için hedef sunucu tekrar yanıt veriyor."
             },
+            "admin_access": {
+                "title": "Platform Yöneticisi kayıtlarınıza erişti",
+                "body": "Platform Yöneticisi bu Çalışma Alanının kayıtlarını görüntüledi. Tüm erişimler Yönetici Erişimleri sayfasında listelenir."
+            },
             "attack_elevated": {
                 "title": "Trafik olağan dışı yükseldi",
                 "body": "Saldırı belirtileri izleniyor; henüz önlem alınmadı."
@@ -172,7 +182,10 @@
             "peakBlockRatio": "En yüksek engelleme oranı",
             "create": "Eklenecek",
             "delete": "Silinecek",
-            "daysLeft": "Kalan gün"
+            "daysLeft": "Kalan gün",
+            "actor": "Erişen",
+            "resource": "Erişilen kaynak",
+            "filter": "Süzgeç"
         },
         "attackStates": {
             "normal": "Normal",

@@ -30,12 +30,18 @@ const { createAuditLog } = require('../admin/audit');
 const { createNotifier } = require('../integrations/notifier');
 const { createCloudflareClient } = require('../integrations/cloudflare');
 const { createBanSync } = require('../integrations/cfbans');
+const { createWebhooks } = require('../integrations/webhooks');
+const { createStatusPage } = require('../status/page');
+const path = require('path');
 const { createWorkspaceSettings } = require('./settings');
 const { DEFAULT_WORKSPACE } = require('./ids');
 const { DEFAULT_QUOTAS } = require('./registry');
 
 const SAMPLE_MAX = 500;
 const SEEN_MAX = 20000;
+// Status codes a workspace may supply its own error page for.
+const ERROR_PAGE_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
+const MAX_ERROR_PAGE_BYTES = 48 * 1024;
 const NO_WRITER = { schedule() {}, flush: () => Promise.resolve() };
 // Workspace rule engines compile user rules only, so the configuration they
 // are given never changes (a new object would recompile the set).
@@ -177,6 +183,38 @@ function createWorkspaces({
         const cloudflareFor = (domain) => cfClient(() => ({ ...settings.get(), cfZoneId: settings.zoneFor(domain) }));
         const banSync = createBanSync({ getConfig: () => settings.get(), request: cloudflare.request, listBans: () => bans.list(), log, now });
 
+        // Outbound webhooks of this workspace: only its own events.
+        const webhooks = follower ? null : createWebhooks({ getConfig: () => settings.get(), log, ...(hooks.webhookSend ? { send: hooks.webhookSend } : {}) });
+        // Status page on a host name of this workspace, listing its routes only.
+        const statusPage = createStatusPage({
+            getConfig: () => settings.get(),
+            normalizeHost,
+            now,
+            attackActive: () => Boolean(hooks.attackActive && hooks.attackActive()),
+            stateOf(domain) {
+                const r = vhosts.get(domain);
+                if (!r) return 'unknown';
+                if (r.maintenance) return 'maintenance';
+                return hooks.routeState ? hooks.routeState(domain, r) : 'unknown';
+            },
+        });
+
+        // Custom error pages (error-pages/<code>.html), pre-split at their
+        // placeholders like the platform pages. Code comes from a fixed list.
+        const errorPages = new Map();
+        const errorPageFile = (code) => path.join(repo.dir(ctx, 'errorPages'), `${code}.html`);
+        const splitPage = (html) => html.split(/\{\{(requestId|host|time)\}\}/).map((part, i) => (i % 2 ? part : Buffer.from(part)));
+        function loadErrorPages() {
+            errorPages.clear();
+            for (const code of ERROR_PAGE_CODES) {
+                try {
+                    errorPages.set(code, splitPage(fs.readFileSync(errorPageFile(code), 'utf8')));
+                } catch {
+                    // no custom page for this code
+                }
+            }
+        }
+
         // Clients seen in this workspace (bounded), for the scoped score view.
         const seen = new Map();
         // Quota counters.
@@ -203,6 +241,28 @@ function createWorkspaces({
             cloudflare,
             cloudflareFor,
             banSync,
+            webhooks,
+            statusPage,
+            // Events of this workspace go to its own webhooks.
+            onEvent: (event, data) => webhooks && webhooks.emit(event, data),
+            // The parts of this workspace's page for a status code, or null
+            // (then the platform page is used).
+            errorPage: (code) => (settings.get().customErrorPages ? errorPages.get(code) || null : null),
+            errorPageCodes: () => [...errorPages.keys()],
+            setErrorPage(code, html) {
+                if (!ERROR_PAGE_CODES.includes(code)) return { ok: false, error: 'code' };
+                if (html === null || html === '') {
+                    fs.rmSync(errorPageFile(code), { force: true });
+                    errorPages.delete(code);
+                    return { ok: true };
+                }
+                // A page is static: no scripts, no handlers, nothing loaded from elsewhere.
+                if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_ERROR_PAGE_BYTES || /<script|<iframe|<object|<embed|<link|<base|<form|\son[a-z]+\s*=|javascript:|(?:src|href|action)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(html)) return { ok: false, error: 'content' };
+                repo.ensure(ctx, 'errorPages');
+                fs.writeFileSync(errorPageFile(code), html, { mode: 0o600 });
+                errorPages.set(code, splitPage(html));
+                return { ok: true };
+            },
             ownsHost,
             isWhitelisted: (ip) => contains(whitelist(), ip),
             isBanned: (ip) => bans.isBanned(ip),
@@ -260,6 +320,7 @@ function createWorkspaces({
                 bans.load();
                 ruleStore.load();
                 tokens.load();
+                loadErrorPages();
             },
             saveStats: () => metricsWriter.schedule(),
             sweep() {
@@ -430,7 +491,20 @@ function createWorkspaces({
             for (const rt of runtimes.values()) rt.sweep();
         },
         tick() {
-            for (const rt of runtimes.values()) rt.notifier.tick();
+            for (const rt of runtimes.values()) {
+                rt.notifier.tick();
+                rt.statusPage.tick();
+            }
+        },
+        // The status page served on this host name, if a workspace has one.
+        statusFor(host) {
+            for (const rt of runtimes.values()) if (rt.statusPage.matches(host)) return rt.statusPage;
+            return null;
+        },
+        // Is this host name taken as a status page host by a workspace other than `except`?
+        statusHostTaken(host, except) {
+            for (const rt of runtimes.values()) if (rt !== except && rt.settings.get().statusPage && rt.settings.get().statusPage.host === host) return true;
+            return false;
         },
         saveStats() {
             for (const rt of runtimes.values()) rt.saveStats();
@@ -441,4 +515,4 @@ function createWorkspaces({
     };
 }
 
-module.exports = { createWorkspaces, SAMPLE_MAX };
+module.exports = { createWorkspaces, SAMPLE_MAX, ERROR_PAGE_CODES };

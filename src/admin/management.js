@@ -20,7 +20,7 @@ const { HttpError, readBody } = require('./http');
 const { hashPassword, passwordProblem } = require('./password');
 const { RegistryError, ROLES } = require('../workspaces/registry');
 const { DEFAULT_WORKSPACE, OWNER_USER, isUserId, isWorkspaceId } = require('../workspaces/ids');
-const { exportWorkspace } = require('../workspaces/export');
+const { exportWorkspace, restoreWorkspace } = require('../workspaces/export');
 const { ensurePlatformSecret } = require('../workspaces/migrate');
 
 // RegistryError -> HTTP error with Turkish text.
@@ -127,6 +127,19 @@ function createManagement(deps, shared) {
                 return { success: true, export: exportWorkspace(rt, body.passphrase) };
             } catch (e) {
                 if (e.code === 'export.passphrase') throw new HttpError(400, e.code, t('errors.export_passphrase'));
+                throw e;
+            }
+        },
+
+        // Restores settings, secrets, bans and rules from an export into this
+        // workspace. Routes are returned for the platform owner to assign.
+        'POST /api/v1/workspaces/{id}/import': async ({ req, rt }) => {
+            const body = await readBody(req);
+            if (!rt) throw new HttpError(409, 'workspace.default', t('errors.workspace_default'));
+            try {
+                return { success: true, restored: restoreWorkspace(rt, String(body.export || ''), body.passphrase) };
+            } catch (e) {
+                if (e.code === 'export.invalid' || e.code === 'export.decrypt') throw new HttpError(400, e.code, t('errors.export_invalid'));
                 throw e;
             }
         },

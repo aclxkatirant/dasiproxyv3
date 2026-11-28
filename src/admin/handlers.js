@@ -59,6 +59,8 @@ function createHandlers(b, shared) {
     // Applies a settings patch with the caller's role. A workspace store
     // refuses keys above the role and values above the quota.
     function updateSettings(patch, role) {
+        // Extra checks a workspace makes on values that name hosts.
+        if (b.checkSettings) b.checkSettings(patch);
         try {
             return b.settings.update(patch, { role });
         } catch (e) {
@@ -366,13 +368,26 @@ function createHandlers(b, shared) {
             updateSettings({ [name]: body.value }, role);
             return { success: true, secrets: b.settings.publicView().secrets };
         },
+        // Custom error pages of the workspace (static HTML; the platform's
+        // English page is used for every code without one).
+        'GET /api/v1/error-pages': () => ({ enabled: Boolean(b.errorPages && cfg().customErrorPages), codes: b.errorPages ? b.errorPages.codes() : [], allowed: b.errorPages ? b.errorPages.allowed : [] }),
+        'POST /api/v1/error-pages': async ({ req }) => {
+            const body = await readBody(req);
+            if (!b.errorPages) throw new HttpError(409, 'errorPages.platform', t('errors.errorPages_platform'));
+            const r = b.errorPages.set(Number(body.code), body.html === undefined ? null : body.html);
+            if (!r.ok) throw new HttpError(400, `errorPages.${r.error}`, t(`errors.errorPages_${r.error}`));
+            return { success: true, codes: b.errorPages.codes() };
+        },
         // Prometheus text for this workspace only (workspace tokens).
         'GET /api/v1/metrics/prometheus': ({ res }) => {
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(b.prometheusText());
         },
         'GET /api/v1/config/export': ({ token }) => {
-            if (b.ascode) return b.ascode.exportDoc();
+            if (b.ascode) {
+                const d = b.ascode.exportDoc();
+                return token && !token.scopes.includes('admin') ? { ...d, settings: redactSettings(d.settings) } : d;
+            }
             const doc = ascode.exportDoc({ settings: b.settings, vhostsFile: b.vhostsFile, ruleStore: b.ruleStore });
             return token && !token.scopes.includes('admin') ? { ...doc, settings: redactSettings(doc.settings) } : doc;
         },
@@ -388,6 +403,8 @@ function createHandlers(b, shared) {
             const body = await readBody(req);
             if (b.ascode) {
                 // A workspace document: routes and targets only for the platform owner.
+                // A token needs every scope the document touches, as on the platform.
+                if (token) for (const sc of scopesForDoc(body.doc)) if (!b.tokens.allows(token, sc)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
                 const check = b.ascode.validate(body.doc);
                 if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
                 return b.ascode.apply(check.clean, { platform: canEditUpstreams === 'platform', dryRun: body.dryRun === true, author: token ? 'api' : `admin@${ip}` });

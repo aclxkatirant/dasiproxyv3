@@ -25,7 +25,11 @@ const quiet = createLogger({ silent: true });
 
 // Files that make up an install's state. secrets.json is included in
 // backups, so backup files are written with mode 0600.
-const STATE_FILES = ['config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json'];
+const STATE_FILES = ['config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json', 'rules.json', 'workspaces.json', 'users.json'];
+// Files of every other workspace, stored in a backup as "workspace:<id>:<name>".
+// Workspace secrets stay sealed inside it (the key is in secrets.json).
+const WORKSPACE_FILES = ['routes', 'bans', 'rules', 'settings', 'secrets', 'tokens'];
+const WORKSPACE_KEY = /^workspace:(ws_[a-f0-9]{20}):([a-z]+)$/;
 const V2_DROPPED = ['visit_stats.json']; // v2 visit counters; dasiiATR 2 does not use them
 
 const BACKUP_MAGIC = 'dasiiproxy-backup';
@@ -248,6 +252,14 @@ function createBackup(dataDir, { out, passphrase } = {}) {
         const p = path.join(dataDir, name);
         if (fs.existsSync(p)) files[name] = fs.readFileSync(p, 'utf8');
     }
+    const repo = createRepository({ dataDir });
+    for (const id of repo.listIds()) {
+        const ctx = repo.context(id);
+        for (const name of WORKSPACE_FILES) {
+            const p = repo.file(ctx, name);
+            if (fs.existsSync(p)) files[`workspace:${id}:${name}`] = fs.readFileSync(p, 'utf8');
+        }
+    }
     const plain = JSON.stringify({ magic: BACKUP_MAGIC, version, createdAt: new Date().toISOString(), files });
     const target = out || path.join(dataDir, 'backups', `dasiiproxy-${stamp()}.json`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
@@ -261,7 +273,8 @@ function readBackup(file, passphrase) {
     if (obj.encrypted) obj = JSON.parse(unseal(obj, passphrase));
     if (!obj.files || typeof obj.files !== 'object') throw Object.assign(new Error('not a dasiiproxy backup'), { code: 'FORMAT' });
     for (const [name, content] of Object.entries(obj.files)) {
-        if (!STATE_FILES.includes(name) || typeof content !== 'string') {
+        const w = WORKSPACE_KEY.exec(name);
+        if ((!STATE_FILES.includes(name) && !(w && WORKSPACE_FILES.includes(w[2]))) || typeof content !== 'string') {
             throw Object.assign(new Error(`unexpected file in backup: ${name}`), { code: 'FORMAT' });
         }
         JSON.parse(content); // every state file must be valid JSON
@@ -273,8 +286,15 @@ function readBackup(file, passphrase) {
 function restoreBackup(dataDir, file, { passphrase } = {}) {
     const obj = readBackup(file, passphrase);
     const safety = createBackup(dataDir, { out: path.join(dataDir, 'backups', `before-restore-${stamp()}.json`) });
+    const repo = createRepository({ dataDir });
     for (const [name, content] of Object.entries(obj.files)) {
-        writeFileAtomicSync(path.join(dataDir, name), content, { mode: 0o600 });
+        const w = WORKSPACE_KEY.exec(name);
+        if (w) {
+            // Through the repository: the id and the file name are checked there.
+            const ctx = repo.context(w[1]);
+            repo.ensure(ctx);
+            writeFileAtomicSync(repo.file(ctx, w[2]), content, { mode: 0o600 });
+        } else writeFileAtomicSync(path.join(dataDir, name), content, { mode: 0o600 });
     }
     return { restored: Object.keys(obj.files), safetyBackup: safety.file, from: obj.version };
 }

@@ -19,6 +19,7 @@ const { ValidationError } = require('../config/settings');
 const { SECRET_KEYS: WS_SECRET_KEYS, VALIDATORS: WS_VALIDATORS } = require('../workspaces/settings');
 const { HttpError } = require('./http');
 const { UPSTREAM_KEYS } = require('./handlers');
+const { ERROR_PAGE_CODES } = require('../workspaces/runtime');
 
 const BUILTIN_IDS = Object.keys(DEFAULT_PRIORITY);
 const PLATFORM_SECRETS = ['cfApiToken', 'discordWebhook', 'telegramBotToken', 'notifyWebhookSecret', 'metricsToken'];
@@ -254,6 +255,21 @@ function workspaceBundle(rt, deps) {
             },
         },
         ascode: workspaceAscode(rt, deps),
+        errorPages: { codes: () => rt.errorPageCodes().sort((a, c) => a - c), set: (code, html) => rt.setErrorPage(code, html), allowed: ERROR_PAGE_CODES },
+        // A status page lives on a sub-domain of one of the workspace's own
+        // hosts, lists only its own routes, and its host is nobody's route
+        // or status page.
+        checkSettings(patch) {
+            const sp = patch && patch.statusPage;
+            if (!sp || typeof sp !== 'object') return;
+            const bad = () => new HttpError(400, 'statusPage.host', t('errors.statusPage_host'));
+            if (typeof sp.host === 'string' && sp.host !== '') {
+                const host = sp.host.toLowerCase();
+                const under = rt.vhosts.entries().some(([h]) => host.endsWith(`.${h}`));
+                if (!under || deps.workspaces.ownerOf(host) || deps.workspaces.statusHostTaken(host, rt) || ((deps.settings.get().statusPage || {}).host || '') === host) throw bad();
+            }
+            if (Array.isArray(sp.routes)) for (const r of sp.routes) if (!owns(String(typeof r === 'string' ? r : r && r.domain).toLowerCase())) throw new HttpError(400, 'statusPage.routes', t('errors.statusPage_routes'));
+        },
         // Workspace security score: what the workspace itself controls.
         posture() {
             const view = rt.settings.publicView();

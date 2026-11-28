@@ -585,3 +585,31 @@ test('OpenAPI and the route table describe the same API', () => {
     assert.equal(rows.length, TABLE.length);
     for (const e of TABLE) assert.ok(rows.some((l) => l.includes(`method: ${e.method}, path: '${e.path}', level: ${e.level}, role: ${e.role || 'none'}`)), e.key);
 });
+
+test('workspace config documents: a token needs every scope the document touches', async () => {
+    const a = `/api/v1/workspaces/${A.id}`;
+    const tok = (await call(A.owner, 'POST', `${a}/tokens`, { name: 'cfg-only', scopes: ['read', 'config:write'], role: 'owner' })).json.token;
+    const bearer = (method, p, body) => request(dash, { method, path: p, headers: { authorization: `Bearer ${tok}` }, body });
+    const doc = (await call(A.owner, 'GET', `${a}/config/export`)).json;
+    assert.equal(doc.dasiiproxy, 'workspace-config');
+    assert.equal('secrets' in doc.settings, false);
+    // Settings alone are fine for config:write; rules, routes and sensitive settings are not.
+    assert.equal((await bearer('POST', `${a}/config/apply`, { doc: { dasiiproxy: 'workspace-config', settings: { enableAccessLogs: true } } })).status, 200);
+    for (const part of [{ rules: { rules: [] } }, { vhosts: doc.vhosts }, { settings: { webhooks: [] } }, { settings: { notifications: {} } }, { settings: { ipWhitelist: [] } }]) {
+        const r = await bearer('POST', `${a}/config/apply`, { doc: { dasiiproxy: 'workspace-config', ...part } });
+        assert.deepEqual([r.status, r.json.code], [403, 'tokens.scope'], JSON.stringify(part));
+    }
+    assert.deepEqual(A.rt.ruleStore.get().rules.map((r) => r.id), ['alfa-rule'], 'a refused document changed the rules');
+    // A token without the admin scope gets channel and webhook URLs redacted in the export.
+    await call(A.owner, 'POST', `${a}/config`, { webhooks: [{ id: 'h', url: 'https://hooks.example.test/secret-path-token' }] });
+    assert.equal((await bearer('GET', `${a}/config/export`)).text.includes('secret-path-token'), false);
+    assert.equal((await call(A.owner, 'GET', `${a}/config/export`)).text.includes('secret-path-token'), true);
+    await call(A.owner, 'POST', `${a}/config`, { webhooks: [] });
+    // Round trip by the owner: validate, dry run, apply.
+    const full = (await call(A.owner, 'GET', `${a}/config/export`)).json;
+    assert.deepEqual((await call(A.owner, 'POST', `${a}/config/validate`, { doc: full })).json, { ok: true, errors: [] });
+    assert.equal((await call(A.owner, 'POST', `${a}/config/validate`, { doc: { ...full, settings: { nope: 1 } } })).json.ok, false);
+    assert.equal((await call(A.owner, 'POST', `${a}/config/validate`, { doc: { dasiiproxy: 'config' } })).json.ok, false);
+    assert.equal((await call(A.owner, 'POST', `${a}/config/apply`, { doc: full, dryRun: true })).json.dryRun, true);
+    assert.equal((await call(A.owner, 'POST', `${a}/config/apply`, { doc: full })).status, 200);
+});

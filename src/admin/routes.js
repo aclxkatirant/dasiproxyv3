@@ -76,6 +76,7 @@ const TABLE = [
     R('GET /api/sessions/logs', 'workspace', 'viewer'),
     R('GET /api/sessions/list', 'workspace', 'viewer'),
     R('GET /api/v1/metrics/prometheus', 'workspace', 'viewer'),
+    R('GET /api/v1/error-pages', 'workspace', 'viewer'),
 
     // ---- workspace: editor
     R('POST /api/config', 'workspace', 'editor', 'config.updated'),
@@ -98,6 +99,7 @@ const TABLE = [
     R('POST /api/v1/routes/upstreams', 'workspace', 'editor', 'vhost.upstreams'),
     R('POST /api/v1/routes/canary', 'workspace', 'editor', 'vhost.canary'),
     R('POST /api/v1/config/validate', 'workspace', 'editor'),
+    R('POST /api/v1/error-pages', 'workspace', 'editor', 'errorPage.updated'),
 
     // ---- workspace: owner
     R('GET /api/audit', 'workspace', 'owner'),
@@ -140,6 +142,7 @@ const TABLE = [
     R('POST /api/v1/workspaces/{id}/update', 'manage', 'platform', 'workspace.updated'),
     R('POST /api/v1/workspaces/{id}/delete', 'manage', 'platform', 'workspace.deleted'),
     R('POST /api/v1/workspaces/{id}/export', 'manage', 'owner', 'workspace.exported'),
+    R('POST /api/v1/workspaces/{id}/import', 'manage', 'platform', 'workspace.imported'),
     R('GET /api/v1/workspaces/{id}/members', 'manage', 'owner'),
     R('POST /api/v1/workspaces/{id}/members/set', 'manage', 'owner', 'member.set'),
     R('POST /api/v1/workspaces/{id}/members/remove', 'manage', 'owner', 'member.removed'),

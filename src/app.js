@@ -173,6 +173,13 @@ function createApp(options = {}) {
         const headers = { 'Cache-Control': 'no-store', 'X-Request-Id': ctx.requestId, ...extraHeaders };
         if (status === 429) headers['Retry-After'] = '60';
         if (status === 503 && !headers['Retry-After']) headers['Retry-After'] = '300';
+        // A workspace's own page for this status, when it has one.
+        const custom = ctx.ws ? ctx.ws.errorPage(status) : null;
+        if (custom) {
+            const vars = { requestId: ctx.requestId, host: ctx.host || '', time: new Date().toISOString() };
+            res.writeHead(status, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': ERROR_PAGE_CSP });
+            return res.end(Buffer.concat(custom.map((p) => (typeof p === 'string' ? Buffer.from(escapeHtml(vars[p])) : p))));
+        }
         if (cfg().preferDefaultStaticPages === false || !staticPagesCache[status]) {
             res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
             return res.end(status + ' ' + http.STATUS_CODES[status] + '\nRequest ID: ' + ctx.requestId + '\n');
@@ -376,6 +383,9 @@ function createApp(options = {}) {
             },
             onRuleLog: (rt, id, ctx) => logBlock({ reason: `rule.log:${id}` }, ctx),
             onNewSession: () => attackWindow.newSessions++,
+            webhookSend: options.webhookSend,
+            attackActive: () => attack.active(),
+            routeState: (domain, r) => (health.isDown(domain) || balancer.routeDown(r) ? 'down' : health.statusOf(domain) === 'up' ? 'up' : 'unknown'),
         },
     });
 
@@ -763,6 +773,10 @@ function createApp(options = {}) {
         }
         // The public status page also has its own host name (not a route).
         if (decision.reason === 'host.unknown' && statusPage.matches(host)) return statusPage.handle(req, res);
+        if (decision.reason === 'host.unknown') {
+            const wsStatus = workspaces.statusFor(host);
+            if (wsStatus) return wsStatus.handle(req, res);
+        }
         if (decision.action === 'reject') return sendRejection(res, decision);
         // Rule actions: drop closes the socket without an answer; redirect
         // sends the validated location.
@@ -1004,7 +1018,7 @@ function createApp(options = {}) {
     let cfRestore = readJson(attackStatePath, {}).value?.cloudflareRestore || null;
     function saveAttackState() {
         const st = attack.status();
-        writeFileAtomic(attackStatePath, JSON.stringify({ state: st.state, since: st.since, override: st.override, cloudflareRestore: cfRestore, history: st.history.slice(0, 20) }, null, 2)).catch((e) =>
+        writeFileAtomic(attackStatePath, JSON.stringify({ state: st.state, since: st.since, override: st.override, cloudflareRestore: cfRestore, workspaceRestore: Object.fromEntries(wsRestore), history: st.history.slice(0, 20) }, null, 2)).catch((e) =>
             log.error('[ATTACK] state save failed:', e.message)
         );
     }
@@ -1034,6 +1048,16 @@ function createApp(options = {}) {
         if (to === 'attack' && from === 'recovering') notifier.notify('attack.escalated', 'global', summary);
         else if (to === 'attack') notifier.notify('attack.started', 'global', summary);
         if (to === 'normal' && wasActive) notifier.notify('attack.ended', 'global', summary);
+        // Each workspace hears about the attack on its own channels, with its
+        // own numbers; and switches its own Cloudflare zone only if it asked to.
+        for (const rt of workspaces.list()) {
+            const m = rt.metrics.snapshot();
+            const own = { from: summary.from, to: summary.to, peakRps: Math.round(m.window.requestsPerSecond || 0), peakBlockRatio: `${m.window.requestsPerSecond ? Math.round(((m.window.blockedPerSecond || 0) / m.window.requestsPerSecond) * 100) : 0}%` };
+            if (to === 'elevated') rt.notifier.notify('attack.elevated', 'global', own);
+            if (to === 'attack') rt.notifier.notify(from === 'recovering' ? 'attack.escalated' : 'attack.started', 'global', own);
+            if (to === 'normal' && wasActive) rt.notifier.notify('attack.ended', 'global', own);
+            workspaceUnderAttack(rt, isActive, wasActive).catch((e) => log.error('[ATTACK] workspace Cloudflare level:', rt.id, e.message));
+        }
         saveAttackState();
         broadcastAttack();
         const fx = attack.status().effects;
@@ -1047,6 +1071,36 @@ function createApp(options = {}) {
         }
         if (!isActive && wasActive) await restoreCloudflare();
     }
+    // Cloudflare "Under Attack" for one workspace: only when that workspace
+    // switched it on, with that workspace's token and zone. The level to go
+    // back to is kept with the platform's attack state file.
+    const wsRestore = new Map(Object.entries(readJson(attackStatePath, {}).value?.workspaceRestore || {}));
+    async function workspaceUnderAttack(rt, isActive, wasActive) {
+        const s = rt.settings.get();
+        if (isActive && !wasActive && s.attackCloudflare === true && s.enableCloudflare && s.cfApiToken && s.cfZoneId) {
+            const prev = await rt.cloudflare.getSecurityLevel();
+            if (prev && prev !== 'under_attack') {
+                if (!wsRestore.has(rt.id)) wsRestore.set(rt.id, prev);
+                saveAttackState();
+                await rt.cloudflare.setSecurityLevel('under_attack');
+            }
+        }
+        if (!isActive && wsRestore.has(rt.id) && (await rt.cloudflare.setSecurityLevel(wsRestore.get(rt.id)))) {
+            wsRestore.delete(rt.id);
+            saveAttackState();
+        }
+    }
+    // Restores that failed are retried with the platform's, every minute.
+    timers.push(
+        setInterval(() => {
+            if (attack.active()) return;
+            for (const id of wsRestore.keys()) {
+                const rt = workspaces.get(id);
+                if (!rt) wsRestore.delete(id);
+                else workspaceUnderAttack(rt, false, true).catch(() => {});
+            }
+        }, 60000)
+    );
     function setAttackOverride(mode, who) {
         const st = attack.setOverride(mode, who);
         saveAttackState();
@@ -1184,6 +1238,15 @@ function createApp(options = {}) {
         accounts,
         repo,
         workspaces,
+        // The owner of a workspace is told (on the workspace's own channels)
+        // when the platform owner opens its logs. On unless either side
+        // switched it off.
+        onAdminAccess(rt, info) {
+            const logs = ['/access-logs', '/sessions/logs', '/sessions/list', '/sessions', '/decisions', '/decision'];
+            if (!logs.includes(info.path)) return;
+            if ((cfg().multiUser || {}).notifyAdminAccess === false || rt.settings.get().notifyAdminAccess === false) return;
+            rt.notifier.notify('admin.access', info.path, { actor: info.actor, resource: info.path, ...(info.query ? { filter: info.query } : {}) });
+        },
         // Advisory check when the platform owner assigns a route: the port is
         // outside the workspace's list, or a route of another workspace
         // already points at it. Says nothing about whose route that is.

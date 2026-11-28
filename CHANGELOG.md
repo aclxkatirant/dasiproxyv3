@@ -19,6 +19,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   create|disable|enable|reset-password`, `--workspace` on `add`, `remove`,
   `ban`, `unban`. `docs/openapi.yaml` is now checked against the route table
   (`node scripts/openapi-sync.js`).
+- Per workspace: sealed secrets (`POST .../secrets`), Cloudflare token and
+  zone(s), notification channels, outbound webhooks, custom error pages
+  (`.../error-pages`), a status page, encrypted export and import.
+  `dasiiproxy backup` and `restore` now include `rules.json`, the workspace
+  model and every workspace.
 - Route option `maintenance` (maintenance page while the route keeps its
   target) and `POST /api/v1/routes/options`.
 - `scripts/ui-smoke.mjs`: dashboard smoke test in a headless browser (no
