@@ -13,10 +13,14 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 
 - S0 closed: CI (incl. `installer-e2e`) and CodeQL green on `v3.1` (PR #7)
 
+- S1 rule engine core: `src/rules/` (schema, glob, engine, builtin, store),
+  pipeline delegates to it, `/api/v1/rules*`, docs/rules.md, 155 tests,
+  micro-bench 4.6 us p50 for 50 rules (`node bench/rules-micro.js`)
+
 ## Next
 
-- S1: rule engine core (backend). Start from `src/proxy/pipeline.js`
-  (current checks and decision trace) and `src/stats/decisions.js`.
+- S2: Kural Motoru dashboard page (list, reorder, editor drawer, test,
+  dry-run, versions) in `public/dashboard.js`; link from the decision drawer.
 
 ## Notes
 

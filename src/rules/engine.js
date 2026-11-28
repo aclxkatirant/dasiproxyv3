@@ -61,7 +61,7 @@ function createRateWindows({ now = () => Date.now(), maxKeys = 100000 } = {}) {
             let sum = 0;
             for (let i = 0; i < n; i++) {
                 const s = slot - i;
-                if (s > rec.slot || rec.slot - s >= SLOTS) continue;
+                if (s < 0 || s > rec.slot || rec.slot - s >= SLOTS) continue;
                 sum += rec.counts[s % SLOTS];
             }
             return sum;
@@ -119,6 +119,62 @@ function createHitCounters({ now = () => Date.now() } = {}) {
     };
 }
 
+// Canonical form of a request path for rule matching, so "/admin" rules also
+// see "//admin", "/./admin", "/x/../admin", "/%61dmin" and "\admin": decode
+// once (an undecodable path stays raw), backslashes to slashes, collapse
+// repeated slashes, resolve "." and ".." segments. ";params" are kept: they
+// are part of the segment for most servers.
+function normalizePath(raw) {
+    let p = raw;
+    try {
+        p = decodeURIComponent(raw);
+    } catch {
+        p = raw;
+    }
+    if (p.indexOf('\\') !== -1) p = p.replace(/\\/g, '/');
+    if (p.indexOf('//') === -1 && p.indexOf('/.') === -1) return p;
+    const out = [];
+    for (const seg of p.split('/')) {
+        if (seg === '' || seg === '.') continue;
+        if (seg === '..') out.pop();
+        else out.push(seg);
+    }
+    return '/' + out.join('/') + (p.length > 1 && p.endsWith('/') ? '/' : '');
+}
+
+// First value per name, like URLSearchParams.get, without building one.
+function parseQuery(qs) {
+    const map = new Map();
+    let start = 0;
+    while (start <= qs.length) {
+        let end = qs.indexOf('&', start);
+        if (end === -1) end = qs.length;
+        if (end > start) {
+            const eq = qs.indexOf('=', start);
+            const hasValue = eq !== -1 && eq < end;
+            const name = decodePart(qs.slice(start, hasValue ? eq : end));
+            if (!map.has(name)) map.set(name, hasValue ? decodePart(qs.slice(eq + 1, end)) : '');
+        }
+        start = end + 1;
+    }
+    return map;
+}
+function decodePart(v) {
+    if (v.indexOf('%') === -1 && v.indexOf('+') === -1) return v;
+    try {
+        return decodeURIComponent(v.replace(/\+/g, ' '));
+    } catch {
+        return v;
+    }
+}
+
+function ipv4ToInt(ip) {
+    if (typeof ip !== 'string' || ip.indexOf(':') !== -1) return -1;
+    const parts = ip.split('.');
+    if (parts.length !== 4) return -1;
+    return ((Number(parts[0]) << 24) | (Number(parts[1]) << 16) | (Number(parts[2]) << 8) | Number(parts[3])) >>> 0;
+}
+
 // ---- request facts: computed lazily, at most once per request -----------
 class Facts {
     constructor(req, ctx, env, opts) {
@@ -130,6 +186,8 @@ class Facts {
         this._path = undefined;
         this._query = undefined;
         this._bot = undefined;
+        this._lower = undefined;
+        this._ip4 = undefined;
     }
     get host() {
         return this.ctx.host;
@@ -146,17 +204,13 @@ class Facts {
     get userAgent() {
         return this.req.headers['user-agent'] || '';
     }
-    // Decoded path without the query; an undecodable path stays raw.
+    // Canonical path without the query (see normalizePath).
     get path() {
         if (this._path === undefined) {
             const url = this.req.url || '/';
             const q = url.indexOf('?');
             const raw = q < 0 ? url : url.slice(0, q);
-            try {
-                this._path = decodeURIComponent(raw);
-            } catch {
-                this._path = raw;
-            }
+            this._path = normalizePath(raw);
         }
         return this._path;
     }
@@ -164,11 +218,25 @@ class Facts {
         if (this._query === undefined) {
             const url = this.req.url || '';
             const q = url.indexOf('?');
-            this._query = q < 0 ? null : new URLSearchParams(url.slice(q + 1));
+            this._query = q < 0 ? null : parseQuery(url.slice(q + 1));
         }
-        if (!this._query) return undefined;
-        const v = this._query.get(name);
-        return v === null ? undefined : v;
+        return this._query ? this._query.get(name) : undefined;
+    }
+    // Lower-cased header value, cached: several rules often test one header.
+    headerLower(name) {
+        if (this._lower === undefined) this._lower = new Map();
+        let v = this._lower.get(name);
+        if (v === undefined && !this._lower.has(name)) {
+            const raw = this.header(name);
+            v = raw === undefined ? undefined : raw.toLowerCase();
+            this._lower.set(name, v);
+        }
+        return v;
+    }
+    // IPv4 address as an unsigned 32-bit number, or -1 (IPv6 / unknown).
+    get ip4() {
+        if (this._ip4 === undefined) this._ip4 = ipv4ToInt(this.ip);
+        return this._ip4;
     }
     header(name) {
         const v = this.req.headers[name];
@@ -215,7 +283,7 @@ function getter(field) {
     }
     if (field.startsWith('header.')) {
         const name = field.slice(7);
-        return (f) => f.header(name);
+        return (f) => f.headerLower(name);
     }
     const name = field.slice(6); // query.<name>
     return (f) => f.query(name);
@@ -225,9 +293,12 @@ function compileCondition(c) {
     const get = getter(c.field);
     // Host and header values compare case-insensitively; paths and query
     // values are case-sensitive.
+    // Hosts are already lower-case and header values come lower-cased from
+    // the facts, so only the rule's own values need folding, once, here.
     const fold = c.field === 'host' || c.field.startsWith('header.');
-    const norm = fold ? (v) => (typeof v === 'string' ? v.toLowerCase() : v) : (v) => v;
-    const want = Array.isArray(c.value) ? c.value.map(norm) : norm(c.value);
+    const norm = (v) => v;
+    const lower = (v) => (fold && typeof v === 'string' ? v.toLowerCase() : v);
+    const want = Array.isArray(c.value) ? c.value.map(lower) : lower(c.value);
     switch (c.op) {
         case 'exists':
             return (f) => {
@@ -269,14 +340,28 @@ function compileCondition(c) {
             };
         }
         case 'cidr': {
-            const list = new net.BlockList();
+            // IPv4 ranges compare as numbers (no native call per rule);
+            // IPv6 ranges use a BlockList.
+            const v4 = [];
+            const v6 = new net.BlockList();
+            let has6 = false;
             for (const entry of [].concat(c.value)) {
                 const p = parseCidr(entry);
-                list.addSubnet(p.ip, p.prefix, p.family);
+                if (p.family === 'ipv4') {
+                    const mask = p.prefix === 0 ? 0 : (0xffffffff << (32 - p.prefix)) >>> 0;
+                    v4.push((ipv4ToInt(p.ip) & mask) >>> 0, mask);
+                } else {
+                    v6.addSubnet(p.ip, p.prefix, 'ipv6');
+                    has6 = true;
+                }
             }
             return (f) => {
-                const ip = get(f);
-                return typeof ip === 'string' && list.check(ip, net.isIP(ip) === 6 ? 'ipv6' : 'ipv4');
+                const n = f.ip4;
+                if (n !== -1) {
+                    for (let i = 0; i < v4.length; i += 2) if (((n & v4[i + 1]) >>> 0) === v4[i]) return true;
+                    return false;
+                }
+                return has6 && typeof f.ip === 'string' && v6.check(f.ip, 'ipv6');
             };
         }
         case 'gt':
@@ -289,7 +374,9 @@ function compileCondition(c) {
 }
 
 function compileRule(rule) {
-    const all = (rule.when.all || []).map(compileCondition);
+    // Inside "all", cheap tests run first so most rules fail on the first one.
+    const cost = (c) => (c.field === 'method' || c.field === 'host' ? 0 : c.field === 'path' || c.field === 'ip' || c.field === 'country' ? 1 : c.field.startsWith('header.') ? 2 : c.field.startsWith('query.') ? 3 : 4);
+    const all = [...(rule.when.all || [])].sort((a, b) => cost(a) - cost(b)).map(compileCondition);
     const any = (rule.when.any || []).map(compileCondition);
     const hosts = rule.scope.hosts.includes('*') ? null : rule.scope.hosts.map((h) => compileGlob(h, { caseInsensitive: true }));
     const usesRate = [...(rule.when.all || []), ...(rule.when.any || [])].some((c) => c.field.startsWith('rate.'));
@@ -462,4 +549,4 @@ function createRuleEngine({ getConfig, getRuleSet, vhosts, botVerifier, onHoneyp
     };
 }
 
-module.exports = { createRuleEngine, compileSet, compileRule, createRateWindows, createHitCounters, Facts };
+module.exports = { createRuleEngine, compileSet, compileRule, createRateWindows, createHitCounters, Facts, normalizePath };

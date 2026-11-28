@@ -19,6 +19,15 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Rule engine ("Kural Motoru"): data-driven rules with conditions on host,
+  path, method, query, headers, IP/CIDR, country, bot class, request rate
+  and session age; actions allow, block, drop, rate_limit, tag, redirect,
+  set_header, route and log; monitor mode; versions with rollback; test and
+  dry-run endpoints under `/api/v1/rules`. No user regular expressions.
+  The honeypot, WAF, method, User-Agent and bot checks are built-in packs in
+  the same ordered list with unchanged behaviour. See `docs/rules.md`.
+- Settings `blockedCountries` (country pack, off by default) and
+  `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`
   container and checks owners, modes, the unit file and the running
   service; runs in CI.

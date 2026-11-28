@@ -16,6 +16,8 @@ with types and ranges. Unknown keys are rejected.
 | `config.json` | 0600 | Settings below (no secrets). Start from `config.example.json`. |
 | `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`. |
 | `vhosts.json` | 0600 | Routes, see below. |
+| `rules.json` | 0600 | User rules of the rule engine and the order of the built-in packs. See [rules.md](rules.md). |
+| `rules-history.json` | 0600 | Last 50 versions of the rule set, for rollback. |
 | `blacklist.json` | 0600 | Bans: `[{ "target", "reason", "source", "createdAt", "expiresAt" }]`. A plain v2 list of IPs also loads. |
 | `dpsessions.json` | 0600 | Fingerprint to session ID map. |
 | `stats.json` | 0600 | Hourly traffic history (30 days). |
@@ -54,6 +56,8 @@ with types and ranges. Unknown keys are rejected.
 | `honeypotPaths` | path[] | built-in list | Replace the honeypot path list. |
 | `botPolicy` | object | `{}` | `{ "ai-training" \| "ai-search" \| "seo-tools" \| "search-engines": "allow" \| "block" }`. |
 | `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
+| `botRulesEnabled` | bool | `true` | Switch of the built-in bot pack (`builtin:bots`). Off: no bot policy and no crawler verification. |
+| `blockedCountries` | string[] | `[]` | Two-letter country codes (from `CF-IPCountry`, trusted only through Cloudflare) that get 403. Empty: the country pack is off. |
 | `verifySearchBots` | bool | `true` | Verify Googlebot, Bingbot, Applebot, YandexBot and PetalBot by reverse and forward DNS; confirmed fakes get 403. |
 | `allowedMethods` | string[] | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | Global method allow-list (405 with `Allow`). |
 | `minUserAgentLength` | int 0-64 | `5` | Shorter User-Agents get 403. |

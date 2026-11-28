@@ -109,15 +109,17 @@ function createRuleStore({ file, historyFile, log, validateOptions = () => ({}),
         validate: (rules, builtinPriority) => clean(rules, builtinPriority),
         create(rule, author) {
             const next = copy();
-            if (next.rules.some((r) => r.id === rule.id)) throw new RuleError('rule.id.duplicate', 'id');
-            next.rules.push(rule);
+            // Validated alone first, so error paths are relative to the rule.
+            const v = validateRule(rule, validateOptions());
+            if (next.rules.some((r) => r.id === v.id)) throw new RuleError('rule.id.duplicate', 'id');
+            next.rules.push(v);
             return commit(next, author);
         },
         update(id, rule, author) {
             const next = copy();
             const i = next.rules.findIndex((r) => r.id === id);
             if (i < 0) throw new RuleError('rule.notFound', 'id');
-            next.rules[i] = { ...rule, id };
+            next.rules[i] = validateRule({ ...rule, id }, validateOptions());
             return commit(next, author);
         },
         remove(id, author) {

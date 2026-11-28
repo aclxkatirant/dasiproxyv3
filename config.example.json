@@ -23,5 +23,7 @@
     "cloudflareIpRefresh": true,
     "dashboardHost": "127.0.0.1",
     "dashboardPort": 8081,
-    "dashboardCookieSecure": "auto"
+    "dashboardCookieSecure": "auto",
+    "botRulesEnabled": true,
+    "blockedCountries": []
 }

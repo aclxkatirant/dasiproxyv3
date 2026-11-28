@@ -43,10 +43,39 @@ components:
         source: { type: string, enum: [manual, rateLimit, honeypot, dpsession] }
         createdAt: { type: integer, description: Unix ms }
         expiresAt: { type: [integer, 'null'], description: Unix ms; null is permanent }
+    Rule:
+      type: object
+      required: [id, name, when, action]
+      properties:
+        id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' }
+        name: { type: string, maxLength: 100 }
+        enabled: { type: boolean, default: true }
+        mode: { type: string, enum: [enforce, monitor], default: monitor }
+        priority: { type: integer, minimum: 0, maximum: 100000, default: 1000, description: Lower runs first }
+        scope: { type: object, properties: { hosts: { type: array, items: { type: string }, default: ['*'] } } }
+        when:
+          type: object
+          description: At least one condition; at most 10 in total
+          properties:
+            all: { type: array, items: { $ref: '#/components/schemas/RuleCondition' } }
+            any: { type: array, items: { $ref: '#/components/schemas/RuleCondition' } }
+        action:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [allow, block, drop, rate_limit, tag, redirect, set_header, route, log] }
+        stopOnMatch: { type: boolean, default: false }
+    RuleCondition:
+      type: object
+      required: [field, op, value]
+      properties:
+        field: { type: string, description: 'host, path, method, ip, country, ua.class, score, session.age, rate.10s|1m|5m, header.<name>, query.<name>' }
+        op: { type: string, enum: [eq, neq, in, notIn, contains, startsWith, endsWith, glob, cidr, gt, lt, exists] }
+        value: {}
     TraceStep:
       type: object
       properties:
-        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot] }
+        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot, country, rule] }
         result: { type: string, enum: [pass, match, skip, monitor] }
         detail: { type: string }
     Decision:
@@ -208,6 +237,58 @@ paths:
   /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
   /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
   /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/v1/rules:
+    get:
+      summary: Rule set (user rules with hit counters, built-in packs, limits)
+      responses: { '200': { description: '{ version, limits, rules: [Rule + hits], builtins: [{ id, check, enabled, mode, priority, locked, hits }] }' } }
+    post:
+      summary: Create a rule (see docs/rules.md for the schema)
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+      responses: { '200': { description: rule set }, '400': { description: 'validation error: { error, code, path }' } }
+  /api/v1/rules/update:
+    post:
+      summary: Replace a rule by id
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.notFound } }
+  /api/v1/rules/delete:
+    post:
+      summary: Delete a rule
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string } } } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.notFound } }
+  /api/v1/rules/toggle:
+    post:
+      summary: Enable/disable a rule or change its mode; built-in packs change the setting they stand for
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string }, enabled: { type: boolean }, mode: { type: string, enum: [enforce, monitor] } } } } } }
+      responses: { '200': { description: rule set }, '409': { description: 'rule.builtin.locked (method, user-agent, country)' } }
+  /api/v1/rules/reorder:
+    post:
+      summary: Set the evaluation order; the list must contain every rule id and every built-in id
+      requestBody: { content: { application/json: { schema: { type: object, properties: { order: { type: array, items: { type: string } } } } } } }
+      responses: { '200': { description: rule set }, '400': { description: rule.order } }
+  /api/v1/rules/versions:
+    get:
+      summary: Version history (last 50), newest first
+      responses: { '200': { description: '[{ version, time, author, summary: { added, removed, changed, builtins, note }, rules }]' } }
+  /api/v1/rules/version:
+    get:
+      summary: Full content of one version
+      parameters: [{ name: version, in: query, required: true, schema: { type: integer } }]
+      responses: { '200': { description: version }, '404': { description: rule.version.notFound } }
+  /api/v1/rules/rollback:
+    post:
+      summary: Make an old version current (creates a new version)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { version: { type: integer } } } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.version.notFound } }
+  /api/v1/rules/test:
+    post:
+      summary: Evaluate a synthetic request against the current or a candidate rule set (dry run)
+      requestBody: { content: { application/json: { schema: { type: object, required: [request], properties: { request: { type: object, properties: { ip: { type: string }, host: { type: string }, url: { type: string }, method: { type: string }, headers: { type: object } } }, rules: { type: array, items: { $ref: '#/components/schemas/Rule' } } } } } } }
+      responses: { '200': { description: '{ action, status, reason, rule, trace, matched }' } }
+  /api/v1/rules/dry-run:
+    post:
+      summary: Replay recent traffic (up to 2000 request summaries, no bodies) against a candidate rule set
+      requestBody: { content: { application/json: { schema: { type: object, properties: { rules: { type: array, items: { $ref: '#/components/schemas/Rule' } }, limit: { type: integer, maximum: 2000 } } } } } }
+      responses: { '200': { description: '{ samples, final, baseline, changed, rules: [{ id, mode, action, matches }] }' } }
   /api/audit:
     get:
       summary: Audit log, newest first

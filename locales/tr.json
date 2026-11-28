@@ -445,7 +445,9 @@
             "waf": "WAF",
             "method": "HTTP yöntemi",
             "userAgent": "User-Agent",
-            "bot": "Bot politikası"
+            "bot": "Bot politikası",
+            "rule": "Kural",
+            "country": "Ülke kuralı"
         },
         "results": {
             "pass": "Geçti",
@@ -469,7 +471,12 @@
             "ua_missing": "User-Agent eksik ya da çok kısa.",
             "bot_blocked": "Bot politikası bu bot türünü engelliyor.",
             "bot_fake": "Kendini arama motoru botu olarak tanıttı ama ters DNS doğrulamasını geçemedi.",
-            "maintenance_route": "Bu rota Bakım Modunda."
+            "maintenance_route": "Bu rota Bakım Modunda.",
+            "rule_blocked": "Bir Kural Motoru kuralı bu isteği engelledi.",
+            "rule_rateLimit": "Bir kuralın Hız Sınırı aşıldı.",
+            "rule_dropped": "Bir kural bağlantıyı yanıt vermeden kapattı.",
+            "rule_redirect": "Bir kural isteği başka bir adrese yönlendirdi.",
+            "country_blocked": "İsteğin geldiği ülke engelli ülkeler listesinde."
         },
         "reasonsShort": {
             "ip_invalid": "Geçersiz IP",
@@ -487,7 +494,12 @@
             "ua_missing": "User-Agent",
             "bot_blocked": "Bot",
             "bot_fake": "Sahte bot",
-            "maintenance_route": "Bakım"
+            "maintenance_route": "Bakım",
+            "rule_blocked": "Kural",
+            "rule_rateLimit": "Kural hız sınırı",
+            "rule_dropped": "Kural: kapatıldı",
+            "rule_redirect": "Kural: yönlendirme",
+            "country_blocked": "Ülke"
         },
         "rules": {
             "traversal": "Dizin gezme (../)",
@@ -647,7 +659,13 @@
             "vhost_removed": "Rota silindi",
             "dpsession_key_rotated": "dpsession anahtarı yenilendi",
             "ban_created": "Yasak eklendi",
-            "ban_removed": "Yasak kaldırıldı"
+            "ban_removed": "Yasak kaldırıldı",
+            "rule_created": "Kural eklendi",
+            "rule_updated": "Kural değiştirildi",
+            "rule_deleted": "Kural silindi",
+            "rule_toggled": "Kural açıldı ya da kapatıldı",
+            "rule_reordered": "Kural sırası değişti",
+            "rule_rolledBack": "Kural sürümü geri alındı"
         },
         "palette": {
             "title": "Komut paleti",

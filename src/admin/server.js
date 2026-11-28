@@ -12,6 +12,7 @@ const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
 const { normalizeTarget } = require('../security/bans');
 const { safeEqual } = require('../sessions/api');
+const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
 const { ValidationError } = require('../config/settings');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
@@ -37,9 +38,15 @@ const AUDIT_EVENTS = {
     'POST /api/bans/add': 'ban.created',
     'POST /api/bans/remove': 'ban.removed',
     'POST /api/reload': 'config.reloaded',
+    'POST /api/v1/rules': 'rule.created',
+    'POST /api/v1/rules/update': 'rule.updated',
+    'POST /api/v1/rules/delete': 'rule.deleted',
+    'POST /api/v1/rules/toggle': 'rule.toggled',
+    'POST /api/v1/rules/reorder': 'rule.reordered',
+    'POST /api/v1/rules/rollback': 'rule.rolledBack',
 };
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };
@@ -158,6 +165,11 @@ function createDashboardServer(deps) {
             // Close the connection after an oversized body instead of reading it all.
             const extra = err.status === 413 ? { Connection: 'close' } : {};
             return send(res, err.status, { error: err.message, code: err.code }, extra);
+        }
+        if (err instanceof RuleError) {
+            const status = err.code === 'rule.notFound' || err.code === 'rule.version.notFound' ? 404 : 400;
+            const key = err.code === 'rule.notFound' ? 'errors.rules.notFound' : err.code === 'rule.version.notFound' ? 'errors.rules.versionNotFound' : 'errors.rules.invalid';
+            return send(res, status, { error: t(key, { path: err.path, code: err.code }), code: err.code, path: err.path });
         }
         if (err instanceof ValidationError) {
             return send(res, 400, { error: t('errors.validation', { field: err.field }), code: 'validation', field: err.field });
@@ -401,6 +413,96 @@ function createDashboardServer(deps) {
             deps.reload();
             return { success: true };
         },
+        // ---- Rule engine (Kural Motoru) ----
+        'GET /api/v1/rules': () => rulesView(),
+        'POST /api/v1/rules': async ({ req, ip }) => {
+            const body = await readBody(req);
+            deps.ruleStore.create(body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/update': async ({ req, ip }) => {
+            const body = await readBody(req);
+            deps.ruleStore.update(String(body.id), body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/delete': async ({ req, ip }) => {
+            deps.ruleStore.remove(String((await readBody(req)).id), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Built-in packs are switched through the settings they stand for.
+        'POST /api/v1/rules/toggle': async ({ req, ip }) => {
+            const body = await readBody(req);
+            const id = String(body.id);
+            if (id.startsWith('builtin:')) {
+                const patch = builtinPatch(id, body);
+                if (!patch) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
+                settings.update(patch);
+            } else {
+                const current = deps.ruleStore.get().rules.find((r) => r.id === id);
+                if (!current) throw new RuleError('rule.notFound', 'id');
+                const next = { ...current };
+                if (typeof body.enabled === 'boolean') next.enabled = body.enabled;
+                if (body.mode !== undefined) next.mode = body.mode;
+                deps.ruleStore.update(id, next, `admin@${ip}`);
+            }
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/reorder': async ({ req, ip }) => {
+            deps.ruleStore.reorder((await readBody(req)).order, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'GET /api/v1/rules/versions': () => deps.ruleStore.versions(),
+        'GET /api/v1/rules/version': ({ url }) => {
+            const v = deps.ruleStore.version(Number(url.searchParams.get('version')));
+            if (!v) throw new RuleError('rule.version.notFound', 'version');
+            return v;
+        },
+        'POST /api/v1/rules/rollback': async ({ req, ip }) => {
+            deps.ruleStore.rollback(Number((await readBody(req)).version), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Test one made-up request against the current or a candidate set.
+        'POST /api/v1/rules/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = body.request || {};
+            const ip = canonicalIp(r.ip);
+            const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
+            const host = str(r.host, 253);
+            const url = str(r.url, 8192) || '/';
+            const method = str(r.method, 16) || 'GET';
+            if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
+            const fake = { url, method, headers: cleanHeaders(r.headers, host), socket: { remoteAddress: ip } };
+            const matched = [];
+            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched });
+            return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace, matched };
+        },
+        // Replay recent traffic (summaries only) against a candidate set.
+        'POST /api/v1/rules/dry-run': async ({ req }) => {
+            const body = await readBody(req);
+            const limit = Math.min(2000, Math.max(1, Number.isInteger(body.limit) ? body.limit : 2000));
+            const set = candidateSet(body);
+            const final = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const baseline = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const perRule = new Map();
+            let changed = 0;
+            const list = deps.recentSamples(limit);
+            for (const s of list) {
+                const fake = { url: s.url, method: s.method, headers: s.headers, socket: {} };
+                const matched = [];
+                const now = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client });
+                const then = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched });
+                baseline[now.action]++;
+                final[then.action]++;
+                if (now.action !== then.action || now.status !== then.status) changed++;
+                for (const m of matched) {
+                    const e = perRule.get(m.id) || { id: m.id, mode: m.mode, action: m.action, matches: 0 };
+                    e.matches++;
+                    perRule.set(m.id, e);
+                }
+            }
+            return { samples: list.length, final, baseline, changed, rules: [...perRule.values()].sort((a, b) => b.matches - a.matches) };
+        },
+
         'GET /api/audit': ({ url }) => deps.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
         'GET /api/posture': () => posture(),
         // Everything the overview needs in one call (P23).
@@ -504,6 +606,51 @@ function createDashboardServer(deps) {
             return { success: true };
         },
     };
+
+    // ---- rule engine helpers ----
+    function rulesView() {
+        const set = deps.ruleStore.get();
+        return {
+            version: set.version,
+            limits: RULE_LIMITS,
+            rules: [...set.rules].sort((a, b) => a.priority - b.priority).map((r) => ({ ...r, hits: deps.ruleEngine.hits(r.id) })),
+            builtins: deps.ruleEngine
+                .entries()
+                .filter((e) => e.builtin)
+                .map((e) => ({ id: e.id, check: e.check, enabled: e.enabled, mode: e.mode, priority: e.priority, locked: Boolean(e.locked), hits: deps.ruleEngine.hits(e.id) })),
+        };
+    }
+    // Settings change that switches a built-in pack, or null when it is fixed.
+    function builtinPatch(id, body) {
+        const on = body.enabled;
+        if (id === 'builtin:honeypot' && typeof on === 'boolean') return { honeypotEnabled: on };
+        if (id === 'builtin:bots' && typeof on === 'boolean') return { botRulesEnabled: on };
+        if (id === 'builtin:waf') {
+            if (on === false) return { wafMode: 'off' };
+            if (body.mode === 'monitor') return { wafMode: 'monitor' };
+            if (body.mode === 'enforce' || on === true) return { wafMode: 'block' };
+        }
+        return null;
+    }
+    // The candidate rule set of a test or dry run; the current one when the
+    // body has no rules.
+    function candidateSet(body) {
+        if (body.rules === undefined) return undefined;
+        const c = deps.ruleStore.validate(body.rules, body.builtinPriority || deps.ruleStore.get().builtinPriority);
+        return deps.ruleEngine.compile(c.rules, c.builtinPriority);
+    }
+    // Headers of a synthetic request: validated names, bounded sizes.
+    function cleanHeaders(raw, host) {
+        const pairs = [['host', host]];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            for (const [k, v] of Object.entries(raw).slice(0, 50)) {
+                const name = String(k).toLowerCase();
+                if (!/^[!#$%&'*+.^_`|~0-9a-z-]{1,64}$/.test(name) || name === 'host' || ['__proto__', 'constructor', 'prototype'].includes(name)) continue;
+                if (typeof v === 'string' && v.length <= 1024) pairs.push([name, v]);
+            }
+        }
+        return Object.assign(Object.create(null), Object.fromEntries(pairs));
+    }
 
     const MAX_SSE = 10;
     const SSE_MAX_AGE_MS = 60 * 60 * 1000;
