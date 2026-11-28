@@ -10,7 +10,9 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createLogger } = require('./logging/logger');
-const { createIpResolver, canonicalIp } = require('./security/ip');
+const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
+const { createBanStore } = require('./security/bans');
+const { createRateLimiter } = require('./security/ratelimit');
 const { createVhostStore } = require('./config/vhosts');
 const { createSettings } = require('./config/settings');
 const { createPipeline } = require('./proxy/pipeline');
@@ -51,7 +53,6 @@ function createApp(options = {}) {
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
 
-    const hotDomainDetect = cfg().hotDomainDetect;
 
     const logsDir = path.join(dataDir, 'logs');
     if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir);
@@ -87,11 +88,12 @@ function createApp(options = {}) {
     // that is the route's mode and the body is HTML or empty, so JSON API
     // errors pass through untouched (B2).
     function shouldReplace(status, headers, route) {
-        if (status < 400 || !staticPagesCache[status]) return false;
+        if (status < 400 || !ERROR_CODES.includes(status)) return false;
         const mode = route.options.errorPages || (cfg().preferDefaultStaticPages === false ? 'passthrough' : 'replace');
         if (mode !== 'replace') return false;
+        // JSON/XML API errors pass through; pages and plain-text stack traces do not.
         const type = String(headers['content-type'] || '').toLowerCase();
-        return type.startsWith('text/html') || headers['content-length'] === '0';
+        return type === '' || type.startsWith('text/') || headers['content-length'] === '0';
     }
 
     // Generic error body; never includes internal details such as ports.
@@ -146,52 +148,50 @@ function createApp(options = {}) {
         },
     });
 
-    // ---- Blacklist ----
+    // ---- Blacklist (IPs and CIDR ranges, optional expiry) ----
     const blacklistPath = path.join(dataDir, 'blacklist.json');
-    let blacklist = new Set();
-    const blacklistWriter = createDebouncedWriter(blacklistPath, () => JSON.stringify(Array.from(blacklist), null, 4), {
-        delayMs: 200,
-        onError: (e) => log.error('[BLACKLIST ERROR] save failed:', e.message),
-    });
-    writers.push(blacklistWriter);
-    function loadBlacklist() {
-        const { value, error } = readJson(blacklistPath, []);
-        if (error || !Array.isArray(value)) {
-            log.error('[BLACKLIST ERROR] blacklist.json could not be read:', error ? error.message : 'not an array');
-            return;
+    const banStore = createBanStore({ file: blacklistPath, log });
+    banStore.load();
+    writers.push(banStore);
+
+    // Whitelist entries may be IPs or CIDR ranges. settings.get() returns a
+    // new array after every reload, so the list is rebuilt only then.
+    let whitelistSource = null;
+    let whitelistList = null;
+    function whitelist() {
+        const entries = cfg().ipWhitelist;
+        if (entries !== whitelistSource) {
+            whitelistSource = entries;
+            whitelistList = buildBlockList(entries).list;
         }
-        blacklist = new Set(value.map(canonicalIp).filter(Boolean));
-        log.info('[BLACKLIST] loaded', blacklist.size, 'IP(s)');
+        return whitelistList;
     }
-    loadBlacklist();
 
     const lists = {
-        isWhitelisted: (ip) => cfg().ipWhitelist.includes(ip),
-        isBlacklisted: (ip) => blacklist.has(ip),
-        blacklistArray: () => Array.from(blacklist),
-        ban(ip) {
-            if (blacklist.has(ip)) return false;
-            blacklist.add(ip);
-            blacklistWriter.schedule();
-            return true;
+        isWhitelisted: (ip) => contains(whitelist(), ip),
+        isBlacklisted: (ip) => banStore.isBanned(ip),
+        blacklistArray: () => banStore.list().map((e) => e.target),
+        blacklistEntries: () => banStore.list(),
+        ban(ip, opts) {
+            if (banStore.isBanned(ip) && !(opts && opts.durationMs)) return false;
+            return Boolean(banStore.ban(ip, opts));
         },
-        unban(ip) {
-            if (!blacklist.delete(ip)) return false;
-            blacklistWriter.schedule();
-            return true;
-        },
+        unban: (ip) => banStore.remove(ip),
     };
 
-    // ---- Rate limit (v2 behaviour; reworked in Phase 1) ----
-    const rateLimit = new Map();
-    const LIMIT = 120;
-    const WINDOW = 60 * 1000;
+    const limiter = createRateLimiter({
+        getSettings: cfg,
+        onBan(ip, key, durationMs, strike) {
+            // Ban the whole IPv6 /64, since the limiter counts it as one client.
+            const target = key.includes('/') ? key : ip;
+            banStore.ban(target, { reason: `rate limit (strike ${strike})`, source: 'rateLimit', durationMs });
+            log.warn('[AUTO BAN]', target, `${Math.round(durationMs / 60000)} min`);
+        },
+    });
     timers.push(
         setInterval(() => {
-            const now = Date.now();
-            for (const [ip, data] of rateLimit.entries()) {
-                if (now - data.time > WINDOW) rateLimit.delete(ip);
-            }
+            limiter.sweep();
+            banStore.sweep();
         }, 30000)
     );
 
@@ -203,17 +203,7 @@ function createApp(options = {}) {
     }
 
     const rateLimiter = {
-        isLimited(ip) {
-            if (rateLimit.size > 10000) rateLimit.clear();
-            const record = rateLimit.get(ip);
-            if (!record) {
-                rateLimit.set(ip, { count: 1, time: Date.now() });
-                return false;
-            }
-            record.count++;
-            if (record.count > LIMIT * 5 && lists.ban(ip)) log.warn('[AUTO BAN]', ip);
-            return record.count > LIMIT;
-        },
+        isLimited: (ip) => limiter.hit(ip).limited,
         allowPriority(host) {
             return Boolean(cfg().enablePriorityByTraffic && options.isHighTraffic && topSites.has(host));
         },
@@ -224,28 +214,38 @@ function createApp(options = {}) {
     const vhosts = createVhostStore({ file: vhostsPath, log });
     vhosts.load();
 
+    // Watches the data directory, not single files: atomic saves replace the
+    // file (rename), and a watch on the old file would stop firing.
+    // hotDomainDetect is read per event so it can be switched at runtime.
     function startWatchers() {
-        if (!hotDomainDetect) return;
-        const watch = (file, fn) => {
-            try {
-                const w = fs.watch(file, (eventType) => {
-                    if (eventType === 'change') setTimeout(fn, 100);
-                });
-                watchers.push(w);
-            } catch (e) {
-                log.error('[WATCH ERROR]', file, e.message);
-            }
+        const reloaders = {
+            [path.basename(vhostsPath)]: () => vhosts.load(),
+            [path.basename(blacklistPath)]: () => banStore.load(),
+            [path.basename(settings.paths.configPath)]: () => {
+                try {
+                    settings.load();
+                    log.info('[CONFIG] config.json reloaded');
+                } catch (e) {
+                    log.error('[CONFIG ERROR]', e.message);
+                }
+            },
         };
-        watch(vhostsPath, () => vhosts.load());
-        if (fs.existsSync(blacklistPath)) watch(blacklistPath, loadBlacklist);
-        watch(settings.paths.configPath, () => {
+        const pending = new Map();
+        const dirs = new Set([dataDir, path.dirname(settings.paths.configPath)]);
+        for (const dir of dirs) {
             try {
-                settings.load();
-                log.info('[CONFIG] config.json reloaded');
+                const w = fs.watch(dir, (eventType, filename) => {
+                    const fn = filename && reloaders[String(filename)];
+                    if (!fn || !cfg().hotDomainDetect) return;
+                    clearTimeout(pending.get(fn));
+                    pending.set(fn, setTimeout(fn, 150));
+                });
+                w.on('error', (e) => log.error('[WATCH ERROR]', dir, e.message));
+                watchers.push({ close: () => { w.close(); for (const t of pending.values()) clearTimeout(t); } });
             } catch (e) {
-                log.error('[CONFIG ERROR]', e.message);
+                log.error('[WATCH ERROR]', dir, e.message);
             }
-        });
+        }
     }
 
     // ---- dpsession: fingerprint -> session UUID ----
@@ -290,7 +290,7 @@ function createApp(options = {}) {
             for (const [fingerprint, id] of dpSessions) if (id === sid) ips.add(fingerprint.split('|')[0]);
             return Array.from(ips);
         },
-        ban: (ips) => ips.filter((ip) => lists.ban(ip)),
+        ban: (ips) => ips.filter((ip) => lists.ban(ip, { source: 'dpsession', reason: 'dpsession API' })),
         unban: (ips) => ips.filter((ip) => lists.unban(ip)),
     });
 

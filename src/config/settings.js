@@ -13,6 +13,7 @@ const net = require('net');
 const { writeJsonAtomic } = require('../util/atomic-write');
 const { canonicalIp, parseCidr } = require('../security/ip');
 const { normalizeHost } = require('./vhosts');
+const { normalizeTarget } = require('../security/bans');
 
 const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
@@ -31,6 +32,7 @@ const DEFAULTS = {
     priorityTopCount: 10,
     highTrafficThresholdRequestsPerWindow: 1000,
     rateLimit: { limit: 120, window: 60000 },
+    rateLimitBanMultiplier: 5,
     enableDpSessionApi: false,
     dpSessionApiDomain: '',
     blockAIBots: false,
@@ -103,6 +105,12 @@ const cidrItem = (field, v) => {
     if (!c) throw new ValidationError(field);
     return `${c.ip}/${c.prefix}`;
 };
+// Whitelist entry: a single IP or a CIDR range ("10.0.0.0/8").
+const ipOrCidrItem = (field, v) => {
+    const target = normalizeTarget(v);
+    if (!target) throw new ValidationError(field);
+    return target;
+};
 const rateLimitObj = (field, v) => {
     if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
     const keys = Object.keys(v);
@@ -144,7 +152,8 @@ const WRITABLE = {
     blockAIBots: bool,
     preferDefaultStaticPages: bool,
     maintenanceMode: bool,
-    ipWhitelist: list(ipItem),
+    ipWhitelist: list(ipOrCidrItem),
+    rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,
     enableCloudflare: bool,
     cfZoneId: pattern(/^[a-f0-9]{32}$/),
@@ -184,7 +193,13 @@ function createSettings({ dataDir, env = process.env, log, hashLegacyPassword })
     function rebuild() {
         effective = { ...DEFAULTS, ...fileConfig, ...secrets, ...envSecrets };
         effective.ipWhitelist = (Array.isArray(effective.ipWhitelist) ? effective.ipWhitelist : [])
-            .map(canonicalIp)
+            .map((v) => {
+                try {
+                    return ipOrCidrItem('ipWhitelist', v);
+                } catch {
+                    return null;
+                }
+            })
             .filter(Boolean);
         if (typeof effective.maintenanceMode !== 'boolean') effective.maintenanceMode = false;
     }

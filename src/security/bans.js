@@ -28,8 +28,9 @@ function createBanStore({ file, log, now = () => Date.now() }) {
     const ranges = new Map(); // "net/prefix" -> entry
     let rangeList = new net.BlockList();
     let autoCount = 0;
+    let lastSaved = null; // text of our last write; a watcher event for it is not a change
 
-    const writer = createDebouncedWriter(file, () => JSON.stringify(list(), null, 2), {
+    const writer = createDebouncedWriter(file, () => (lastSaved = JSON.stringify(list(), null, 2)), {
         delayMs: 500,
         onError: (e) => log.error('[BANS] save failed:', e.message),
     });
@@ -59,7 +60,10 @@ function createBanStore({ file, log, now = () => Date.now() }) {
     function load() {
         let raw;
         try {
-            raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+            const text = fs.readFileSync(file, 'utf8');
+            // Our own save: memory is already newer or equal, reloading could drop a ban.
+            if (text === lastSaved) return true;
+            raw = JSON.parse(text);
         } catch (e) {
             if (e.code !== 'ENOENT') log.error('[BANS] blacklist.json could not be read:', e.message);
             return false;

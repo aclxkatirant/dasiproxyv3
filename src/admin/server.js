@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
+const { normalizeTarget } = require('../security/bans');
 const { ValidationError } = require('../config/settings');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
@@ -171,7 +172,7 @@ function createDashboardServer(deps) {
         }),
 
         'POST /api/login': async ({ req, res, ip }) => {
-            const exempt = LOOPBACK.has(ip) || cfg().ipWhitelist.includes(ip);
+            const exempt = LOOPBACK.has(ip) || lists.isWhitelisted(ip);
             const wait = auth.lockedFor(ip, { exempt });
             if (wait > 0) {
                 const minutes = Math.ceil(wait / 60000);
@@ -281,13 +282,13 @@ function createDashboardServer(deps) {
 
         'GET /api/whitelist': () => cfg().ipWhitelist,
         'POST /api/whitelist/add': async ({ req }) => {
-            const ip = canonicalIp((await readBody(req)).ip);
+            const ip = normalizeTarget((await readBody(req)).ip);
             if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
             settings.update({ ipWhitelist: [...cfg().ipWhitelist, ip] });
             return { success: true, whitelist: cfg().ipWhitelist };
         },
         'POST /api/whitelist/delete': async ({ req }) => {
-            const ip = canonicalIp((await readBody(req)).ip);
+            const ip = normalizeTarget((await readBody(req)).ip);
             if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
             settings.update({ ipWhitelist: cfg().ipWhitelist.filter((x) => x !== ip) });
             return { success: true, whitelist: cfg().ipWhitelist };
@@ -404,7 +405,7 @@ function createDashboardServer(deps) {
             }
 
             const config = cfg();
-            if (config.maintenanceMode && !config.ipWhitelist.includes(ip) && !session && key !== 'POST /api/login' && key !== 'GET /api/session') {
+            if (config.maintenanceMode && !lists.isWhitelisted(ip) && !session && key !== 'POST /api/login' && key !== 'GET /api/session') {
                 throw new HttpError(503, 'maintenance', t('errors.maintenance'));
             }
 

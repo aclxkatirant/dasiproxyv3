@@ -51,7 +51,7 @@ describe('dpsession API', () => {
         assert.match(res.text, /198\.51\.100\.77/);
         await ctx.app.close();
         const saved = JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'blacklist.json'), 'utf8'));
-        assert.deepEqual(saved, ['198.51.100.77']);
+        assert.deepEqual(saved.map((e) => [e.target, e.source]), [['198.51.100.77', 'dpsession']]);
     });
 });
 
