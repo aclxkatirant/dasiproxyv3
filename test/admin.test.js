@@ -267,7 +267,11 @@ describe('login throttling and 2FA', () => {
             const setup = await admin(ctx, 'POST', '/api/2fa/setup');
             const secret = setup.json.secret;
             assert.equal((await admin(ctx, 'POST', '/api/2fa/enable', { code: '000000' })).status, 400);
-            assert.equal((await admin(ctx, 'POST', '/api/2fa/enable', { code: totp(secret) })).status, 200);
+            // One code for enable and the replay attempt: computing it twice could
+            // cross a 30 s step boundary on a slow machine.
+            const t0 = Date.now();
+            const used = totp(secret, t0);
+            assert.equal((await admin(ctx, 'POST', '/api/2fa/enable', { code: used })).status, 200);
 
             const noCode = await request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password: TEST_PASSWORD } });
             assert.equal(noCode.status, 401);
@@ -276,10 +280,10 @@ describe('login throttling and 2FA', () => {
             const replay = await request(ctx.ports.dashboard, {
                 method: 'POST',
                 path: '/api/login',
-                body: { password: TEST_PASSWORD, totp: totp(secret) },
+                body: { password: TEST_PASSWORD, totp: used },
             });
             assert.equal(replay.status, 401);
-            const next = totp(secret, Date.now() + 30000);
+            const next = totp(secret, t0 + 30000);
             const withCode = await request(ctx.ports.dashboard, {
                 method: 'POST',
                 path: '/api/login',
