@@ -12,6 +12,7 @@ const { t } = require('../src/i18n');
 const { createSettings } = require('../src/config/settings');
 const { hashPassword, hashPasswordSync, passwordProblem } = require('../src/admin/password');
 const { generateApiKey } = require('../src/sessions/api');
+const { openTty, readLine, readStdinLine } = require('../src/cli/prompt');
 
 const dataDir = process.env.DASIIPROXY_DATA_DIR || path.join(__dirname, '..');
 
@@ -19,50 +20,12 @@ function out(s) {
     process.stdout.write(`${s}\n`);
 }
 
-// Reads one line without echoing it when attached to a terminal.
-function readHidden(prompt) {
-    return new Promise((resolve, reject) => {
-        const stdin = process.stdin;
-        process.stdout.write(prompt);
-        if (!stdin.isTTY) {
-            let buf = '';
-            stdin.setEncoding('utf8');
-            stdin.on('data', (d) => (buf += d));
-            stdin.on('end', () => resolve(buf.split(/\r?\n/)[0]));
-            stdin.on('error', reject);
-            return;
-        }
-        let value = '';
-        stdin.setRawMode(true);
-        stdin.resume();
-        stdin.setEncoding('utf8');
-        const onData = (chunk) => {
-            for (const ch of chunk) {
-                if (ch === '\r' || ch === '\n') {
-                    stdin.setRawMode(false);
-                    stdin.pause();
-                    stdin.off('data', onData);
-                    process.stdout.write('\n');
-                    return resolve(value);
-                }
-                if (ch === '\u0003') {
-                    stdin.setRawMode(false);
-                    process.stdout.write('\n');
-                    process.exit(130);
-                }
-                if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
-                else value += ch;
-            }
-        };
-        stdin.on('data', onData);
-    });
-}
-
 async function setPassword(args) {
     const fromStdin = args.includes('--stdin');
-    const first = await readHidden(fromStdin ? '' : t('cli.passwordPrompt'));
+    const input = fromStdin ? null : openTty();
+    const first = fromStdin ? await readStdinLine() : await readLine(input, t('cli.passwordPrompt'), { hidden: true });
     if (!fromStdin) {
-        const second = await readHidden(t('cli.passwordConfirm'));
+        const second = await readLine(input, t('cli.passwordConfirm'), { hidden: true });
         if (first !== second) {
             out(t('cli.passwordMismatch'));
             return 1;

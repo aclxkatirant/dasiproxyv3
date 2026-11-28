@@ -136,5 +136,35 @@
             "enable": "etkinleştir",
             "disable": "kapat"
         }
+    },
+    "setup": {
+        "title": "--- dasiiproxy kurulum sihirbazı ---",
+        "intro": "Ayarlar {{dir}} dizinine yazılacak. Boş bırakılan sorularda mevcut değer korunur.",
+        "help": "Kullanım: node setup.js [seçenekler]\n\nSeçenekler:\n  --non-interactive        Soru sormadan, yalnızca seçenek ve ortam değişkenleriyle çalışır\n  --password-stdin         Panel şifresini standart girdiden okur\n  --webhook <url>          Discord webhook adresi (doğrulama kodu gönderilmez)\n  --block-ai-bots          Yapay zekâ botlarını engeller\n  --no-access-logs         Erişim kayıtlarını kapatır\n  --whitelist <ip,ip>      Beyaz listeye IP ekler\n  --gen-key                Yeni dpsession API anahtarı üretir\n  --help                   Bu yardımı gösterir\n\nOrtam değişkenleri: DASIIPROXY_DATA_DIR, DASIIPROXY_ADMIN_PASSWORD",
+        "yes": "E",
+        "no": "h",
+        "hotDomain": "Dosya değişince alan adları yeniden yüklensin mi? (E/h) [{{current}}]: ",
+        "accessLogs": "Erişim kayıtları tutulsun mu? (E/h) [{{current}}]: ",
+        "aiBots": "Yapay zekâ botları engellensin mi? (Not: Googlebot/Bingbot da engellenir) (E/h) [{{current}}]: ",
+        "staticPages": "Hata durumlarında dasiiproxy hata sayfaları gösterilsin mi? (E/h) [{{current}}]: ",
+        "passwordKeep": "Panel şifresi zaten ayarlı. Değiştirmek istiyor musunuz? (E/h) [h]: ",
+        "whitelist": "Beyaz listeye eklenecek IP adresleri (virgülle ayırın, boş geçebilirsiniz): ",
+        "invalidIp": "Geçersiz IP atlandı: {{ip}}",
+        "webhook": "Discord webhook adresi (kullanmayacaksanız boş bırakın): ",
+        "webhookInvalid": "Geçersiz webhook. Adres https://discord.com/api/webhooks/... biçiminde olmalı.",
+        "webhookSending": "Webhook adresine doğrulama kodu gönderiliyor...",
+        "webhookCodeMessage": "dasiiproxy doğrulama kodunuz: **{{code}}**",
+        "webhookCode": "Discord'a gönderilen 6 haneli kodu girin: ",
+        "webhookOk": "Webhook doğrulandı.",
+        "webhookWrongCode": "Kod hatalı, webhook kaydedilmedi.",
+        "webhookFailed": "Webhook adresine mesaj gönderilemedi.",
+        "genKey": "dpsession REST API için yeni anahtar üretilsin mi? (e/H): ",
+        "detectingIp": "Sunucunun genel IP adresi algılanıyor...",
+        "ipFound": "Sunucu IP adresi: {{ip}}",
+        "ipNotFound": "Genel IP adresi otomatik alınamadı; panelden girebilirsiniz.",
+        "noPassword": "Uyarı: panel şifresi ayarlanmadı. Daha sonra \"node bin/dasiiproxy.js set-password\" komutunu çalıştırın.",
+        "noTty": "Terminal bulunamadı. --non-interactive seçeneğini kullanın.",
+        "done": "Kurulum tamamlandı.",
+        "failed": "Kurulum sırasında hata: {{error}}"
     }
 }
