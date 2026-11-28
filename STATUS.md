@@ -9,6 +9,12 @@ published. No work in progress.
   unverified items and known issues: docs/v3.2-report.md.
   Design: docs/workspaces.md. Plan that was followed: docs/v3.2-prompt.md.
 
+## Open
+
+- CodeQL on pushes to `main` is red since v3.0.0 for one old finding in
+  `src/proxy/forward.js` (forwarded header names); pull request checks are
+  green. Needs a decision, see docs/v3.2-report.md, Known issues.
+
 ## Next
 
 - Nothing scheduled. Candidates (docs/v3.2-report.md, Known issues):
