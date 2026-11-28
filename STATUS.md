@@ -29,10 +29,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S5 upstreams: `src/proxy/upstreams.js`, `src/proxy/balancer.js`,
   forwarder per-upstream agents and retry, API, CLI, Rotalar editor
 
+- S6 microcache + compression: `src/proxy/cache.js`, forwarder capture
+  and zlib, `/api/v1/cache*`, route cache card, global switch
+
 ## Next
 
-- S6: microcache (`src/proxy/cache.js`, coalescing, purge) and compression
-  (zlib streams, only outside Cloudflare mode).
+- S7: dasiiATR 2 (`src/proxy/atr.js`): priority classes, quotas, queues,
+  shedding; `migrate` converts priority_sites.json.
 
 ## Notes
 

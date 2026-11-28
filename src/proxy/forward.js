@@ -14,6 +14,32 @@
 const http = require('http');
 const https = require('https');
 const { pipeline } = require('stream');
+const zlib = require('zlib');
+
+// Content types worth compressing.
+const COMPRESSIBLE = /^(text\/|application\/(json|javascript|xml|xhtml\+xml|rss\+xml|atom\+xml|manifest\+json|ld\+json)|image\/svg\+xml)/i;
+
+// Picks br or gzip from Accept-Encoding (q=0 excluded), or null.
+function pickEncoding(header) {
+    const accepted = new Map();
+    for (const part of String(header || '').toLowerCase().split(',')) {
+        const [name, ...params] = part.trim().split(';');
+        const q = params.map((p) => p.trim()).find((p) => p.startsWith('q='));
+        accepted.set(name, q ? Number(q.slice(2)) : 1);
+    }
+    if (accepted.get('br') > 0) return 'br';
+    if (accepted.get('gzip') > 0) return 'gzip';
+    return null;
+}
+
+// Whether to compress this response (ctx.compress holds the settings).
+function compressionFor(req, status, headers, ctx) {
+    const c = ctx.compress;
+    if (!c || req.method === 'HEAD' || status !== 200 || headers['content-encoding'] || headers['content-range'] || !COMPRESSIBLE.test(String(headers['content-type'] || ''))) return null;
+    if (headers['content-length'] !== undefined && Number(headers['content-length']) < c.minBytes) return null;
+    if (/no-transform/i.test(String(headers['cache-control'] || ''))) return null;
+    return pickEncoding(req.headers['accept-encoding']);
+}
 
 // RFC 9110 7.6.1 hop-by-hop headers, plus legacy proxy ones.
 const HOP_BY_HOP = new Set([
@@ -150,6 +176,7 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
         const end = deadline || Date.now() + timeoutMs;
         const u = balancer.pick(ctx.routeHost || ctx.host, route, { ip: ctx.ip, session: ctx.sessionId, exclude: tried });
         if (!u) {
+            if (ctx.cacheCapture) ctx.cacheCapture.abort();
             if (onUpstreamError) onUpstreamError(Object.assign(new Error('no upstream available'), { code: 'ENOUPSTREAM' }), ctx, 502);
             return errorResponse(res, 502, ctx);
         }
@@ -190,6 +217,8 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
             settle({ ok: true });
             const status = upRes.statusCode;
             if (shouldReplace && shouldReplace(status, upRes.headers, route)) {
+                // A replaced error page is never cached; waiters fetch their own.
+                if (ctx.cacheCapture) ctx.cacheCapture.abort();
                 upRes.resume(); // drain so the socket returns to the pool
                 return errorResponse(res, status, ctx);
             }
@@ -199,10 +228,32 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
             }
             // Response headers set by rules override the upstream's.
             if (ctx.ruleResponseHeaders) for (const [k, v] of ctx.ruleResponseHeaders) headers.set(k, v);
+            // Microcache: the upstream answer is buffered (within the cap) while
+            // it streams to this client.
+            const capture = ctx.cacheCapture;
+            if (capture) {
+                if (capture.begin(status, upRes.headers)) {
+                    upRes.on('data', (c) => capture.data(c));
+                    upRes.on('end', () => capture.end());
+                    upRes.on('aborted', () => capture.abort());
+                    upRes.on('error', () => capture.abort());
+                }
+                if (ctx.cacheHeader) headers.set('x-dasii-cache', 'MISS');
+            }
+            const enc = compressionFor(req, status, upRes.headers, ctx);
+            if (enc) {
+                headers.delete('content-length');
+                headers.set('content-encoding', enc);
+                const v = String(headers.get('vary') || '');
+                if (!/accept-encoding/i.test(v)) headers.set('vary', v ? `${v}, Accept-Encoding` : 'Accept-Encoding');
+            }
             res.writeHead(status, upRes.statusMessage, toRaw(headers));
-            pipeline(upRes, res, (err) => {
+            const onDone = (err) => {
                 if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log.warn('[PROXY STREAM]', ctx.host, err.code || err.message);
-            });
+            };
+            if (enc === 'br') pipeline(upRes, zlib.createBrotliCompress({ params: { [zlib.constants.BROTLI_PARAM_QUALITY]: ctx.compress.brotliQuality } }), res, onDone);
+            else if (enc === 'gzip') pipeline(upRes, zlib.createGzip({ level: ctx.compress.gzipLevel }), res, onDone);
+            else pipeline(upRes, res, onDone);
         });
 
         upReq.on('error', (err) => {
@@ -216,6 +267,7 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
                 if (others) return web(req, res, rawRoute, ctx, 1, new Set([u.key]), end);
                 if (err.code === 'ECONNRESET' && upReq.reusedSocket) return web(req, res, rawRoute, ctx, 1, null, end);
             }
+            if (ctx.cacheCapture) ctx.cacheCapture.abort();
             const status = classifyError(err);
             if (onUpstreamError) onUpstreamError(err, ctx, status);
             if (res.headersSent) return res.destroy();
@@ -317,4 +369,4 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
     return { web, ws, close, prune };
 }
 
-module.exports = { createForwarder, stripHopByHop, upstreamHeaders };
+module.exports = { createForwarder, stripHopByHop, upstreamHeaders, pickEncoding, COMPRESSIBLE };

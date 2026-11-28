@@ -16,6 +16,7 @@ const { createDecisionLog } = require('./stats/decisions');
 const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
 const { createBalancer } = require('./proxy/balancer');
+const { createMicrocache } = require('./proxy/cache');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -131,6 +132,37 @@ function createApp(options = {}) {
     const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
 
     const balancer = createBalancer();
+    const microcache = createMicrocache({ maxEntries: cfg().microcacheMaxEntries || 10000, maxBytes: (cfg().microcacheMaxMB || 64) * 1024 * 1024 });
+
+    // Answer from a cache entry.
+    function sendCached(req, res, ctx, entry, label) {
+        const headers = stripForCache(entry.headers);
+        for (const [k, v] of Object.entries(ctx.responseHeaders || {})) if (!headers.has(k.toLowerCase())) headers.set(k.toLowerCase(), v);
+        if (ctx.cacheHeader) headers.set('x-dasii-cache', label);
+        headers.set('age', String(Math.max(0, Math.floor((Date.now() - entry.storedAt) / 1000))));
+        headers.set('content-length', String(entry.body.length));
+        const raw = [];
+        for (const [k, v] of headers) for (const x of [].concat(v)) raw.push(k, String(x));
+        res.writeHead(entry.status, raw);
+        res.end(req.method === 'HEAD' ? undefined : entry.body);
+    }
+    const CACHE_DROP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'age', 'x-dasii-cache', 'set-cookie', 'upgrade', 'te', 'trailer', 'proxy-connection']);
+    function stripForCache(h) {
+        const m = new Map();
+        for (const [k, v] of Object.entries(h)) if (!CACHE_DROP.has(k) && !['__proto__', 'constructor', 'prototype'].includes(k)) m.set(k, v);
+        return m;
+    }
+    // Compression settings for a request, or null: only for clients that did
+    // not come through Cloudflare (it compresses), never under attack or
+    // when the event loop is busy.
+    function compressionFor(route, ctx) {
+        const c = cfg().compression;
+        if (!c || c.enabled !== true || route.options.compress === false) return null;
+        if (ctx.client && ctx.client.viaCloudflare) return null;
+        // loopDelay: the attack sampler's histogram of the current window (cheap).
+        if (attack.active() || loopDelay.percentile(99) / 1e6 > (c.maxEventLoopDelayMs || 100)) return null;
+        return { minBytes: c.minBytes || 1024, gzipLevel: c.gzipLevel || 6, brotliQuality: c.brotliQuality || 4 };
+    }
     const forwarder = createForwarder({
         balancer,
         log,
@@ -563,6 +595,26 @@ function createApp(options = {}) {
         ctx.maxBodyBytes = maxBody;
         // Circuit breaker: a target known to be down fails fast.
         if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
+        ctx.compress = compressionFor(target, ctx);
+        const cached = microcache.lookup(req, target, targetHost);
+        if (cached) {
+            ctx.cacheHeader = cached.settings.header;
+            if (cached.type === 'hit') {
+                sendCached(req, res, ctx, cached.entry, 'HIT');
+                if (cached.refresh) refreshInBackground(req, target, ctx, cached.refresh);
+                return;
+            }
+            if (cached.type === 'wait') {
+                return cached.promise.then((entry) => {
+                    if (res.destroyed) return;
+                    if (entry && microcache.matches(entry, req)) return sendCached(req, res, ctx, entry, 'COALESCED');
+                    proxied = true;
+                    forwarder.web(req, res, target, ctx);
+                });
+            }
+            if (cached.type === 'miss') ctx.cacheCapture = cached.capture;
+            else if (ctx.cacheHeader) res.setHeader('X-Dasii-Cache', 'BYPASS');
+        }
         proxied = true;
         forwarder.web(req, res, target, ctx);
     });
@@ -623,6 +675,19 @@ function createApp(options = {}) {
 
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
+    // Stale-while-revalidate: refetch once without a client attached.
+    function refreshInBackground(req, route, ctx, capture) {
+        const fake = new (require('stream').Writable)({ write: (c, e, cb) => cb() });
+        fake.headersSent = false;
+        fake.writeHead = () => {
+            fake.headersSent = true;
+        };
+        fake.setHeader = () => {};
+        const bgCtx = { ...ctx, cacheCapture: capture, compress: null, requestId: `${ctx.requestId}-refresh` };
+        const bgReq = { method: 'GET', url: req.url, headers: { ...req.headers }, socket: req.socket };
+        forwarder.web(bgReq, fake, route, bgCtx);
+    }
+
     // Reload routes and drop agents and balancer state of upstreams that
     // are gone.
     function reloadVhosts() {
@@ -752,6 +817,7 @@ function createApp(options = {}) {
         ruleEngine,
         threatScore,
         balancer,
+        microcache,
         health,
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),

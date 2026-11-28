@@ -450,6 +450,7 @@
                         [t('ui.routes.probe'), routeHealth(route.domain) ? ms(routeHealth(route.domain).latencyMs) : t('ui.common.none')],
                     ]),
                     upstreamCard(route),
+                    cacheCard(route, onChanged),
                     card(t('ui.routes.cardTraffic'), [
                         [t('ui.routes.requestsLabel'), s ? num(s.requests) : t('ui.common.none')],
                         [t('ui.routes.errorsLabel'), s ? num(s.errors) : t('ui.common.none')],
@@ -499,6 +500,36 @@
                 box.append(h('p', { class: 'small muted', text: t('ui.upstreams.balanceIs', { b: tCode('upstreams.balance', r.balance) }) }), list);
             },
             (e) => box.append(errorState(e))
+        );
+        return box;
+    }
+
+    // Microcache and compression switches of a route, with purge.
+    function cacheCard(route, onChanged) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.cache.title') })]);
+        if (route.maintenance) return box;
+        const mc = route.options.microcache || { enabled: false, ttl: 5 };
+        const ttl = input({ type: 'number', min: 1, max: 10, value: mc.ttl || 5, 'aria-label': t('ui.cache.ttl') });
+        const save = (patch) =>
+            api('POST', '/api/v1/routes/upstreams', { domain: route.domain, ...patch }).then((r) => {
+                toast(t('ui.common.saved'));
+                onChanged(r.vhosts);
+            });
+        const purge = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cache.purge'), attrs: { type: 'button' } });
+        purge.addEventListener('click', async () => {
+            try {
+                const r = await api('POST', '/api/v1/cache/purge', { domain: route.domain });
+                toast(t('ui.cache.purged', { n: num(r.removed) }));
+            } catch (e) {
+                fail(e);
+            }
+        });
+        ttl.addEventListener('change', () => save({ microcache: { ...mc, enabled: true, ttl: Number(ttl.value) } }).catch(fail));
+        box.append(
+            toggle({ labelKey: 'ui.cache.enable', hintKey: 'ui.cache.enableHint', checked: mc.enabled === true, onChange: (v) => save({ microcache: v ? { ...mc, enabled: true, ttl: Number(ttl.value) || 5 } : null }) }),
+            field('ui.cache.ttl', ttl),
+            toggle({ labelKey: 'ui.cache.compress', hintKey: 'ui.cache.compressHint', checked: route.options.compress !== false, onChange: (v) => save({ compress: v ? null : false }) }),
+            h('div', { class: 'form-actions' }, [purge])
         );
         return box;
     }
@@ -1657,6 +1688,9 @@
                 h('div', {}, [panel('ui.password.title', 'ui.password.desc', [pwForm]), panel('ui.totp.title', 'ui.totp.desc', [totpBox])]),
                 h('div', {}, [
                     panel('ui.settings.appearance', null, [field('ui.settings.theme', theme), field('ui.settings.timezone', tz)]),
+                    panel('ui.cache.globalTitle', null, [
+                        toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
+                    ]),
                     panel('ui.settings.logsTitle', null, [
                         toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
                         toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),

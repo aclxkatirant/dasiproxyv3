@@ -64,6 +64,9 @@ const DEFAULTS = {
     timezone: 'Europe/Istanbul',
     threatScore: { enabled: false },
     attackMode: { enabled: false },
+    compression: { enabled: false },
+    microcacheMaxEntries: 10000,
+    microcacheMaxMB: 64,
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -296,6 +299,21 @@ const WRITABLE = {
     metricsToken: pattern(/^[A-Za-z0-9_-]{32,200}$/),
     threatScore: threatScoreObj,
     attackMode: attackModeObj,
+    microcacheMaxEntries: int(100, 1000000),
+    microcacheMaxMB: int(1, 4096),
+    compression: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        const lim = { minBytes: [0, 10 * 1024 * 1024], gzipLevel: [1, 9], brotliQuality: [1, 11], maxEventLoopDelayMs: [10, 10000] };
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
     timezone: (field, v) => {
         if (typeof v !== 'string' || v.length > 64) throw new ValidationError(field);
         try {

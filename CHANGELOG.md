@@ -53,6 +53,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Microcache per route (off by default): 1-10 s for anonymous GET/HEAD,
+  request coalescing, conservative stale-while-revalidate, Vary-aware keys,
+  purge (dashboard, API), `X-Dasii-Cache` header, metrics.
+- Compression (off by default) with gzip/brotli for clients that did not
+  come through Cloudflare; paused under attack mode or a busy event loop.
 - Settings `blockedCountries` (country pack, off by default) and
   `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`

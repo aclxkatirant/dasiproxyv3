@@ -30,7 +30,8 @@
         "attackMode": "Mod on, off ya da auto olmalı.",
         "upstreamsInvalid": "Hedef sunucu ayarları geçersiz. Adresleri, portları ve ağırlıkları kontrol edin; en az bir birincil Hedef Sunucu gerekir.",
         "canaryNotFound": "Bu rotada canary yok.",
-        "canaryAction": "İşlem promote ya da abort olmalı."
+        "canaryAction": "İşlem promote ya da abort olmalı.",
+        "cachePrefix": "Yol öneki / ile başlamalı ve en fazla 512 karakter olmalı."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -833,7 +834,8 @@
             "attack_transition": "Saldırı Modu durumu değişti",
             "attack_override": "Saldırı Modu elle değiştirildi",
             "vhost_upstreams": "Hedef sunucular değiştirildi",
-            "vhost_canary": "Canary sonuçlandırıldı"
+            "vhost_canary": "Canary sonuçlandırıldı",
+            "cache_purged": "Önbellek temizlendi"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1092,6 +1094,20 @@
             "backupTag": "Yedek",
             "weightTag": "Ağırlık {{w}}",
             "draining": "Boşaltılıyor"
+        },
+        "cache": {
+            "title": "Mikro önbellek",
+            "enable": "Mikro önbelleği aç",
+            "enableHint": "Oturumsuz GET isteklerinin yanıtları birkaç saniye saklanır; aynı anda gelen aynı istekler Hedef Sunucuya bir kez gider.",
+            "ttl": "Süre (saniye, 1–10)",
+            "purge": "Önbelleği temizle",
+            "purged": "{{n}} kayıt silindi.",
+            "stats": "İsabet oranı {{ratio}} · {{entries}} kayıt · {{bytes}}",
+            "compress": "Sıkıştırma (bu rota)",
+            "compressHint": "Yalnızca genel sıkıştırma açıksa ve istek Cloudflare'den gelmiyorsa uygulanır.",
+            "globalTitle": "Sıkıştırma",
+            "globalEnable": "Yanıtları sıkıştır (gzip/brotli)",
+            "globalHint": "Cloudflare zaten sıkıştırdığı için yalnızca Cloudflare dışından gelen isteklere uygulanır; Saldırı Modunda ve sunucu yoğunken kapanır."
         }
     },
     "setup": {

@@ -42,6 +42,7 @@ const AUDIT_EVENTS = {
     'POST /api/v1/attack': 'attack.override',
     'POST /api/v1/routes/upstreams': 'vhost.upstreams',
     'POST /api/v1/routes/canary': 'vhost.canary',
+    'POST /api/v1/cache/purge': 'cache.purged',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -50,7 +51,7 @@ const AUDIT_EVENTS = {
     'POST /api/v1/rules/rollback': 'rule.rolledBack',
 };
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };
@@ -580,7 +581,8 @@ function createDashboardServer(deps) {
             const current = vhosts.get(String(body.domain || '').toLowerCase());
             if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
             const options = { ...current.options };
-            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream']) {
+            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress']) {
+                // null removes a key; that is how a switch returns to its default.
                 if (body[k] === null) delete options[k];
                 else if (body[k] !== undefined) options[k] = body[k];
             }
@@ -588,6 +590,15 @@ function createDashboardServer(deps) {
             if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
             vhosts.save();
             return { success: true, vhosts: vhosts.toJSON() };
+        },
+        // Microcache statistics and purge (by route, optionally by path prefix).
+        'GET /api/v1/cache': () => deps.microcache.stats(),
+        'POST /api/v1/cache/purge': async ({ req }) => {
+            const body = await readBody(req);
+            const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
+            const prefix = typeof body.prefix === 'string' && body.prefix.startsWith('/') && body.prefix.length <= 512 ? body.prefix : null;
+            if (body.prefix !== undefined && body.prefix !== '' && !prefix) throw new HttpError(400, 'cache.prefix', t('errors.cachePrefix'));
+            return { success: true, removed: deps.microcache.purge(host, prefix) };
         },
         // Canary: promote makes it the only primary; abort removes it.
         'POST /api/v1/routes/canary': async ({ req }) => {
@@ -817,7 +828,7 @@ function createDashboardServer(deps) {
         if (pathname === '/metrics') {
             if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : ''));
+            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : ''));
         }
 
         if (!pathname.startsWith('/api/')) {

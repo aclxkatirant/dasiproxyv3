@@ -7,6 +7,7 @@
 const fs = require('fs');
 const { writeJsonAtomic } = require('../util/atomic-write');
 const { validUpstreams, validCanary, routeUpstreams, routeCanary, BALANCE } = require('../proxy/upstreams');
+const { validMicrocache } = require('../proxy/cache');
 
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const MAINTENANCE = 'maintenance';
@@ -48,6 +49,8 @@ const OPTION_RULES = {
     balance: (v) => BALANCE.includes(v),
     canary: validCanary,
     maxSocketsPerUpstream: (v) => Number.isInteger(v) && v >= 1 && v <= 4096,
+    microcache: validMicrocache,
+    compress: (v) => typeof v === 'boolean',
 };
 
 // Returns cleaned options or null if any key/value is invalid.

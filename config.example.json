@@ -48,5 +48,12 @@
             "dropBanned": true,
             "cloudflareUnderAttack": false
         }
+    },
+    "compression": {
+        "enabled": false,
+        "minBytes": 1024,
+        "gzipLevel": 6,
+        "brotliQuality": 4,
+        "maxEventLoopDelayMs": 100
     }
 }

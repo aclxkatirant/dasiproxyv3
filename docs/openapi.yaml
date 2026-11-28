@@ -246,6 +246,15 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/cache:
+    get:
+      summary: Microcache statistics
+      responses: { '200': { description: '{ hits, misses, bypass, coalesced, stale, evictions, stores, entries, bytes, hitRatio }' } }
+  /api/v1/cache/purge:
+    post:
+      summary: Remove cached answers of a route (all routes when domain is empty), optionally only paths with a prefix
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string }, prefix: { type: string } } } } } }
+      responses: { '200': { description: '{ success, removed }' }, '400': { description: cache.prefix } }
   /api/v1/routes/canary:
     post:
       summary: Promote (canary becomes the only primary, backups kept) or abort a canary
