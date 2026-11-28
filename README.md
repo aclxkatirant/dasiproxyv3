@@ -50,7 +50,7 @@ sudo bash install.sh
 
 Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
 Re-running the script updates the install; a failed start rolls back. Pin a
-release with `DASIIPROXY_REF=v3.0.0`.
+release with `DASIIPROXY_REF=v3.1.0`.
 
 Docker:
 
@@ -93,7 +93,13 @@ dasiiproxy set-password | gen-key
 - [Security model and hardening checklist](docs/security.md)
 - [Operations, monitoring and troubleshooting](docs/operations.md)
 - [Admin API (OpenAPI)](docs/openapi.yaml)
-- [Upgrading from v2](docs/upgrade.md)
+- [Upgrading from 3.0 to 3.1](docs/upgrading.md) and [from v2](docs/upgrade.md)
+- 3.1 features: [Kural Motoru](docs/rules.md), [threat score](docs/scoring.md),
+  [Saldırı Modu](docs/attack-mode.md), [upstreams](docs/upstreams.md),
+  [microcache](docs/caching.md), [dasiiATR](docs/atr.md),
+  [workers](docs/workers.md), [HTTPS and certificates](docs/https.md),
+  [notifications and Cloudflare sync](docs/notifications.md),
+  [API tokens, webhooks, SDK, config as code, plugins](docs/automation.md)
 - [Privacy notes (KVKK/GDPR)](docs/privacy.md)
 - [Benchmarks](bench/RESULTS.md) and the [v3 report](docs/v3-report.md)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md)

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dasiiproxy admin API
-  version: 3.0.0
+  version: 3.1.0
   description: |
     API behind the dashboard, served on the dashboard listener
     (127.0.0.1:8081 by default). Authentication is a session cookie

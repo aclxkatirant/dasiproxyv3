@@ -1,0 +1,70 @@
+# Upgrading from 3.0 to 3.1
+
+3.1 is a drop-in upgrade. Every new feature is off (or in monitor /
+dry-run mode) until you switch it on, existing files keep their format, and
+no npm packages are added. For upgrades from v2 see [upgrade.md](upgrade.md).
+
+## Steps
+
+1. Back up: `node bin/dasiiproxy.js backup --out /root/dasiiproxy-3.0.json --passphrase-stdin`.
+2. Update the code (git checkout of `v3.1.0`, or `install.sh` with
+   `DASIIPROXY_REF=v3.1.0`).
+3. Restart: `systemctl restart dasiiproxy`.
+4. Open the dashboard. Nothing changes in behaviour until you enable
+   features.
+
+Node 22 or later is still required. `storage: "sqlite"` needs a Node
+version with `node:sqlite` (22.13+ or 23.4+); otherwise JSON files are used.
+
+## What stays the same
+
+- `config.json`, `secrets.json`, `vhosts.json`, `blacklist.json` and
+  `dpsessions.json` keep their formats; v3.0 routes (`"3000"` or
+  `{ "port": 3000, ... }`) work unchanged.
+- The honeypot, WAF, method, User-Agent and bot checks now run as built-in
+  packs inside the rule engine with the same results (covered by an
+  equivalence test against the 3.0 pipeline).
+- One Discord webhook keeps working as the default notification channel.
+- Single process, HTTP listener only, no status page, no plugins.
+
+## New files you may see
+
+| File | When |
+| --- | --- |
+| `rules.json`, `rules-history.json` | after the first rule change |
+| `attack-state.json` | when Saldırı Modu has changed state |
+| `certs/` | HTTPS certificates, origin-pull CA, ACME account key |
+| `api-tokens.json` | after the first API token |
+| `setup-token` | only on a fresh install without a password (first-run wizard) |
+| `dasiiproxy.db` | only with `storage: "sqlite"` |
+| `backups/before-apply-*` | after a config-as-code apply |
+| `plugins/` | only if you add plugins |
+
+## Features to consider, in a safe order
+
+1. **Kural Motoru** (`docs/rules.md`): write rules in `monitor` mode, check
+   the hit counters and dry-run, then switch to `enforce`.
+2. **Threat score** (`docs/scoring.md`): `threatScore.enabled` with the
+   default thresholds, watch scores on Oturumlar before tightening.
+3. **Saldırı Modu** (`docs/attack-mode.md`): `attackMode.enabled` detects
+   attacks and applies effects; Cloudflare "Under Attack" only if you allow
+   it in the effects.
+4. **Several upstreams per route** (`docs/upstreams.md`), **microcache**
+   (`docs/caching.md`), **dasiiATR** capacity management (`docs/atr.md`).
+5. **HTTPS listener** (`docs/https.md`) for Cloudflare Full (strict), then
+   Authenticated Origin Pulls.
+6. **Notification center and Cloudflare ban sync** (`docs/notifications.md`):
+   ban sync starts in dry-run.
+7. **Workers** (`docs/workers.md`): `workers: N` for more CPU; read the
+   per-worker limits first.
+8. **Automation** (`docs/automation.md`): API tokens, webhooks, SDK,
+   config as code, plugins.
+9. **Status page and storage** (`docs/operations.md`).
+
+## Rolling back
+
+Stop the service, check out `v3.0.0`, start it again. 3.0 ignores the new
+settings keys and files. Rules written in 3.1 are not used by 3.0; bans,
+routes, sessions (JSON storage) and secrets are shared. If you switched to
+`storage: "sqlite"`, run `node bin/dasiiproxy.js migrate-storage --to json`
+before rolling back.

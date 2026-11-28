@@ -121,5 +121,6 @@
         "title": "",
         "routes": [],
         "showUptime": true
-    }
+    },
+    "storage": "json"
 }

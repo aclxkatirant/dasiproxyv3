@@ -94,7 +94,7 @@ Modu is active the page says that extra checks are on.
 A fresh install has no dashboard password. At start dasiiproxy writes a
 one-time code to `<data dir>/setup-token` (mode 0600; the code is never
 logged) and the dashboard shows the setup wizard instead of the login:
-enter the code (`sudo cat /opt/dasiiproxy/setup-token`), choose the
+enter the code (`sudo cat /var/lib/dasiiproxy/setup-token` with `install.sh`), choose the
 password, optionally the time zone and the first route. The code file is
 deleted afterwards and the wizard closes for good. `node bin/dasiiproxy.js
 set-password` still works and also closes it. Wrong codes count towards the

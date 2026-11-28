@@ -1396,7 +1396,7 @@
         },
         "wizard": {
             "title": "İlk kurulum",
-            "codeHint": "Sunucudaki veri klasöründe {{file}} dosyasındaki kurulum kodunu girin (ör. sudo cat /opt/dasiiproxy/{{file}}).",
+            "codeHint": "Sunucudaki veri klasöründe {{file}} dosyasındaki kurulum kodunu girin (ör. sudo cat /var/lib/dasiiproxy/{{file}}).",
             "code": "Kurulum kodu",
             "codeMissing": "Kurulum kodunu girin.",
             "password": "Panel şifresi",

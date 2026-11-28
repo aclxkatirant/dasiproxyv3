@@ -58,6 +58,7 @@ with types and ranges. Unknown keys are rejected.
 | `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
 | `https` | object | `{ enabled: false }` | HTTPS listener: `enabled`, `port` (443), `host` (`0.0.0.0`), `minVersion` (`TLSv1.2` or `TLSv1.3`), `defaultCert` (certificate name), `originPull` (mTLS with the stored CA). Read at startup. See [https.md](https.md). |
 | `acme` | object | `{ enabled: false }` | ACME HTTP-01: `enabled`, `directoryUrl` (https, Let's Encrypt production), `email`, `domains` (no wildcards, at most 50), `renewDays` (30). See [https.md](https.md). |
+| `storage` | `json` or `sqlite` | `json` | Backend for sessions and statistics (read at startup); `sqlite` needs `node:sqlite`, else JSON is used. Switch with `dasiiproxy migrate-storage --to sqlite`. |
 | `workers` | 1-64 | `1` | Worker processes (read at startup; restart to change). See [workers.md](workers.md). |
 | `atr` | object | `{ enabled: false }` | Capacity management: `enabled`, `capacity` (512), `reservedCritical` (capacity/8, at most 64), `queueSize` (256), `maxWaitMs` (2000), `shedLowAt` (0.85), `shedNormalAt` (0.97), `eventLoopShedMs` (150), `retryAfterSeconds` (5). See [atr.md](atr.md). |
 | `compression` | object | `{ enabled: false }` | gzip/brotli for clients that did not come through Cloudflare: `enabled`, `minBytes` (1024), `gzipLevel` (6), `brotliQuality` (4), `maxEventLoopDelayMs` (100; above it compression pauses). Off under attack mode. See [caching.md](caching.md). |

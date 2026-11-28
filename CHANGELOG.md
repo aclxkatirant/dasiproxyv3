@@ -4,6 +4,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.1.0] - 2026-11-28
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Every new feature is
+off or in monitor/dry-run mode by default.
+
 ### Fixed
 
 - Upstream or client headers named `__proto__`, `constructor` or `prototype`
@@ -53,6 +58,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Storage adapter for sessions and statistics: JSON (default) or
+  `node:sqlite`; `dasiiproxy migrate-storage --to sqlite|json`.
 - Public status page (off by default) with uptime and labels; first-run
   web wizard with a one-time setup code.
 - Scoped API tokens (hashed at rest, expiry, revoke, audit), outbound
