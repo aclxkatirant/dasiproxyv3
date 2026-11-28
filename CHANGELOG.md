@@ -26,6 +26,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   dry-run endpoints under `/api/v1/rules`. No user regular expressions.
   The honeypot, WAF, method, User-Agent and bot checks are built-in packs in
   the same ordered list with unchanged behaviour. See `docs/rules.md`.
+- Dashboard page Kural Motoru: ordered rule list (drag or arrow buttons),
+  mode and on/off switches, hit counters, editor with guided form and JSON
+  view, test and dry run before saving, version history with diff and
+  rollback; the "Neden engellendi?" drawer links to the deciding rule.
 - Settings `blockedCountries` (country pack, off by default) and
   `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`

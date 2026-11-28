@@ -154,7 +154,9 @@
         }
         if (!res.ok) {
             if (res.status === 401 && path !== '/api/login' && path !== '/api/password' && path !== '/api/2fa/disable') showLogin();
-            throw new ApiError(res.status, (data && data.error) || t('ui.common.failed'), data && data.code);
+            const err = new ApiError(res.status, (data && data.error) || t('ui.common.failed'), data && data.code);
+            err.path = data && data.path;
+            throw err;
         }
         return data;
     }
@@ -550,6 +552,21 @@
             ])
         );
         wrap.append(h('h3', { class: 'small', text: t('ui.decision.steps') }), traceList(d.trace || []));
+        // A user rule decided: offer to open it in the rule editor.
+        if (d.rule && String(d.reason || '').startsWith('rule.')) {
+            const open = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('rules'), t('ui.decision.openRule', { rule: d.rule })]);
+            open.addEventListener('click', () => {
+                try {
+                    sessionStorage.setItem('openRule', d.rule);
+                } catch {
+                    // storage blocked: the page still opens
+                }
+                if (close) close();
+                location.hash = '#/rules';
+                if (state.page === 'rules') route();
+            });
+            wrap.append(h('div', { class: 'form-actions' }, [open]));
+        }
         if (d.ip) {
             const banBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.ban'), attrs: { type: 'button' } });
             const allowBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.whitelist'), attrs: { type: 'button' } });
@@ -601,6 +618,7 @@
         { id: 'overview', icon: 'overview', render: renderOverview },
         { id: 'routes', icon: 'routes', render: renderRoutes },
         { id: 'security', icon: 'security', render: renderSecurity },
+        { id: 'rules', icon: 'rules', render: renderRules },
         { id: 'sessions', icon: 'sessions', render: renderSessions },
         { id: 'bans', icon: 'bans', render: renderBans },
         { id: 'logs', icon: 'logs', render: renderLogs },
@@ -1414,6 +1432,438 @@
                 box.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['time', 'event', 'ip', 'detail'].map((k) => h('th', { text: t(`ui.audit.col.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
             },
             (e) => clear(box).append(errorState(e))
+        );
+        return {};
+    }
+
+    // ------------------------------------------------------- rule engine
+    function renderRules(root) {
+        const RF = window.RulesForm;
+        let view = null;
+        const addBtn = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.rules.add')]);
+        const historyBtn = h('button', { class: 'btn btn--secondary', attrs: { type: 'button' } }, [icon('clock'), t('ui.rules.history')]);
+        root.append(pageHead(t('ui.titles.rules'), t('ui.rules.subtitle'), h('div', { class: 'form-actions' }, [historyBtn, addBtn])));
+        const head = h('div');
+        const listBox = h('div', {}, [skeleton(6)]);
+        root.append(head, h('p', { class: 'small muted', text: t('ui.rules.orderHelp') }), listBox);
+
+        const nameOf = (it) => (it.builtin ? t(`ui.rules.builtin.${it.check}`) : it.name);
+        function modeChip(it) {
+            if (!it.enabled) return chip(t('ui.rules.modeOff'), 'idle');
+            return it.mode === 'monitor' ? chip(t('ui.rules.modeMonitor'), 'warn') : chip(t('ui.rules.modeEnforce'), 'ok');
+        }
+        async function call(method, path, body, okKey) {
+            try {
+                const r = await api(method, path, body);
+                view = r;
+                draw();
+                if (okKey) toast(t(okKey));
+                return true;
+            } catch (e) {
+                fail(e);
+                return false;
+            }
+        }
+        function draw() {
+            const items = RF.mergedList(view);
+            const order = items.map((i) => i.id);
+            clear(head).append(sectionHead(t('ui.rules.listTitle'), t('ui.rules.count', { n: view.rules.length, max: view.limits.maxRules }), h('span', { class: 'count-pill', text: t('ui.rules.version', { v: view.version }) })));
+            const list = h('ol', { class: 'rule-list', attrs: { 'aria-label': t('ui.rules.listTitle') } });
+            items.forEach((it, idx) => list.append(item(it, idx, order)));
+            clear(listBox).append(list);
+            if (!view.rules.length) listBox.append(h('p', { class: 'small muted', text: t('ui.rules.empty') }));
+        }
+        function item(it, idx, order) {
+            const name = nameOf(it);
+            const up = h('button', { class: 'icon-btn', attrs: { type: 'button', disabled: idx === 0, 'aria-label': t('ui.rules.moveUp', { name }) } }, [icon('chevron', 'icon flip')]);
+            const down = h('button', { class: 'icon-btn', attrs: { type: 'button', disabled: idx === order.length - 1, 'aria-label': t('ui.rules.moveDown', { name }) } }, [icon('chevron')]);
+            up.addEventListener('click', () => call('POST', '/api/v1/rules/reorder', { order: RF.move(order, it.id, -1) }));
+            down.addEventListener('click', () => call('POST', '/api/v1/rules/reorder', { order: RF.move(order, it.id, 1) }));
+            const sw = h('input', { attrs: { type: 'checkbox', role: 'switch', checked: it.enabled, disabled: Boolean(it.locked) || it.id === 'builtin:country', 'aria-label': t('ui.rules.enable', { name }) } });
+            sw.addEventListener('change', async () => {
+                if (!(await call('POST', '/api/v1/rules/toggle', { id: it.id, enabled: sw.checked }))) sw.checked = !sw.checked;
+            });
+            const actions = [up, down, h('label', { class: 'toggle toggle--bare' }, [sw, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })])];
+            const canMode = !it.builtin || it.id === 'builtin:waf';
+            if (canMode && it.enabled) {
+                const mode = select([['monitor', t('ui.rules.modeMonitor')], ['enforce', t('ui.rules.modeEnforce')]], it.mode, { 'aria-label': t('ui.rules.modeOf', { name }) });
+                mode.classList.add('select--compact');
+                mode.addEventListener('change', () => call('POST', '/api/v1/rules/toggle', { id: it.id, mode: mode.value }));
+                actions.push(mode);
+            }
+            if (it.builtin) {
+                const go = h('a', { class: 'icon-btn', attrs: { href: '#/security', 'aria-label': t('ui.rules.builtinSettings', { name }) } }, [icon('settings')]);
+                actions.push(go);
+            } else {
+                const edit = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.rules.edit', { name }) } }, [icon('edit')]);
+                const dup = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.rules.duplicate', { name }) } }, [icon('copy')]);
+                const del = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.rules.delete', { name }) } }, [icon('trash')]);
+                edit.addEventListener('click', () => editor(it));
+                dup.addEventListener('click', () => {
+                    const copy = { ...it, id: RF.uniqueId(`${it.id}-kopya`, view.rules.map((r) => r.id)), name: t('ui.rules.copyOf', { name }), mode: 'monitor' };
+                    editor(copy, true);
+                });
+                del.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.rules.deleteTitle', { name }), body: t('ui.rules.deleteBody'), confirm: t('ui.rules.deleteConfirm') }))) return;
+                    call('POST', '/api/v1/rules/delete', { id: it.id }, 'ui.rules.deleted');
+                });
+                actions.push(edit, dup, del);
+            }
+            const li = h('li', { class: 'rule-item', attrs: { draggable: 'true' }, data: { id: it.id } }, [
+                h('span', { class: 'rule-item__grip', attrs: { 'aria-hidden': 'true' } }, [icon('grip')]),
+                h('div', { class: 'rule-item__main' }, [
+                    h('div', { class: 'rule-item__name' }, [h('span', { class: it.builtin ? '' : 'data', text: name }), it.builtin ? chip(t('ui.rules.builtinBadge'), 'plain') : null]),
+                    h('div', { class: 'row__facts' }, [
+                        modeChip(it),
+                        it.builtin ? null : chip(tCode('ruleActions', it.action.type), 'plain'),
+                        h('span', { text: t('ui.rules.hits', { h1: num(it.hits.h1), h24: num(it.hits.h24) }) }),
+                        h('span', { text: t('ui.rules.priority', { n: it.priority }) }),
+                    ]),
+                ]),
+                h('div', { class: 'rule-item__actions' }, actions),
+            ]);
+            // Drag to reorder; the arrow buttons do the same from the keyboard.
+            li.addEventListener('dragstart', (e) => {
+                e.dataTransfer.setData('text/plain', it.id);
+                e.dataTransfer.effectAllowed = 'move';
+                li.classList.add('is-dragging');
+            });
+            li.addEventListener('dragend', () => li.classList.remove('is-dragging'));
+            li.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                li.classList.add('is-target');
+            });
+            li.addEventListener('dragleave', () => li.classList.remove('is-target'));
+            li.addEventListener('drop', (e) => {
+                e.preventDefault();
+                li.classList.remove('is-target');
+                const id = e.dataTransfer.getData('text/plain');
+                if (order.includes(id) && id !== it.id) call('POST', '/api/v1/rules/reorder', { order: RF.dropBefore(order, id, it.id) });
+            });
+            return li;
+        }
+
+        // ---- editor drawer ----
+        function editor(rule, isNew = false) {
+            const creating = !rule || isNew;
+            const s = rule ? RF.toState(rule) : RF.emptyState();
+            const titleId = 'rule-editor-title';
+            const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+            const errorBox = h('div', { attrs: { role: 'alert' } });
+            const body = h('div');
+            const jsonArea = h('textarea', { class: 'input textarea', attrs: { rows: 16, spellcheck: 'false', 'aria-label': t('ui.rules.jsonView') } });
+            let jsonMode = false;
+            const result = h('div', { attrs: { 'aria-live': 'polite' } });
+
+            const current = () => (jsonMode ? JSON.parse(jsonArea.value) : RF.toRule(s));
+            const candidate = () => {
+                const r = current();
+                return [...view.rules.filter((x) => x.id !== r.id).map(({ hits, ...rest }) => (void hits, rest)), r];
+            };
+            const showError = (e) => {
+                const friendly = e.code && lookup(`ui.ruleErrors.${codeKey(e.code)}`);
+                clear(errorBox).append(h('div', { class: 'state-error', text: typeof friendly === 'string' ? t('ui.rules.errorAt', { message: friendly, path: e.path || '' }) : e.message }));
+            };
+
+            function condRows(group) {
+                const box = h('div', { class: 'cond-rows' });
+                s[group].forEach((row, i) => {
+                    const def = RF.fieldDef(row.kind);
+                    if (!def.ops.includes(row.op)) row.op = def.ops[0];
+                    const kind = select(RF.FIELDS.map((f) => [f.kind, tCode('ruleFields', f.kind)]), row.kind, { 'aria-label': t('ui.rules.field') });
+                    kind.addEventListener('change', () => {
+                        row.kind = kind.value;
+                        row.value = '';
+                        redraw();
+                    });
+                    const op = select(def.ops.map((o) => [o, tCode('ruleOps', o)]), row.op, { 'aria-label': t('ui.rules.operator') });
+                    op.addEventListener('change', () => {
+                        row.op = op.value;
+                        redraw();
+                    });
+                    let value;
+                    if (row.op === 'exists') {
+                        value = select([['true', t('ui.rules.existsYes')], ['false', t('ui.rules.existsNo')]], String(row.value) === 'false' ? 'false' : 'true', { 'aria-label': t('ui.rules.value') });
+                        row.value = value.value;
+                    } else if (def.type === 'uaClass' && (row.op === 'eq' || row.op === 'neq')) {
+                        value = select(RF.UA_CLASSES.map((c) => [c, t(`ui.bots.${c}`)]), row.value || RF.UA_CLASSES[0], { 'aria-label': t('ui.rules.value') });
+                        row.value = value.value;
+                    } else {
+                        value = input({ value: row.value, spellcheck: 'false', 'aria-label': t('ui.rules.value'), placeholder: tCode('rulePlaceholders', def.type) });
+                    }
+                    value.addEventListener('input', () => (row.value = value.value));
+                    value.addEventListener('change', () => (row.value = value.value));
+                    const cells = [kind];
+                    if (def.named) {
+                        const name = input({ value: row.name, spellcheck: 'false', 'aria-label': t('ui.rules.fieldName'), placeholder: row.kind === 'header' ? 'x-api-key' : 'id' });
+                        name.addEventListener('input', () => (row.name = name.value));
+                        cells.push(name);
+                    }
+                    const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.rules.removeCondition') } }, [icon('trash')]);
+                    rm.addEventListener('click', () => {
+                        s[group].splice(i, 1);
+                        redraw();
+                    });
+                    box.append(h('div', { class: 'cond-row' }, [...cells, op, value, rm]));
+                });
+                const add = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('plus'), t('ui.rules.addCondition')]);
+                add.addEventListener('click', () => {
+                    s[group].push({ kind: 'path', name: '', op: 'startsWith', value: '' });
+                    redraw();
+                });
+                box.append(add);
+                return box;
+            }
+
+            function actionFields() {
+                const a = s.action;
+                const bind = (el, key) => {
+                    el.addEventListener('input', () => (a[key] = el.value));
+                    el.addEventListener('change', () => (a[key] = el.value));
+                    return el;
+                };
+                const type = select(RF.ACTIONS.map((x) => [x, tCode('ruleActions', x)]), a.type);
+                type.addEventListener('change', () => {
+                    a.type = type.value;
+                    if (a.type === 'redirect' && ![301, 302, 307, 308].includes(Number(a.status))) a.status = 302;
+                    if (a.type === 'block' && ![400, 401, 403, 404, 410, 429, 451, 503].includes(Number(a.status))) a.status = 403;
+                    redraw();
+                });
+                const grid = h('div', { class: 'form-grid' }, [field('ui.rules.action', type, `ui.ruleActionHelp.${a.type}`)]);
+                if (a.type === 'block') {
+                    grid.append(
+                        field('ui.rules.status', bind(select([400, 401, 403, 404, 410, 429, 451, 503].map((c) => [c, String(c)]), a.status), 'status')),
+                        field('ui.rules.message', bind(select([['', t('ui.rules.messageNone')], ...['default', 'region', 'maintenance', 'tooMany'].map((m) => [m, t(`proxy.ruleMessages.${m}`)])], a.message), 'message'))
+                    );
+                } else if (a.type === 'rate_limit') {
+                    grid.append(
+                        field('ui.rules.rateKey', bind(select([['ip', t('ui.rules.keyIp')], ['ip+host', t('ui.rules.keyIpHost')], ['ip+path', t('ui.rules.keyIpPath')]], a.key), 'key')),
+                        field('ui.rules.rateLimit', bind(input({ type: 'number', min: 1, value: a.limit }), 'limit')),
+                        field('ui.rules.rateWindow', bind(input({ type: 'number', min: 1, max: 3600, value: a.window }), 'window'))
+                    );
+                } else if (a.type === 'tag') grid.append(field('ui.rules.tag', bind(input({ value: a.tag, spellcheck: 'false' }), 'tag')));
+                else if (a.type === 'redirect') {
+                    grid.append(field('ui.rules.status', bind(select([301, 302, 307, 308].map((c) => [c, String(c)]), a.status), 'status')), field('ui.rules.location', bind(input({ value: a.location, spellcheck: 'false', placeholder: '/yeni-adres' }), 'location'), 'ui.rules.locationHint'));
+                } else if (a.type === 'set_header') {
+                    grid.append(
+                        field('ui.rules.headerTarget', bind(select([['response', t('ui.rules.targetResponse')], ['request', t('ui.rules.targetRequest')]], a.target), 'target')),
+                        field('ui.rules.headerName', bind(input({ value: a.name, spellcheck: 'false', placeholder: 'x-frame-options' }), 'name')),
+                        field('ui.rules.headerValue', bind(input({ value: a.value, spellcheck: 'false' }), 'value'))
+                    );
+                } else if (a.type === 'route') {
+                    const hosts = Object.keys((state.summary && state.summary.vhosts) || {});
+                    grid.append(field('ui.rules.routeTo', bind(hosts.length ? select(hosts.map((x) => [x, x]), a.to || hosts[0]) : input({ value: a.to }), 'to')));
+                    if (hosts.length && !a.to) a.to = hosts[0];
+                }
+                return grid;
+            }
+
+            function redraw() {
+                clear(body);
+                if (jsonMode) return body.append(jsonArea);
+                const name = input({ value: s.name, maxlength: 100, required: true });
+                const id = input({ value: s.id, spellcheck: 'false', disabled: !creating });
+                name.addEventListener('input', () => {
+                    s.name = name.value;
+                    if (creating && !isNew && !id.dataset.touched) {
+                        s.id = RF.uniqueId(RF.slug(name.value), view.rules.map((r) => r.id));
+                        id.value = s.id;
+                    }
+                });
+                id.addEventListener('input', () => {
+                    s.id = id.value;
+                    id.dataset.touched = '1';
+                });
+                const prio = input({ type: 'number', min: 0, max: 100000, value: s.priority });
+                prio.addEventListener('input', () => (s.priority = prio.value));
+                const hosts = input({ value: s.hosts, spellcheck: 'false' });
+                hosts.addEventListener('input', () => (s.hosts = hosts.value));
+                const stop = h('input', { attrs: { type: 'checkbox', checked: s.stopOnMatch } });
+                stop.addEventListener('change', () => (s.stopOnMatch = stop.checked));
+                body.append(
+                    h('div', { class: 'form-grid' }, [field('ui.rules.name', name), field('ui.rules.id', id, 'ui.rules.idHint')]),
+                    field('ui.rules.mode', segmented('rule-mode', [['monitor', t('ui.rules.modeMonitor')], ['enforce', t('ui.rules.modeEnforce')]], s.mode, (v) => (s.mode = v), 'ui.rules.mode'), 'ui.rules.modeHint'),
+                    h('div', { class: 'form-grid' }, [field('ui.rules.priorityLabel', prio, 'ui.rules.priorityHint'), field('ui.rules.hosts', hosts, 'ui.rules.hostsHint')]),
+                    h('h3', { class: 'small', text: t('ui.rules.whenAll') }),
+                    condRows('all'),
+                    h('h3', { class: 'small', text: t('ui.rules.whenAny') }),
+                    condRows('any'),
+                    h('h3', { class: 'small', text: t('ui.rules.then') }),
+                    actionFields(),
+                    h('label', { class: 'toggle' }, [h('span', { class: 'toggle__text' }, [h('strong', { text: t('ui.rules.stopOnMatch') }), h('small', { text: t('ui.rules.stopOnMatchHint') })]), stop, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })])
+                );
+            }
+
+            const jsonBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.jsonView'), attrs: { type: 'button', 'aria-pressed': 'false' } });
+            jsonBtn.addEventListener('click', () => {
+                clear(errorBox);
+                try {
+                    if (jsonMode) Object.assign(s, RF.toState(JSON.parse(jsonArea.value)));
+                    else jsonArea.value = JSON.stringify(RF.toRule(s), null, 2);
+                } catch {
+                    return showError({ message: t('ui.rules.jsonInvalid') });
+                }
+                jsonMode = !jsonMode;
+                jsonBtn.textContent = t(jsonMode ? 'ui.rules.formView' : 'ui.rules.jsonView');
+                jsonBtn.setAttribute('aria-pressed', String(jsonMode));
+                redraw();
+            });
+
+            // Test with a made-up request, and replay on recent traffic.
+            const tIp = input({ value: '203.0.113.10', spellcheck: 'false' });
+            const routeHosts = Object.keys((state.summary && state.summary.vhosts) || {});
+            const tHost = routeHosts.length ? select(routeHosts.map((x) => [x, x]), routeHosts[0]) : input({ placeholder: 'ornek.com' });
+            const tUrl = input({ value: '/', spellcheck: 'false' });
+            const testBtn = h('button', { class: 'btn btn--secondary', text: t('ui.rules.test'), attrs: { type: 'button' } });
+            const dryBtn = h('button', { class: 'btn btn--secondary', text: t('ui.rules.dryRun'), attrs: { type: 'button' } });
+            testBtn.addEventListener('click', async () => {
+                clear(errorBox);
+                try {
+                    const r = await api('POST', '/api/v1/rules/test', { request: { ip: tIp.value.trim(), host: tHost.value.trim(), url: tUrl.value.trim() || '/', headers: { 'user-agent': navigator.userAgent } }, rules: candidate() });
+                    const mine = r.matched.some((m) => m.id === current().id);
+                    clear(result).append(
+                        h('div', { class: 'chips' }, [
+                            r.action === 'proxy' ? chip(t('ui.decision.allowed'), 'ok') : chip(tCode('ruleOutcomes', r.action), 'alert'),
+                            mine ? chip(t('ui.rules.testMatched'), 'warn') : chip(t('ui.rules.testNotMatched'), 'idle'),
+                        ]),
+                        traceList(r.trace)
+                    );
+                } catch (e) {
+                    showError(e);
+                }
+            });
+            dryBtn.addEventListener('click', async () => {
+                clear(errorBox);
+                try {
+                    const r = await api('POST', '/api/v1/rules/dry-run', { rules: candidate() });
+                    clear(result);
+                    if (!r.samples) return result.append(emptyState(t('ui.rules.dryRunEmpty')));
+                    result.append(h('p', { class: 'small', text: t('ui.rules.dryRunSummary', { samples: num(r.samples), changed: num(r.changed), blocked: num(r.final.reject + r.final.drop) }) }));
+                    const tbody = h('tbody');
+                    for (const row of r.rules) {
+                        const known = RF.mergedList(view).find((x) => x.id === row.id);
+                        tbody.append(h('tr', {}, [h('td', { class: 'data', text: known ? nameOf(known) : row.id }), h('td', {}, [row.mode === 'monitor' ? chip(t('ui.rules.modeMonitor'), 'warn') : chip(t('ui.rules.modeEnforce'), 'ok')]), h('td', { text: num(row.matches) })]));
+                    }
+                    if (r.rules.length) result.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['rule', 'mode', 'matches'].map((k) => h('th', { text: t(`ui.rules.dryCol.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+                } catch (e) {
+                    showError(e);
+                }
+            });
+
+            const save = h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'button' } });
+            const drawer = h('aside', { class: 'drawer drawer--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+                h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.rules.figure') }), h('h2', { text: creating ? t('ui.rules.addTitle') : t('ui.rules.editTitle', { name: rule.name }), attrs: { id: titleId } })]), h('div', { class: 'form-actions' }, [jsonBtn, closeBtn])]),
+                errorBox,
+                body,
+                h('div', { class: 'form-actions' }, [save]),
+                h('h3', { class: 'small', text: t('ui.rules.tryTitle') }),
+                h('p', { class: 'small muted', text: t('ui.rules.tryHelp') }),
+                h('div', { class: 'form-grid' }, [field('ui.whatif.ip', tIp), field('ui.whatif.host', tHost), field('ui.whatif.path', tUrl)]),
+                h('div', { class: 'form-actions' }, [testBtn, dryBtn]),
+                result,
+            ]);
+            const close = openLayer(drawer, { drawer: true });
+            closeBtn.addEventListener('click', close);
+            save.addEventListener('click', async () => {
+                clear(errorBox);
+                save.disabled = true;
+                try {
+                    const r = current();
+                    view = await api('POST', creating ? '/api/v1/rules' : '/api/v1/rules/update', r);
+                    toast(t('ui.rules.saved', { name: r.name }));
+                    close();
+                    draw();
+                } catch (e) {
+                    showError(e instanceof SyntaxError ? { message: t('ui.rules.jsonInvalid') } : e);
+                } finally {
+                    save.disabled = false;
+                }
+            });
+            redraw();
+        }
+
+        // ---- version history drawer ----
+        async function history() {
+            const titleId = 'rule-history-title';
+            const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+            const content = h('div', {}, [skeleton(5)]);
+            const drawer = h('aside', { class: 'drawer', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+                h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.rules.figure') }), h('h2', { text: t('ui.rules.history'), attrs: { id: titleId } })]), closeBtn]),
+                content,
+            ]);
+            const close = openLayer(drawer, { drawer: true });
+            closeBtn.addEventListener('click', close);
+            try {
+                const versions = await api('GET', '/api/v1/rules/versions');
+                clear(content);
+                if (!versions.length) return content.append(emptyState(t('ui.rules.historyEmpty')));
+                for (const v of versions) {
+                    const diffBox = h('div');
+                    const showDiff = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.showDiff'), attrs: { type: 'button', 'aria-expanded': 'false' } });
+                    showDiff.addEventListener('click', async () => {
+                        if (diffBox.firstChild) {
+                            clear(diffBox);
+                            return showDiff.setAttribute('aria-expanded', 'false');
+                        }
+                        try {
+                            const now = await api('GET', `/api/v1/rules/version?version=${v.version}`);
+                            const prev = versions.some((x) => x.version === v.version - 1) ? await api('GET', `/api/v1/rules/version?version=${v.version - 1}`) : { rules: [] };
+                            const diff = RF.diffRules(prev.rules, now.rules);
+                            const list = h('ul', { class: 'list' });
+                            if (!diff.length) list.append(h('li', { class: 'muted', text: t('ui.rules.diffNone') }));
+                            for (const d of diff) {
+                                list.append(
+                                    h('li', {}, [
+                                        chip(tCode('ruleDiff', d.change), d.change === 'added' ? 'ok' : d.change === 'removed' ? 'alert' : 'warn'),
+                                        h('span', { class: 'grow data', text: d.id }),
+                                        d.fields ? h('span', { class: 'muted', text: d.fields.map((f) => tCode('ruleDiffFields', f)).join(', ') }) : null,
+                                    ])
+                                );
+                            }
+                            diffBox.append(list);
+                            showDiff.setAttribute('aria-expanded', 'true');
+                        } catch (e) {
+                            diffBox.append(errorState(e));
+                        }
+                    });
+                    const isCurrent = v.version === view.version;
+                    const back = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.rollback'), attrs: { type: 'button', disabled: isCurrent } });
+                    back.addEventListener('click', async () => {
+                        if (!(await confirmDialog({ title: t('ui.rules.rollbackTitle', { v: v.version }), body: t('ui.rules.rollbackBody'), confirm: t('ui.rules.rollback'), danger: false }))) return;
+                        if (await call('POST', '/api/v1/rules/rollback', { version: v.version }, 'ui.rules.rolledBack')) close();
+                    });
+                    content.append(
+                        h('div', { class: 'panel' }, [
+                            h('div', { class: 'card__title' }, [h('span', { text: t('ui.rules.version', { v: v.version }) }), isCurrent ? chip(t('ui.rules.current'), 'ok') : null]),
+                            h('p', { class: 'small muted data', text: `${when(Date.parse(v.time))} · ${v.author}` }),
+                            h('div', { class: 'chips' }, [
+                                v.summary.added.length ? chip(t('ui.rules.sumAdded', { n: v.summary.added.length }), 'ok') : null,
+                                v.summary.changed.length ? chip(t('ui.rules.sumChanged', { n: v.summary.changed.length }), 'warn') : null,
+                                v.summary.removed.length ? chip(t('ui.rules.sumRemoved', { n: v.summary.removed.length }), 'alert') : null,
+                                v.summary.builtins ? chip(t('ui.rules.sumOrder'), 'plain') : null,
+                                v.summary.note ? chip(t('ui.rules.sumRollback'), 'plain') : null,
+                            ]),
+                            h('div', { class: 'form-actions' }, [showDiff, back]),
+                            diffBox,
+                        ])
+                    );
+                }
+            } catch (e) {
+                clear(content).append(errorState(e));
+            }
+        }
+
+        addBtn.addEventListener('click', () => editor(null));
+        historyBtn.addEventListener('click', history);
+        api('GET', '/api/v1/rules').then(
+            (v) => {
+                view = v;
+                draw();
+                const open = sessionStorageGet('openRule');
+                const target = open && view.rules.find((r) => r.id === open);
+                if (target) editor(target);
+            },
+            (e) => clear(listBox).append(errorState(e))
         );
         return {};
     }

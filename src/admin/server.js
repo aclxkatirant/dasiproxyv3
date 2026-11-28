@@ -59,6 +59,7 @@ const STATIC_FILES = {
     '/': { file: 'dashboard.html', type: 'text/html; charset=utf-8' },
     '/assets/dashboard.css': { file: 'public/dashboard.css', type: 'text/css; charset=utf-8' },
     '/assets/dashboard.js': { file: 'public/dashboard.js', type: 'text/javascript; charset=utf-8' },
+    '/assets/rules-form.js': { file: 'public/rules-form.js', type: 'text/javascript; charset=utf-8' },
     '/assets/tr.json': { file: 'locales/tr.json', type: 'application/json; charset=utf-8' },
     '/assets/icon.svg': { file: 'public/icon.svg', type: 'image/svg+xml' },
 };
