@@ -5,12 +5,14 @@ Plan: docs/v3.2-prompt.md (sessions V0, W0-W5). v3.1.0 is released
 
 ## Done
 
-- V0.0 housekeeping: CLAUDE.md, prompt saved, stale docs fixed.
+- V0 complete: housekeeping, browser smoke test (3 UI fixes,
+  `scripts/ui-smoke.mjs`), benchmark (no regression vs v3.0.0), report.
 
 ## Next
 
-- V0.1 browser smoke test (`scripts/ui-smoke.mjs`), V0.2 benchmark, V0.3 report.
-- Then W0 (model, threat model, scaffolding) through W5 (leak suite, release).
+- W0: docs/workspaces.md + threat model, data model, repository layer,
+  `multiUser.enabled` switch and migration, tests.
+- Then W1 (hot path scoping) through W5 (leak suite, release).
 
 ## Notes
 

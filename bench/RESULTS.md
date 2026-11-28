@@ -98,3 +98,40 @@ pass-through cost is expected to sit in the `node:http` client and server
 themselves and in the per-request decision trace and metrics objects; a
 profile should confirm this before more tuning. Beyond that, the next step
 is P15 (several worker processes).
+
+## v3.2 V0 check: v3.1.0 + fixes against v3.0.0 (same hour, same machine)
+
+Windows 11, Node v24.11.1, 16 logical cores, 5 s per scenario, 50
+connections. v3.0.0 was run from a worktree of the tag right before the
+current branch (commit after `v3.1.0`), so the two columns are comparable.
+
+| Scenario | v3.0.0 rps | current rps | change | current p50 / p99 | ELD p99 | RSS |
+|---|---:|---:|---:|---:|---:|---:|
+| a pass-through small | 2 500 | 2 527 | +1 % | 18.9 / 33.6 | 20.3 | 126 |
+| a-direct (no proxy) | 10 538 | 10 873 | | 4.4 / 6.8 | | |
+| b 100 KB response | 1 461 | 1 552 | +6 % | 30.8 / 50.5 | 27.9 | 163 |
+| c POST 10 KB | 1 970 | 1 990 | +1 % | 23.8 / 40.3 | 19.8 | 126 |
+| e attack mix (all blocked) | 9 249 | 8 974 | -3 % | 5.6 / 9.0 | 16.2 | 121 |
+| f session churn | 2 520 | 2 460 | -2 % | 19.0 / 39.0 | 23.9 | 139 |
+| g dashboard polling (`/api/summary`) | n/a | 1 665 | | 29.4 / 42.2 | 42.0 | 62 |
+
+No scenario is more than 10 % slower than v3.0.0 (the largest drop, 3 %, is
+inside run-to-run noise), so no profile was taken and nothing was changed.
+Scenario g is new (`node bench/run.js g`): 50 connections polling the
+authenticated summary endpoint; v3.0.0 has no such scenario to compare with.
+
+With worker processes (`BENCH_WORKERS=auto`, here 8 workers through
+`server.js`):
+
+| Scenario | 1 process rps | 8 workers rps | p50 / p99 |
+|---|---:|---:|---:|
+| a pass-through small | 2 527 | 2 771 | 17.4 / 28.8 |
+| e attack mix | 8 974 | 10 193 | 5.1 / 7.8 |
+| f session churn | 2 460 | 7 355 | 6.1 / 18.4 |
+
+Read these with care: the load generator and the fake upstream are one
+process each, and scenarios a and e already run at the speed of that
+single upstream or generator (a-direct is 10 873 rps), so they cannot show
+the workers' gain. Session churn, which is proxy-bound, scales about 3x.
+Proxy-side metrics (event-loop delay, CPU, RSS) are not collected in worker
+mode.
