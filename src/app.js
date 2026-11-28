@@ -17,6 +17,7 @@ const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
 const { createBalancer } = require('./proxy/balancer');
 const { createMicrocache } = require('./proxy/cache');
+const { createAtr } = require('./proxy/atr');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -119,7 +120,7 @@ function createApp(options = {}) {
         if (res.headersSent) return res.destroy();
         const headers = { 'Cache-Control': 'no-store', 'X-Request-Id': ctx.requestId, ...extraHeaders };
         if (status === 429) headers['Retry-After'] = '60';
-        if (status === 503) headers['Retry-After'] = '300';
+        if (status === 503 && !headers['Retry-After']) headers['Retry-After'] = '300';
         if (cfg().preferDefaultStaticPages === false || !staticPagesCache[status]) {
             res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
             return res.end(status + ' ' + http.STATUS_CODES[status] + '\nRequest ID: ' + ctx.requestId + '\n');
@@ -132,12 +133,17 @@ function createApp(options = {}) {
     const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
 
     const balancer = createBalancer();
+    // Capacity-aware admission (off by default); loopDelay is the attack
+    // sampler's event-loop histogram of the current window.
+    const atr = createAtr({ getSettings: cfg, getLoopDelayMs: () => loopDelay.percentile(99) / 1e6 });
     const microcache = createMicrocache({ maxEntries: cfg().microcacheMaxEntries || 10000, maxBytes: (cfg().microcacheMaxMB || 64) * 1024 * 1024 });
 
     // Answer from a cache entry.
     function sendCached(req, res, ctx, entry, label) {
         const headers = stripForCache(entry.headers);
         for (const [k, v] of Object.entries(ctx.responseHeaders || {})) if (!headers.has(k.toLowerCase())) headers.set(k.toLowerCase(), v);
+        // Rule response headers apply to cached answers exactly as to forwarded ones.
+        if (ctx.ruleResponseHeaders) for (const [k, v] of ctx.ruleResponseHeaders) headers.set(k, v);
         if (ctx.cacheHeader) headers.set('x-dasii-cache', label);
         headers.set('age', String(Math.max(0, Math.floor((Date.now() - entry.storedAt) / 1000))));
         headers.set('content-length', String(entry.body.length));
@@ -596,7 +602,8 @@ function createApp(options = {}) {
         // Circuit breaker: a target known to be down fails fast.
         if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
         ctx.compress = compressionFor(target, ctx);
-        const cached = microcache.lookup(req, target, targetHost);
+        const scheme = ctx.client && ctx.client.viaCloudflare ? (/"scheme":"http"/.test(String(req.headers['cf-visitor'] || '')) ? 'http' : 'https') : req.socket.encrypted ? 'https' : 'http';
+        const cached = microcache.lookup(req, target, targetHost, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides) });
         if (cached) {
             ctx.cacheHeader = cached.settings.header;
             if (cached.type === 'hit') {
@@ -615,8 +622,21 @@ function createApp(options = {}) {
             if (cached.type === 'miss') ctx.cacheCapture = cached.capture;
             else if (ctx.cacheHeader) res.setHeader('X-Dasii-Cache', 'BYPASS');
         }
-        proxied = true;
-        forwarder.web(req, res, target, ctx);
+        // Admission: cache hits above never take a slot.
+        const adm = atr.admit(targetHost, target);
+        const go = (a) => {
+            if (a && !a.ok) {
+                if (ctx.cacheCapture) ctx.cacheCapture.abort();
+                metrics.requestBlocked(`atr.${a.reason}`, ip);
+                return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
+            }
+            if (a) res.once('close', a.release);
+            if (res.destroyed) return a && a.release();
+            proxied = true;
+            forwarder.web(req, res, target, ctx);
+        };
+        if (adm && typeof adm.then === 'function') return adm.then(go);
+        go(adm);
     });
 
     // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
@@ -818,6 +838,7 @@ function createApp(options = {}) {
         threatScore,
         balancer,
         microcache,
+        atr,
         health,
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),

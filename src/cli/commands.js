@@ -22,7 +22,7 @@ const quiet = createLogger({ silent: true });
 // Files that make up an install's state. secrets.json is included in
 // backups, so backup files are written with mode 0600.
 const STATE_FILES = ['config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json'];
-const V2_DROPPED = ['visit_stats.json', 'priority_sites.json']; // ATR state; ATR was removed in v3
+const V2_DROPPED = ['visit_stats.json']; // v2 visit counters; dasiiATR 2 does not use them
 
 const BACKUP_MAGIC = 'dasiiproxy-backup';
 
@@ -236,9 +236,21 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
         if (atr.length) report.warnings.push({ code: 'atr.removed', keys: atr });
     } else step('config.json', 'missing', {});
 
-    for (const name of V2_DROPPED) {
-        if (fs.existsSync(path.join(from, name))) step(name, 'dropped', { reason: 'atr.removed' });
+    // v2 ATR priority list: those routes become "critical" in dasiiATR 2.
+    const priority = readJsonFile(path.join(from, 'priority_sites.json'));
+    const critical = [];
+    if (Array.isArray(priority)) {
+        for (const domain of priority) {
+            const host = normalizeHost(domain);
+            if (!host || vhosts[host] === undefined) continue;
+            const v = vhosts[host];
+            if (v === 'maintenance' || (v && typeof v === 'object' && v.port === 'maintenance')) continue;
+            vhosts[host] = v && typeof v === 'object' ? { ...v, priority: 'critical' } : { port: Number(v), priority: 'critical' };
+            critical.push(host);
+        }
+        step('priority_sites.json', 'converted', { critical });
     }
+    if (fs.existsSync(path.join(from, 'visit_stats.json'))) step('visit_stats.json', 'dropped', { reason: 'atr.removed' });
 
     if (dryRun) return report;
 

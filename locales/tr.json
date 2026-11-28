@@ -564,7 +564,10 @@
             "rule_redirect": "Kural: yönlendirme",
             "country_blocked": "Ülke",
             "score_ban": "Puan: yasak",
-            "score_rateLimit": "Puan: hız sınırı"
+            "score_rateLimit": "Puan: hız sınırı",
+            "atr_shed": "Yük: atıldı",
+            "atr_queueFull": "Yük: kuyruk dolu",
+            "atr_timeout": "Yük: bekleme aşıldı"
         },
         "rules": {
             "subtitle": "Kendi kurallarınızı yazın, sıralayın ve önce Deneme modunda izleyin.",
@@ -1108,6 +1111,26 @@
             "globalTitle": "Sıkıştırma",
             "globalEnable": "Yanıtları sıkıştır (gzip/brotli)",
             "globalHint": "Cloudflare zaten sıkıştırdığı için yalnızca Cloudflare dışından gelen isteklere uygulanır; Saldırı Modunda ve sunucu yoğunken kapanır."
+        },
+        "atr": {
+            "title": "Kapasite (dasiiATR)",
+            "priority": "Öncelik",
+            "priorityHint": "Yük artınca önce düşük, sonra normal öncelikli istekler bekletilir ya da reddedilir; kritik olanlar ayrılmış kapasiteyi kullanır.",
+            "classes": {
+                "critical": "Kritik",
+                "normal": "Normal",
+                "low": "Düşük"
+            },
+            "quota": "Eşzamanlı istek sınırı",
+            "quotaHint": "Boş: sınır yok.",
+            "load": "Yük durumu",
+            "loadLine": "{{inFlight}} işleniyor · {{queued}} bekliyor · {{shed}} reddedildi",
+            "globalTitle": "Kapasite yönetimi (dasiiATR)",
+            "globalEnable": "Kapasite yönetimini aç",
+            "globalHint": "Aynı anda işlenen istek sayısını sınırlar, kritik rotalara kapasite ayırır ve aşırı yükte düşük öncelikli trafiği reddeder (503 + Retry-After).",
+            "capacity": "Toplam kapasite (eşzamanlı istek)",
+            "reserved": "Kritik rotalara ayrılan",
+            "maxWait": "En fazla bekleme (ms)"
         }
     },
     "setup": {

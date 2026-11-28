@@ -581,7 +581,7 @@ function createDashboardServer(deps) {
             const current = vhosts.get(String(body.domain || '').toLowerCase());
             if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
             const options = { ...current.options };
-            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress']) {
+            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress', 'priority', 'maxConcurrent']) {
                 // null removes a key; that is how a switch returns to its default.
                 if (body[k] === null) delete options[k];
                 else if (body[k] !== undefined) options[k] = body[k];
@@ -593,6 +593,7 @@ function createDashboardServer(deps) {
         },
         // Microcache statistics and purge (by route, optionally by path prefix).
         'GET /api/v1/cache': () => deps.microcache.stats(),
+        'GET /api/v1/atr': () => deps.atr.status(),
         'POST /api/v1/cache/purge': async ({ req }) => {
             const body = await readBody(req);
             const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
@@ -746,6 +747,7 @@ function createDashboardServer(deps) {
             bans: lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: deps.health ? deps.health.snapshot() : {},
+            atr: deps.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(deps.atr.status()) : null,
             attack: deps.attack ? { state: deps.attack.status().state, active: deps.attack.active(), override: deps.attack.status().override, since: deps.attack.status().since } : null,
             recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
@@ -828,7 +830,7 @@ function createDashboardServer(deps) {
         if (pathname === '/metrics') {
             if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : ''));
+            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : '') + (deps.atr ? deps.atr.prometheus() : ''));
         }
 
         if (!pathname.startsWith('/api/')) {

@@ -10,8 +10,10 @@
 // outside the route's list (200, 301, 404 by default), or a body above the
 // size cap (1 MB by default).
 //
-// Key: host + path + sorted query + the request headers named in the
-// answer's Vary. HEAD is answered from the GET entry.
+// Key: scheme + host + path + query (as sent; parameter order can matter to
+// the backend) + the request headers named in the answer's Vary. Only GET
+// fills the cache; HEAD is answered from a GET entry or bypasses it.
+// Requests whose headers were changed by a rule bypass the cache.
 
 const DEFAULTS = { ttl: 5, statuses: [200, 301, 404], maxBodyBytes: 1024 * 1024, staleWhileRevalidate: 0, ignoreCookies: [], header: true };
 const COALESCE_WAIT_MS = 5000;
@@ -51,11 +53,9 @@ function directives(v) {
     return out;
 }
 
-function sortedQuery(url) {
+function splitQuery(url) {
     const q = url.indexOf('?');
-    if (q < 0) return [url, ''];
-    const parts = url.slice(q + 1).split('&').filter(Boolean).sort();
-    return [url.slice(0, q), parts.join('&')];
+    return q < 0 ? [url, ''] : [url.slice(0, q), url.slice(q + 1)];
 }
 
 function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes = 64 * 1024 * 1024 } = {}) {
@@ -89,9 +89,9 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
             .every((name) => s.ignoreCookies.has(name));
     }
 
-    function keys(host, req) {
-        const [path, q] = sortedQuery(req.url || '/');
-        const base = `${host}\n${path}\n${q}`;
+    function keys(host, req, scheme) {
+        const [path, q] = splitQuery(req.url || '/');
+        const base = `${scheme}\n${host}\n${path}\n${q}`;
         const names = vary.get(base) || [];
         const full = names.length ? `${base}\n${names.map((n) => `${n}=${req.headers[n] || ''}`).join('\n')}` : base;
         return { base, full, path };
@@ -101,14 +101,15 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
     //   { type: 'bypass' } | { type: 'hit', entry, stale } |
     //   { type: 'miss', capture } (this request fetches and fills) |
     //   { type: 'wait', promise } (another identical request is fetching)
-    function lookup(req, route, host) {
+    // opts: { scheme: 'http' | 'https', rewritten: bool (rules changed headers) }
+    function lookup(req, route, host, opts = {}) {
         const s = routeSettings(route.options && route.options.microcache);
         if (!s) return null;
-        if ((req.method !== 'GET' && req.method !== 'HEAD') || req.headers.authorization || !cookieOk(req, s) || req.headers.range) {
+        if ((req.method !== 'GET' && req.method !== 'HEAD') || req.headers.authorization || !cookieOk(req, s) || req.headers.range || opts.rewritten) {
             stats.bypass++;
             return { type: 'bypass', settings: s };
         }
-        const k = keys(host, req);
+        const k = keys(host, req, opts.scheme || 'http');
         const t = now();
         const e = entries.get(k.full);
         if (e && t < e.expires) {
@@ -124,6 +125,11 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
             return { type: 'hit', entry: e, stale: true, settings: s, refresh: pending ? null : begin(k, host, s, req.headers) };
         }
         if (e) evict(k.full);
+        // A HEAD answer has no body: it must never fill the cache.
+        if (req.method === 'HEAD') {
+            stats.bypass++;
+            return { type: 'bypass', settings: s };
+        }
         if (pending) {
             stats.coalesced++;
             return {

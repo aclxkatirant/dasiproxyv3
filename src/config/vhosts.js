@@ -51,6 +51,9 @@ const OPTION_RULES = {
     maxSocketsPerUpstream: (v) => Number.isInteger(v) && v >= 1 && v <= 4096,
     microcache: validMicrocache,
     compress: (v) => typeof v === 'boolean',
+    // dasiiATR 2 (src/proxy/atr.js)
+    priority: (v) => v === 'critical' || v === 'normal' || v === 'low',
+    maxConcurrent: (v) => Number.isInteger(v) && v >= 1 && v <= 100000,
 };
 
 // Returns cleaned options or null if any key/value is invalid.

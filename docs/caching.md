@@ -27,8 +27,11 @@ Never cached:
   `no-cache` or `max-age=0`, `Vary: *`, a status outside `statuses`, or a
   body over `maxBodyBytes`; error pages that dasiiproxy replaced.
 
-The key is host, path, sorted query string, and the request headers the
-answer lists in `Vary`. HEAD is answered from the GET entry.
+The key is scheme, host, path, query string (as sent), and the request
+headers the answer lists in `Vary`. Only GET fills the cache; HEAD is
+answered from a GET entry or bypasses it. Requests whose headers a rule
+changed bypass the cache; rule response headers are applied to cached
+answers too.
 
 **Coalescing:** while one request is fetching a missing entry, identical
 requests wait (up to 5 seconds) and get the same answer (`COALESCED`); if

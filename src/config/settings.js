@@ -65,6 +65,7 @@ const DEFAULTS = {
     threatScore: { enabled: false },
     attackMode: { enabled: false },
     compression: { enabled: false },
+    atr: { enabled: false },
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
 };
@@ -300,6 +301,24 @@ const WRITABLE = {
     threatScore: threatScoreObj,
     attackMode: attackModeObj,
     microcacheMaxEntries: int(100, 1000000),
+    atr: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const lim = { capacity: [1, 1000000], reservedCritical: [0, 1000000], queueSize: [0, 1000000], maxWaitMs: [0, 60000], retryAfterSeconds: [1, 3600], eventLoopShedMs: [10, 60000] };
+        const ratio = ['shedLowAt', 'shedNormalAt'];
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else if (ratio.includes(k)) {
+                if (typeof v[k] !== 'number' || !(v[k] > 0 && v[k] <= 1)) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        if (out.capacity !== undefined && out.reservedCritical !== undefined && out.reservedCritical >= out.capacity) throw new ValidationError(`${field}.reservedCritical`);
+        return out;
+    },
     microcacheMaxMB: int(1, 4096),
     compression: (field, v) => {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);

@@ -45,10 +45,12 @@ test('hits, misses and bypasses: auth, cookies, methods, statuses, Set-Cookie, n
     });
     const { ctx, get } = await cachedApp(up, { microcache: { ...MC, maxBodyBytes: 1024, ignoreCookies: ['_ga'] } });
     try {
-        const a = await get('/page?b=2&a=1');
+        const a = await get('/page?a=1&b=2');
         assert.equal(a.headers['x-dasii-cache'], 'MISS');
-        const b = await get('/page?a=1&b=2'); // sorted query: same key
+        const b = await get('/page?a=1&b=2');
         assert.equal(b.headers['x-dasii-cache'], 'HIT');
+        assert.equal((await get('/page?b=2&a=1')).headers['x-dasii-cache'], 'MISS'); // order kept: another key
+        assert.equal((await get('/page?a=1&b=2', { 'cf-visitor': '{"scheme":"http"}' })).headers['x-dasii-cache'], 'MISS'); // scheme is keyed
         assert.equal(b.text, a.text);
         assert.ok(Number(b.headers.age) >= 0);
         const head = await get('/page?a=1&b=2', {}, 'HEAD');
@@ -286,4 +288,32 @@ test('dashboard: cache card per route and the global compression switch; strings
     assert.ok(js.includes("'/api/v1/cache/purge'"));
     assert.ok(js.includes("compression: { ...(state.config.compression || {}), enabled: v }"));
     for (const k of ['title', 'enable', 'ttl', 'purge', 'purged', 'compress', 'globalTitle', 'globalEnable']) assert.equal(typeof dict.ui.cache[k], 'string', k);
+});
+
+test('HEAD never fills the cache; rules that rewrite requests bypass it; rule response headers apply to hits', async () => {
+    let n = 0;
+    const up = await startUpstream((req, res) => {
+        n++;
+        res.writeHead(200, { 'Content-Type': 'text/plain', 'X-Up': 'yes' });
+        res.end(req.method === 'HEAD' ? undefined : `body-${n}`);
+    });
+    const { ctx, get } = await cachedApp(up);
+    try {
+        const head = await get('/h', {}, 'HEAD');
+        assert.equal(head.headers['x-dasii-cache'], 'BYPASS');
+        const g = await get('/h');
+        assert.equal(g.headers['x-dasii-cache'], 'MISS');
+        assert.equal(g.text, 'body-2'); // not an empty body stored by the HEAD
+        assert.equal((await get('/h', {}, 'HEAD')).headers['x-dasii-cache'], 'HIT');
+        await admin(ctx, 'POST', '/api/v1/rules', { id: 'req-hdr', name: 'Istek', mode: 'enforce', when: { all: [{ field: 'path', op: 'eq', value: '/h' }] }, action: { type: 'set_header', target: 'request', name: 'x-variant', value: 'b' } });
+        assert.equal((await get('/h')).headers['x-dasii-cache'], 'BYPASS');
+        await admin(ctx, 'POST', '/api/v1/rules/delete', { id: 'req-hdr' });
+        await admin(ctx, 'POST', '/api/v1/rules', { id: 'res-hdr', name: 'Yanit', mode: 'enforce', when: { all: [{ field: 'path', op: 'eq', value: '/h' }] }, action: { type: 'set_header', target: 'response', name: 'x-frame-options', value: 'SAMEORIGIN' } });
+        const hit = await get('/h');
+        assert.equal(hit.headers['x-dasii-cache'], 'HIT');
+        assert.equal(hit.headers['x-frame-options'], 'SAMEORIGIN');
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
 });
