@@ -152,3 +152,7 @@ vite.config.ts.timestamp-*
 /vhosts.json
 /blacklist.json
 /logs/
+
+# local tool state
+/.omc/
+/.claude/
