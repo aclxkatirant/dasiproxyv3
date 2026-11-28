@@ -18,10 +18,5 @@
   },
   "bin": {
     "dasiiproxy": "bin/dasiiproxy.js"
-  },
-  "devDependencies": {
-    "@eslint/js": "^9.39.5",
-    "eslint": "^9.39.5",
-    "globals": "^16.5.0"
   }
 }
