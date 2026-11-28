@@ -8,8 +8,10 @@ const { normalizeHost } = require('../config/vhosts');
 
 const DEFAULT_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const WAF_PATTERN = /(\.\.\/|\.env|union\s+select|<script>|javascript:|base64_decode|etc\/passwd)/i;
+// AI crawlers only. Search engine bots (Googlebot, Bingbot, Applebot) are
+// not blocked: blocking them removes the site from search results.
 const AI_BOT_PATTERN =
-    /(claude|searchbot|gptbot|chatgpt|anthropic|bytespider|diffbot|applebot|amazonbot|perplexity|meta-externalfetcher|meta-externalagent|oai-searchbot|bingbot|googlebot|google-cloudvertexbot|googleother|duckassistbot|petalbot|tiktokspider|ccbot)/i;
+    /(claude|searchbot|gptbot|chatgpt|anthropic|bytespider|diffbot|applebot-extended|amazonbot|perplexity|meta-externalfetcher|meta-externalagent|oai-searchbot|google-cloudvertexbot|googleother|duckassistbot|petalbot|tiktokspider|ccbot)/i;
 
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
