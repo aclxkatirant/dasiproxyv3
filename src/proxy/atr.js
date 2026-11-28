@@ -142,7 +142,7 @@ function createAtr({ getSettings, getLoopDelayMs = () => 0, now = () => Date.now
                 counters.timedOut++;
                 resolve({ ok: false, reason: 'timeout', retryAfter: s.retryAfterSeconds });
             }, s.maxWaitMs);
-            if (w.timer.unref) w.timer.unref();
+            // Not unref'd: a waiting request must get its answer (at most maxWaitMs).
             queues[cls].push(w);
         });
     }
