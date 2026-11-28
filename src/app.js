@@ -14,6 +14,8 @@ const { createAccessLog } = require('./logging/access-log');
 const { createMetrics } = require('./stats/metrics');
 const { createDecisionLog } = require('./stats/decisions');
 const { createVerifier } = require('./security/bots');
+const { createHealth } = require('./proxy/health');
+const { createNotifier } = require('./integrations/notifier');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -32,6 +34,7 @@ const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const MAX_DP_SESSIONS = 50000;
+const CF_COMMENT = 'Added via dasiiproxy';
 const ERROR_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ERROR_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
 const MAX_FINGERPRINT_PART = 512;
@@ -115,36 +118,7 @@ function createApp(options = {}) {
         res.end(renderErrorPage(status, ctx));
     }
 
-    const discordAlertCooldown = new Map();
-    function notifyDiscordWebhook(domain, errMessage) {
-        const webhook = cfg().discordWebhook;
-        if (!webhook || !webhook.startsWith('https://')) return;
-        const now = Date.now();
-        if (now - (discordAlertCooldown.get(domain) || 0) < 5 * 60 * 1000) return;
-        discordAlertCooldown.set(domain, now);
-        if (discordAlertCooldown.size > 1000) {
-            for (const [d, at] of discordAlertCooldown) if (now - at >= 5 * 60 * 1000) discordAlertCooldown.delete(d);
-        }
-
-        const embed = {
-            content: '@here',
-            embeds: [
-                {
-                    title: t('notify.alertTitle'),
-                    color: 0xff0000,
-                    fields: [
-                        { name: t('notify.domain'), value: `\`${domain}\``, inline: true },
-                        { name: t('notify.time'), value: `\`${new Date().toLocaleString('tr-TR')}\``, inline: true },
-                        { name: t('notify.error'), value: `\`${errMessage}\``, inline: false },
-                    ],
-                    footer: { text: t('notify.footer') },
-                },
-            ],
-        };
-        const webhookReq = https.request(webhook, { method: 'POST', headers: { 'Content-Type': 'application/json' } });
-        webhookReq.on('error', (e) => log.error('[DISCORD WEBHOOK ERROR]', e.message));
-        webhookReq.end(JSON.stringify(embed));
-    }
+    const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
 
     const forwarder = createForwarder({
         log,
@@ -152,8 +126,9 @@ function createApp(options = {}) {
         errorResponse: (res, status, ctx) => sendError(res, status, ctx),
         onUpstreamError(err, ctx, status) {
             metrics.upstreamError();
+            ctx.upstreamFailed = true;
             log.error('[UPSTREAM ERROR]', ctx.host, status, err.code || err.message, ctx.requestId);
-            notifyDiscordWebhook(ctx.host, err.code || 'upstream error');
+            health.markFailure(ctx.host);
         },
     });
 
@@ -215,6 +190,16 @@ function createApp(options = {}) {
     const vhostsPath = path.join(dataDir, 'vhosts.json');
     const vhosts = createVhostStore({ file: vhostsPath, log });
     vhosts.load();
+
+    // Active + passive upstream health; alerts on down/up transitions.
+    const health = createHealth({
+        vhosts,
+        intervalMs: options.healthIntervalMs || 30000,
+        onChange(host, status) {
+            log.warn('[HEALTH]', host, status);
+            notifier.notify(status === 'down' ? 'upstream.down' : 'upstream.up', host, status === 'down' ? t('notify.upstreamDown') : null);
+        },
+    });
 
     // Watches the data directory, not single files: atomic saves replace the
     // file (rename), and a watch on the old file would stop firing.
@@ -369,7 +354,10 @@ function createApp(options = {}) {
         metrics.requestStarted();
         let proxied = false;
         let finishedHost = null;
-        res.once('close', () => metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied));
+        res.once('close', () => {
+            metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
+            if (proxied && !decision.ctx.upstreamFailed && res.headersSent) health.markSuccess(finishedHost);
+        });
 
         const decision = pipeline.evaluate(req);
         finishedHost = decision.ctx.host;
@@ -395,6 +383,8 @@ function createApp(options = {}) {
 
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
+        // Circuit breaker: a target known to be down fails fast.
+        if (health.isDown(host)) return sendError(res, 502, ctx);
         proxied = true;
         forwarder.web(req, res, route, ctx);
     });
@@ -441,6 +431,7 @@ function createApp(options = {}) {
             if (n <= 0) wsPerIp.delete(ip);
             else wsPerIp.set(ip, n);
         });
+        if (health.isDown(decision.ctx.host)) return reject(502);
         forwarder.ws(req, socket, head, decision.ctx.route, decision.ctx);
     });
 
@@ -489,9 +480,13 @@ function createApp(options = {}) {
                     return;
                 }
             }
-            const res = await cloudflareApi('POST', zone, { type: 'A', name: domain, content: c.serverPublicIp, proxied: true, comment: 'Added via dasiiproxy' });
-            if (res.status === 200 || res.status === 201) log.info('[CLOUDFLARE] DNS record created:', domain);
-            else log.error('[CLOUDFLARE ERROR]', res.status, res.body.slice(0, 500));
+            const wanted = [['A', c.serverPublicIp]];
+            if (c.serverPublicIpv6) wanted.push(['AAAA', c.serverPublicIpv6]);
+            for (const [type, content] of wanted) {
+                const res = await cloudflareApi('POST', zone, { type, name: domain, content, proxied: true, comment: CF_COMMENT });
+                if (res.status === 200 || res.status === 201) log.info('[CLOUDFLARE] DNS record created:', type, domain);
+                else log.error('[CLOUDFLARE ERROR]', res.status, res.body.slice(0, 500));
+            }
         } catch (err) {
             log.error('[CLOUDFLARE ERROR] request failed:', err.message);
         }
@@ -499,6 +494,26 @@ function createApp(options = {}) {
 
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
+    // On route removal, delete only the records dasiiproxy created itself
+    // (marked by their comment); hand-made records are never touched.
+    async function deleteCloudflareRecords(domain) {
+        const c = cfg();
+        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId)) return;
+        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
+        try {
+            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
+            if (found.status !== 200) return log.error('[CLOUDFLARE ERROR]', found.status, found.body.slice(0, 500));
+            for (const r of JSON.parse(found.body).result || []) {
+                if (r.comment !== CF_COMMENT || !/^[a-f0-9]{32}$/.test(String(r.id))) continue;
+                const del = await cloudflareApi('DELETE', `${zone}/${r.id}`);
+                if (del.status === 200) log.info('[CLOUDFLARE] DNS record deleted:', r.type, domain);
+                else log.error('[CLOUDFLARE ERROR]', del.status, del.body.slice(0, 500));
+            }
+        } catch (err) {
+            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
+        }
+    }
+
     const auth = createAuth();
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
     authSweep.unref();
@@ -514,6 +529,8 @@ function createApp(options = {}) {
         metrics,
         decisions,
         pipeline,
+        health,
+        onVhostRemoved: (domain) => deleteCloudflareRecords(domain),
         audit,
         reload: () => reload(),
         logsDir,
@@ -565,6 +582,7 @@ function createApp(options = {}) {
         dashboardHost = cfg().dashboardHost,
     } = {}) {
         startWatchers();
+        if (options.healthChecks !== false) health.start();
         if (options.detectPublicIp !== false) detectPublicIp();
         if (options.refreshCloudflareRanges !== false && cfg().cloudflareIpRefresh !== false) {
             ipResolver.refresh();
@@ -599,6 +617,7 @@ function createApp(options = {}) {
 
     async function close() {
         for (const timer of timers) clearInterval(timer);
+        health.stop();
         for (const w of watchers) w.close();
         forwarder.close();
         const stop = (s) =>

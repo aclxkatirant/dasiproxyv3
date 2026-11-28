@@ -44,6 +44,7 @@ const DEFAULTS = {
     verifySearchBots: true,
     ipWhitelist: [],
     serverPublicIp: '',
+    serverPublicIpv6: '',
     enableCloudflare: false,
     cfZoneId: '',
     requireCloudflare: true,
@@ -179,6 +180,13 @@ const WRITABLE = {
     ipWhitelist: list(ipOrCidrItem),
     rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,
+    serverPublicIpv6: (field, v) => {
+        if (typeof v !== 'string') throw new ValidationError(field);
+        if (v.trim() === '') return '';
+        const ip = canonicalIp(v);
+        if (!ip || !ip.includes(':')) throw new ValidationError(field);
+        return ip;
+    },
     enableCloudflare: bool,
     cfZoneId: pattern(/^[a-f0-9]{32}$/),
     requireCloudflare: bool,

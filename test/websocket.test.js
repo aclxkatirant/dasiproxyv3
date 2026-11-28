@@ -89,7 +89,8 @@ describe('WebSocket parity with HTTP', () => {
     });
     test('an unreachable WebSocket upstream does not crash the process', async () => {
         const result = await tryUpgrade(ctx.ports.proxy, cfHeaders('dead.test'));
-        assert.equal(result, 'closed');
+        // 'closed' when the connect fails, 502 once health checks marked it down.
+        assert.ok(result === 'closed' || result === 502, String(result));
         // The proxy still serves traffic afterwards.
         assert.equal(await tryUpgrade(ctx.ports.proxy, cfHeaders('ws.test')), 'upgraded');
     });

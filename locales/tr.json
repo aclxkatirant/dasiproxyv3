@@ -46,7 +46,17 @@
         "time": "Zaman",
         "error": "Hata",
         "footer": "dasiiproxy - otomatik uyarı sistemi",
-        "upstreamDown": "Hedef sunucuya ulaşılamıyor."
+        "upstreamDown": "Hedef sunucuya ulaşılamıyor.",
+        "events": {
+            "upstream_down": {
+                "title": "Hedef sunucu erişilemiyor",
+                "body": "{{domain}} için hedef sunucu yanıt vermiyor. Ziyaretçiler hata sayfası görüyor."
+            },
+            "upstream_up": {
+                "title": "Hedef sunucu yeniden çevrimiçi",
+                "body": "{{domain}} için hedef sunucu tekrar yanıt veriyor."
+            }
+        }
     },
     "cli": {
         "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
@@ -218,7 +228,12 @@
             "requestsLabel": "İstek",
             "errorsLabel": "Hata (5xx)",
             "errorRate": "Hata oranı",
-            "cardLatency": "Gecikme"
+            "cardLatency": "Gecikme",
+            "down": "Erişilemiyor",
+            "healthUnknown": "Kontrol ediliyor",
+            "health": "Sağlık",
+            "lastCheck": "Son kontrol",
+            "probe": "Bağlantı süresi"
         },
         "security": {
             "subtitle": "Hız Sınırı, WAF, bot politikası, tuzak yollar ve Beyaz Liste.",
@@ -516,7 +531,7 @@
         "integrations": {
             "subtitle": "Cloudflare, Discord, dpsession API ve Prometheus.",
             "cfTitle": "Cloudflare",
-            "cfDesc": "Yeni rota eklenince Cloudflare'de proxy'li bir A kaydı açılır (zaten varsa dokunulmaz).",
+            "cfDesc": "Yeni rota eklenince Cloudflare'de proxy'li A (ve varsa AAAA) kaydı açılır; zaten bir kayıt varsa dokunulmaz. Rota silinince yalnızca dasiiproxy'nin açtığı kayıtlar silinir.",
             "cfEnable": "DNS kaydını otomatik oluştur",
             "cfEnableHint": "API anahtarı, bölge kimliği ve sunucu IP'si gerekir.",
             "zone": "Bölge (zone) kimliği",
@@ -543,7 +558,8 @@
             "metricsDesc": "/metrics adresi bu makineden açıktır; başka bir makineden okumak için bir anahtar üretin.",
             "metricsGenerate": "Metrik anahtarı üret",
             "metricsSaved": "Metrik anahtarı kaydedildi.",
-            "metricsBody": "Prometheus'ta Authorization: Bearer <anahtar> olarak kullanın. Bu anahtar yalnızca şimdi gösterilir."
+            "metricsBody": "Prometheus'ta Authorization: Bearer <anahtar> olarak kullanın. Bu anahtar yalnızca şimdi gösterilir.",
+            "publicIpv6": "Sunucunun genel IPv6 adresi (isteğe bağlı)"
         },
         "password": {
             "title": "Şifre",

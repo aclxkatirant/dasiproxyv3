@@ -393,6 +393,16 @@
         const list = (state.live && state.live.metrics && state.live.metrics.hosts) || [];
         return list.find((x) => x.host === domain) || null;
     }
+    function routeHealth(domain) {
+        return (state.live && state.live.health && state.live.health[domain]) || null;
+    }
+    function healthChip(route) {
+        if (route.maintenance) return chip(t('ui.routes.maintenance'), 'warn');
+        const hs = routeHealth(route.domain);
+        if (hs && hs.status === 'down') return chip(t('ui.routes.down'), 'alert');
+        if (hs && hs.status === 'up') return chip(t('ui.routes.active'), 'ok');
+        return chip(t('ui.routes.healthUnknown'), 'idle');
+    }
     function routeRow(route, onChanged) {
         const st = hostStats(route.domain);
         const row = h('article', { class: 'row', data: { open: 'false' } });
@@ -402,7 +412,7 @@
             icon('chevron', 'icon icon--14 chev'),
         ]);
         const facts = h('div', { class: 'row__facts' }, [
-            route.maintenance ? chip(t('ui.routes.maintenance'), 'warn') : chip(t('ui.routes.active'), 'ok'),
+            healthChip(route),
             route.maintenance ? null : h('span', { class: 'data', text: `127.0.0.1:${route.port}` }),
             st ? h('span', { text: t('ui.routes.requests', { n: num(st.requests) }) }) : null,
             st && st.errors ? chip(t('ui.routes.errors', { n: num(st.errors) }), 'alert') : null,
@@ -431,6 +441,8 @@
                         [t('ui.routes.timeout'), o.timeoutMs ? ms(o.timeoutMs) : t('ui.routes.default')],
                         [t('ui.routes.methods'), o.methods ? o.methods.join(', ') : t('ui.routes.default')],
                         [t('ui.routes.honeypot'), o.honeypot === false ? t('ui.common.off') : t('ui.common.on')],
+                        [t('ui.routes.lastCheck'), routeHealth(route.domain) && routeHealth(route.domain).lastCheck ? clock(routeHealth(route.domain).lastCheck) : t('ui.common.none')],
+                        [t('ui.routes.probe'), routeHealth(route.domain) ? ms(routeHealth(route.domain).latencyMs) : t('ui.common.none')],
                     ]),
                     card(t('ui.routes.cardTraffic'), [
                         [t('ui.routes.requestsLabel'), s ? num(s.requests) : t('ui.common.none')],
@@ -1191,11 +1203,12 @@
 
         const zone = input({ value: c.cfZoneId || '', spellcheck: 'false', placeholder: t('ui.integrations.zonePlaceholder') });
         const pubIp = input({ value: c.serverPublicIp || '', spellcheck: 'false', placeholder: '203.0.113.10' });
+        const pubIp6 = input({ value: c.serverPublicIpv6 || '', spellcheck: 'false', placeholder: '2001:db8::10' });
         const cfForm = h('form', { attrs: { novalidate: true } }, [
-            h('div', { class: 'form-grid' }, [field('ui.integrations.zone', zone), field('ui.integrations.publicIp', pubIp)]),
+            h('div', { class: 'form-grid' }, [field('ui.integrations.zone', zone), field('ui.integrations.publicIp', pubIp), field('ui.integrations.publicIpv6', pubIp6)]),
             h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
         ]);
-        onSubmit(cfForm, () => saveConfig({ cfZoneId: zone.value.trim(), serverPublicIp: pubIp.value.trim() }));
+        onSubmit(cfForm, () => saveConfig({ cfZoneId: zone.value.trim(), serverPublicIp: pubIp.value.trim(), serverPublicIpv6: pubIp6.value.trim() }));
 
         const domain = input({ value: c.dpSessionApiDomain || '', spellcheck: 'false', placeholder: 'api.ornek.com' });
         const dpForm = h('form', { attrs: { novalidate: true } }, [

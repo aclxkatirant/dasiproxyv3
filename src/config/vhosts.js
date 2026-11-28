@@ -159,6 +159,7 @@ function createVhostStore({ file, log }) {
         remove,
         toJSON,
         get: (host) => (host ? routes.get(host) : undefined),
+        entries: () => [...routes],
         size: () => routes.size,
     };
 }

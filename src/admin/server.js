@@ -453,6 +453,7 @@ function createDashboardServer(deps) {
             const body = await readBody(req);
             if (!vhosts.remove(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
             vhosts.save();
+            if (deps.onVhostRemoved) deps.onVhostRemoved(String(body.domain).toLowerCase());
             return { success: true, vhosts: vhosts.toJSON() };
         },
 
@@ -520,6 +521,7 @@ function createDashboardServer(deps) {
             sessions: dpSessions.size(),
             bans: lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
+            health: deps.health ? deps.health.snapshot() : {},
             recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
                 time: d.time,
