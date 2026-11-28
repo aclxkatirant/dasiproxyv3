@@ -72,6 +72,8 @@ async function startApp(opts = {}) {
         proxyHost: '127.0.0.1',
         dashboardPort: 0,
         dashboardHost: '127.0.0.1',
+        httpsPort: 0,
+        httpsHost: '127.0.0.1',
     });
     return {
         app,
