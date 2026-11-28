@@ -1184,6 +1184,23 @@ function createApp(options = {}) {
         accounts,
         repo,
         workspaces,
+        // Advisory check when the platform owner assigns a route: the port is
+        // outside the workspace's list, or a route of another workspace
+        // already points at it. Says nothing about whose route that is.
+        portWarning(rt, host) {
+            const route = rt.vhosts.get(host);
+            if (!route || route.maintenance || !route.port) return null;
+            const port = route.port;
+            const allowed = rt.meta.portAllowlist;
+            const inList = allowed.some((item) => {
+                const [from, to] = String(item).split('-').map(Number);
+                return port >= from && port <= (to || from);
+            });
+            if (allowed.length && !inList) return { code: 'port.outsideAllowlist', message: t('errors.port_outsideAllowlist', { port }) };
+            const local = (r) => r && !r.maintenance && r.port === port && (!r.target || ['127.0.0.1', 'localhost', '::1'].includes(r.target.host));
+            const elsewhere = vhosts.entries().some(([, r]) => local(r)) || workspaces.list().some((other) => other !== rt && other.vhosts.entries().some(([, r]) => local(r)));
+            return elsewhere ? { code: 'port.usedElsewhere', message: t('errors.port_usedElsewhere', { port }) } : null;
+        },
         lists,
         vhosts,
         dpSessions: sessionsView,

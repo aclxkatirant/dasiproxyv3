@@ -3,26 +3,31 @@
 // Dashboard HTTP server: static UI plus the admin JSON API.
 // Every /api route except session/login needs a valid session cookie, and
 // every state-changing route also needs the session's CSRF token.
+//
+// Routes and who may call them are declared in routes.js. This file
+// authenticates, authorizes from that table and dispatches:
+//   public, account   handlers below (login, password, 2FA)
+//   workspace         handlers.js, built per workspace from a bundle
+//   manage            management.js (workspaces, users, members)
 
 const http = require('http');
-const os = require('os');
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
 const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
-const { normalizeTarget } = require('../security/bans');
 const { safeEqual } = require('../sessions/api');
-const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
-const { ValidationError, SECRET_KEYS } = require('../config/settings');
-const { scopeFor, scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
-const { redactUrl } = require('../integrations/webhooks');
-const ascode = require('../config/ascode');
+const { RuleError } = require('../rules/schema');
+const { ValidationError } = require('../config/settings');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
 const { HttpError, readBody } = require('./http');
 const { createHandlers } = require('./handlers');
-const { OWNER_USER } = require('../workspaces/ids');
+const { defaultBundle, workspaceBundle } = require('./bundles');
+const { createManagement } = require('./management');
+const { resolve, pathKnown } = require('./routes');
+const { OWNER_USER, DEFAULT_WORKSPACE, isWorkspaceId } = require('../workspaces/ids');
+const { roleAtLeast } = require('../workspaces/registry');
 
 // Multi-user API: answers 404 while multiUser.enabled is false.
 const MULTI_USER_PREFIXES = ['/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/v1/me'];
@@ -34,53 +39,13 @@ const ACCOUNT_ROUTES = new Set(['POST /api/logout', 'POST /api/password', 'POST 
 const PASSWORD_CHANGE_ROUTES = new Set(['POST /api/logout', 'POST /api/password', 'GET /api/v1/me']);
 const LOOPBACK = new Set(['127.0.0.1', '::1']);
 
-// Admin actions written to the audit log, by route.
-const AUDIT_EVENTS = {
-    'POST /api/login': 'auth.login',
-    'POST /api/logout': 'auth.logout',
-    'POST /api/password': 'auth.password.changed',
-    'POST /api/2fa/enable': 'auth.2fa.enabled',
-    'POST /api/2fa/disable': 'auth.2fa.disabled',
-    'POST /api/config': 'config.updated',
-    'POST /api/whitelist/add': 'whitelist.added',
-    'POST /api/whitelist/delete': 'whitelist.removed',
-    'POST /api/vhosts/add': 'vhost.added',
-    'POST /api/vhosts/delete': 'vhost.removed',
-    'POST /api/dpsession/key': 'dpsession.key.rotated',
-    'POST /api/sessions/ban': 'ban.created',
-    'POST /api/sessions/unban': 'ban.removed',
-    'POST /api/bans/add': 'ban.created',
-    'POST /api/bans/remove': 'ban.removed',
-    'POST /api/reload': 'config.reloaded',
-    'POST /api/v1/score/reset': 'score.reset',
-    'POST /api/v1/attack': 'attack.override',
-    'POST /api/v1/routes/upstreams': 'vhost.upstreams',
-    'POST /api/v1/routes/canary': 'vhost.canary',
-    'POST /api/v1/cache/purge': 'cache.purged',
-    'POST /api/v1/workers/restart': 'workers.restarted',
-    'POST /api/v1/certs': 'certs.imported',
-    'POST /api/v1/tokens': 'tokens.created',
-    'POST /api/setup': 'setup.completed',
-    'POST /api/v1/config/apply': 'config.applied',
-    'POST /api/v1/tokens/revoke': 'tokens.revoked',
-    'POST /api/v1/cloudflare/bans/sync': 'cloudflare.banSync',
-    'POST /api/v1/cloudflare/dns/sync': 'cloudflare.dnsSync',
-    'POST /api/v1/notify/test': 'notify.tested',
-    'POST /api/v1/certs/delete': 'certs.deleted',
-    'POST /api/v1/certs/origin-pull-ca': 'certs.originPullCa',
-    'POST /api/v1/certs/acme': 'certs.acmeRequested',
-    'POST /api/v1/rules': 'rule.created',
-    'POST /api/v1/rules/update': 'rule.updated',
-    'POST /api/v1/rules/delete': 'rule.deleted',
-    'POST /api/v1/rules/toggle': 'rule.toggled',
-    'POST /api/v1/rules/reorder': 'rule.reordered',
-    'POST /api/v1/rules/rollback': 'rule.rolledBack',
-};
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix', 'username', 'role', 'status', 'name', 'workspaceId'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };
+    // The name of a secret, never its value.
+    if (key === 'POST /api/v1/secrets') return { name: String(body.name || '').slice(0, 60) };
     const out = {};
     for (const f of AUDIT_FIELDS) if (body[f] !== undefined) out[f] = typeof body[f] === 'string' ? body[f].slice(0, 200) : body[f];
     return Object.keys(out).length ? out : null;
@@ -378,10 +343,6 @@ function createDashboardServer(deps) {
     };
 
     const routes = {
-        'GET /api/v1/me': ({ session, token }) => {
-            if (token) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
-            return me(session);
-        },
         'POST /api/logout': ({ req, res, session }) => {
             auth.destroySession(session);
             res.setHeader('Set-Cookie', auth.clearCookieHeader({ secure: secureCookie(req) }));
@@ -431,9 +392,36 @@ function createDashboardServer(deps) {
         },
 
     };
+
     // Everything that works on a workspace's data lives in handlers.js and
-    // is built per bundle; this is the default workspace's (the platform's).
-    Object.assign(routes, createHandlers({ ...deps, isDefault: true, platform: true }, { log }));
+    // is built once per workspace, from a bundle that holds that workspace's
+    // stores and nothing else.
+    const defaultHandlers = createHandlers(defaultBundle(deps), { log });
+    const built = new Map(); // workspace id -> { rt, handlers }
+    function handlersFor(workspaceId, rt) {
+        if (!rt) return defaultHandlers;
+        let b = built.get(workspaceId);
+        // A workspace that was deleted and made again is a new runtime.
+        if (!b || b.rt !== rt) {
+            b = { rt, handlers: createHandlers(workspaceBundle(rt, deps), { log }) };
+            built.set(workspaceId, b);
+            for (const id of built.keys()) if (!deps.workspaces.get(id)) built.delete(id);
+        }
+        return b.handlers;
+    }
+    const management = registry && deps.workspaces ? createManagement(deps, { me, secureCookie }) : {};
+
+    // Platform-owner access to another workspace: appended to that
+    // workspace's admin access log (shown to its owner) and to the platform
+    // audit log. Nothing in the API can edit or delete these entries.
+    function recordAdminAccess(rt, ip, entry, url) {
+        const query = url.search ? url.search.slice(0, 200) : undefined;
+        const p = entry.wsPath || entry.path.replace('/api/v1/workspaces/{id}', '') || '/';
+        const actor = registry.getUser(OWNER_USER).username;
+        rt.adminAccess.record('admin.access', ip, { actor, method: entry.method, path: p, ...(query ? { query } : {}) });
+        deps.audit.record('admin.access', ip, { workspace: rt.id, method: entry.method, path: p });
+        if (deps.onAdminAccess) deps.onAdminAccess(rt, { actor, method: entry.method, path: p, query });
+    }
 
     // Who is signed in and which workspaces they may open. A user sees only
     // their own workspaces; the platform owner sees all of them.
@@ -498,11 +486,8 @@ function createDashboardServer(deps) {
         const key = `${req.method} ${pathname}`;
         // While multi-user mode is off its API does not exist.
         if (isMultiUserPath(pathname) && !multiUserOn()) return send(res, 404, { error: t('errors.notFound'), code: 'notFound' });
-        // Bearer API token; verified on every request (cheap), used only when
-        // there is no session.
-        const verified = deps.tokens ? deps.tokens.verify(req.headers.authorization) : null;
-        const token = session ? null : verified;
-        const ctx = { req, res, url, ip, session, token, recheck: () => Boolean(sessionOf(req)) };
+        const found = resolve(req.method, pathname);
+        let rt = null;
 
         try {
             if (req.method !== 'GET' && req.method !== 'HEAD' && !originAllowed(req)) {
@@ -513,31 +498,93 @@ function createDashboardServer(deps) {
             if (config.maintenanceMode && !lists.isWhitelisted(ip) && !session && key !== 'POST /api/login' && key !== 'GET /api/session') {
                 throw new HttpError(503, 'maintenance', t('errors.maintenance'));
             }
+            if (!found) {
+                const known = pathKnown(pathname);
+                throw new HttpError(known ? 405 : 404, known ? 'method' : 'notFound', t('errors.notFound'));
+            }
+            const { entry, scoped } = found;
 
-            let handler = publicRoutes[key];
-            if (!handler) {
-                handler = routes[key];
-                if (!handler) {
-                    const known = [...Object.keys(routes), ...Object.keys(publicRoutes)].some((k) => k.endsWith(` ${pathname}`));
-                    throw new HttpError(known ? 405 : 404, known ? 'method' : 'notFound', t('errors.notFound'));
-                }
+            // The workspace this request works on: the one named in the path,
+            // or the default one (the platform owner's) on the legacy paths.
+            const workspaceId = scoped ? found.workspaceId : entry.level === 'workspace' || entry.level === 'platform' ? DEFAULT_WORKSPACE : null;
+            const exists = !scoped || (isWorkspaceId(workspaceId) && Boolean(registry && registry.getWorkspace(workspaceId)));
+            if (scoped && exists && workspaceId !== DEFAULT_WORKSPACE) rt = deps.workspaces.get(workspaceId);
+
+            // A Bearer token is checked against the token store of the
+            // addressed workspace only, so a token of one workspace is not a
+            // token anywhere else. Used only when there is no session.
+            const tokenStore = scoped && workspaceId !== DEFAULT_WORKSPACE ? (rt ? rt.tokens : null) : deps.tokens;
+            const token = session || !tokenStore ? null : tokenStore.verify(req.headers.authorization);
+
+            let role = null;
+            if (entry.level !== 'public') {
+                const personal = entry.level === 'account' || entry.role === 'account';
                 if (token) {
-                    // Tokens send no cookies, so CSRF does not apply; the scope does.
-                    if (!deps.tokens.allows(token, scopeFor(key))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+                    // Tokens send no cookies, so CSRF does not apply; scope and role do.
+                    if (personal || entry.level === 'manage' || entry.scope === null || !tokenStore.allows(token, entry.scope)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+                    role = workspaceId === DEFAULT_WORKSPACE ? 'platform' : ['viewer', 'editor', 'owner'].includes(token.role) ? token.role : 'viewer';
                 } else {
                     if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
                     if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
                         throw new HttpError(403, 'csrf', t('errors.csrf'));
                     }
                     if (session.mustChangePassword && !PASSWORD_CHANGE_ROUTES.has(key)) throw new HttpError(403, 'auth.passwordChangeRequired', t('errors.password_changeRequired'));
+                    role = personal ? 'account' : session.userId === OWNER_USER ? 'platform' : workspaceId && exists ? registry.roleOf(session.userId, workspaceId) : null;
+                }
+                if (!personal) {
+                    // A workspace that does not exist and one the caller is not a
+                    // member of answer the same way.
+                    if (scoped && (!exists || !role || (workspaceId !== DEFAULT_WORKSPACE && !rt))) throw new HttpError(404, 'workspace.notFound', t('errors.workspace_notFound'));
                     // The legacy paths are the platform owner's (default workspace and platform).
-                    if (session.userId !== OWNER_USER && !ACCOUNT_ROUTES.has(key)) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
+                    if (!roleAtLeast(role, entry.role || 'platform')) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
+                    // A suspended workspace is read-only for its members.
+                    if (rt && rt.suspended() && role !== 'platform' && req.method !== 'GET') throw new HttpError(403, 'workspace.suspended', t('errors.workspace_suspended'));
                 }
             }
+
+            const handler =
+                entry.level === 'public' ? publicRoutes[entry.key] : entry.level === 'account' ? routes[entry.key] : entry.level === 'manage' ? management[entry.key] : handlersFor(workspaceId, rt)[entry.key];
+            if (!handler) throw new HttpError(404, 'notFound', t('errors.notFound'));
+
+            const isOwnerSession = Boolean(session) && session.userId === OWNER_USER;
+            const ctx = {
+                req,
+                res,
+                url,
+                ip,
+                session,
+                token,
+                role,
+                workspaceId,
+                rt,
+                // Where traffic goes is the platform owner's call, unless the
+                // hidden workspaces.usersMayEditUpstreams flag is on.
+                canEditUpstreams: role === 'platform' ? 'platform' : Boolean(cfg().workspaces && cfg().workspaces.usersMayEditUpstreams === true && roleAtLeast(role, 'editor')),
+                // Long-lived streams ask again before every push.
+                recheck() {
+                    if (token) return Boolean(tokenStore.verify(req.headers.authorization));
+                    const s = sessionOf(req);
+                    if (!s) return false;
+                    if (s.userId === OWNER_USER) return true;
+                    return Boolean(workspaceId) && roleAtLeast(registry.roleOf(s.userId, workspaceId), entry.role || 'platform') && Boolean(deps.workspaces.get(workspaceId));
+                },
+            };
+            // Decision 1: every time the platform owner opens another
+            // workspace it is written down where that workspace's owner sees it.
+            if (rt && isOwnerSession && entry.key !== 'GET /api/v1/workspaces/{id}/admin-access') recordAdminAccess(rt, ip, entry, url);
+
             const result = await handler(ctx);
-            const event = AUDIT_EVENTS[key];
-            if (event && deps.audit) deps.audit.record(event, ip, token ? { ...(auditDetail(key, req.parsedBody) || {}), token: token.id } : auditDetail(key, req.parsedBody));
-            if (event && deps.onEvent) deps.onEvent(event, { ip, ...(auditDetail(key, req.parsedBody) || {}) });
+            if (entry.audit) {
+                const detail = auditDetail(entry.key, req.parsedBody) || {};
+                const who = token ? { token: token.id } : session && session.userId !== OWNER_USER ? { user: registry.getUser(session.userId).username } : {};
+                // A workspace's own changes go to its audit log; everything else
+                // to the platform's, with the workspace it was about.
+                const own = rt && entry.level === 'workspace';
+                const full = { ...detail, ...who, ...(!own && scoped ? { workspace: workspaceId } : {}) };
+                (own ? rt.audit : deps.audit).record(entry.audit, ip, Object.keys(full).length ? full : null);
+                if (own && rt.onEvent) rt.onEvent(entry.audit, { ip, ...detail });
+                else if (!own && deps.onEvent) deps.onEvent(entry.audit, { ip, ...detail });
+            }
             if (!res.headersSent) send(res, 200, result);
         } catch (err) {
             if (key === 'POST /api/login' && deps.audit && err.code !== 'auth.locked') deps.audit.recordFailure(ip, err.code || 'error');

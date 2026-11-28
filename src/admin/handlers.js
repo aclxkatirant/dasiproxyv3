@@ -22,6 +22,11 @@ const { redactUrl } = require('../integrations/webhooks');
 const ascode = require('../config/ascode');
 const { HttpError, readBody } = require('./http');
 
+// Route options that decide where traffic goes: the platform owner's.
+const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'priority', 'maxConcurrent'];
+// Route options a workspace editor may change.
+const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'frameOptions', 'timeoutMs', 'wsIdleMs', 'maxBodyBytes', 'honeypot', 'microcache', 'compress', 'maintenance'];
+
 function createHandlers(b, shared) {
     const { log } = shared;
     const cfg = () => b.settings.get();
@@ -51,18 +56,30 @@ function createHandlers(b, shared) {
         }
     }
 
+    // Applies a settings patch with the caller's role. A workspace store
+    // refuses keys above the role and values above the quota.
+    function updateSettings(patch, role) {
+        try {
+            return b.settings.update(patch, { role });
+        } catch (e) {
+            if (e && e.forbidden) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
+            if (e && e.quota) throw new HttpError(409, 'workspace.quota', t('errors.workspace_quota'));
+            throw e;
+        }
+    }
+    // The Cloudflare client for a domain: a workspace picks the zone the
+    // domain lives in; the platform has one zone.
+    const cfFor = (domain) => (b.cloudflareFor ? b.cloudflareFor(domain) : b.cloudflare);
+
     const routes = {
         'GET /api/status': () => {
             const m = b.metrics.snapshot();
             return {
             version: b.version,
-            dashboardPort: b.getDashboardPort ? b.getDashboardPort() : null,
-            uptime: Math.floor(process.uptime()),
-            totalMemory: os.totalmem(),
-            freeMemory: os.freemem(),
-            loadAvg: os.loadavg(),
-            cpus: os.cpus().length,
-            connections: m.connections,
+            // Facts about the machine and the listener are the platform's.
+            ...(b.platform
+                ? { dashboardPort: b.getDashboardPort ? b.getDashboardPort() : null, uptime: Math.floor(process.uptime()), totalMemory: os.totalmem(), freeMemory: os.freemem(), loadAvg: os.loadavg(), cpus: os.cpus().length, connections: m.connections }
+                : {}),
             sessions: b.dpSessions.size(),
             totalRequests: m.totals.requests,
             aiBotBlocks: m.blockReasons['bot.blocked'] || 0,
@@ -102,7 +119,7 @@ function createHandlers(b, shared) {
                 headers: { host, 'user-agent': str(body.userAgent, 1024) || '' },
                 socket: { remoteAddress: ip },
             };
-            const d = b.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, workspace: null });
+            const d = b.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true } });
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
         },
         'GET /api/metrics/history': ({ url }) => {
@@ -112,26 +129,28 @@ function createHandlers(b, shared) {
         },
 
         'GET /api/config': ({ token }) => (token && !token.scopes.includes('admin') ? redactSettings(b.settings.publicView()) : b.settings.publicView()),
-        'POST /api/config': async ({ req, token }) => {
+        'POST /api/config': async ({ req, token, role }) => {
             const body = await readBody(req);
             // Secrets and sensitive settings only with a session or an admin token.
             if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k) || ADMIN_SETTINGS.has(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
-            const changed = b.settings.update(body);
-            log.info('[CONFIG] updated via dashboard:', changed.join(', '));
+            // In a workspace an editor may change the day-to-day settings only
+            // (the workspace settings store checks each key against the role).
+            const changed = updateSettings(body, role);
+            log.info('[CONFIG] updated via dashboard:', changed.join(', '), b.isDefault ? '' : b.id);
             return { success: true, config: b.settings.publicView() };
         },
 
         'GET /api/whitelist': () => cfg().ipWhitelist,
-        'POST /api/whitelist/add': async ({ req }) => {
+        'POST /api/whitelist/add': async ({ req, role }) => {
             const ip = normalizeTarget((await readBody(req)).ip);
             if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
-            b.settings.update({ ipWhitelist: [...cfg().ipWhitelist, ip] });
+            updateSettings({ ipWhitelist: [...cfg().ipWhitelist, ip] }, role);
             return { success: true, whitelist: cfg().ipWhitelist };
         },
-        'POST /api/whitelist/delete': async ({ req }) => {
+        'POST /api/whitelist/delete': async ({ req, role }) => {
             const ip = normalizeTarget((await readBody(req)).ip);
             if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
-            b.settings.update({ ipWhitelist: cfg().ipWhitelist.filter((x) => x !== ip) });
+            updateSettings({ ipWhitelist: cfg().ipWhitelist.filter((x) => x !== ip) }, role);
             return { success: true, whitelist: cfg().ipWhitelist };
         },
 
@@ -201,7 +220,8 @@ function createHandlers(b, shared) {
             const id = String(body.id);
             if (id.startsWith('builtin:')) {
                 const patch = builtinPatch(id, body);
-                if (!patch) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
+                // The built-in packs are the platform's; a workspace cannot switch them.
+                if (!patch || !b.isDefault) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
                 b.settings.update(patch);
             } else {
                 const current = b.ruleStore.get().rules.find((r) => r.id === id);
@@ -239,7 +259,7 @@ function createHandlers(b, shared) {
             if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
             const fake = { url, method, headers: cleanHeaders(r.headers, host), socket: { remoteAddress: ip } };
             const matched = [];
-            const d = b.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched, workspace: null });
+            const d = b.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched });
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace, matched };
         },
         // Replay recent traffic (summaries only) against a candidate set.
@@ -255,8 +275,8 @@ function createHandlers(b, shared) {
             for (const s of list) {
                 const fake = { url: s.url, method: s.method, headers: s.headers, socket: {} };
                 const matched = [];
-                const now = b.pipeline.evaluate(fake, { dryRun: true, client: s.client, workspace: null });
-                const then = b.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched, workspace: null });
+                const now = b.evaluate(fake, { dryRun: true, client: s.client });
+                const then = b.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched });
                 baseline[now.action]++;
                 final[then.action]++;
                 if (now.action !== then.action || now.status !== then.status) changed++;
@@ -315,12 +335,15 @@ function createHandlers(b, shared) {
                     .map(([host, r]) => [host, { balance: r.options.balance || 'round-robin', canary: r.canary ? { label: r.canary.upstream.label, percent: r.canary.percent, stickyBy: r.canary.stickyBy } : null, upstreams: b.balancer.snapshot(r) }])
             ),
         // Replace the upstream settings of a route.
-        'POST /api/v1/routes/upstreams': async ({ req }) => {
+        'POST /api/v1/routes/upstreams': async ({ req, canEditUpstreams }) => {
             const body = await readBody(req);
             const current = b.vhosts.get(String(body.domain || '').toLowerCase());
             if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            // Where traffic goes is the platform owner's decision; members
+            // may only change what is inside the route (cache, compression).
+            if (!canEditUpstreams && UPSTREAM_KEYS.some((k) => body[k] !== undefined)) throw new HttpError(403, 'vhost.upstreams.forbidden', t('errors.upstreamsForbidden'));
             const options = { ...current.options };
-            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress', 'priority', 'maxConcurrent']) {
+            for (const k of [...UPSTREAM_KEYS, 'microcache', 'compress']) {
                 // null removes a key; that is how a switch returns to its default.
                 if (body[k] === null) delete options[k];
                 else if (body[k] !== undefined) options[k] = body[k];
@@ -331,19 +354,44 @@ function createHandlers(b, shared) {
             return { success: true, vhosts: b.vhosts.toJSON() };
         },
         // Microcache statistics and purge (by route, optionally by path prefix).
-        'GET /api/v1/cache': () => b.microcache.stats(),
+        'GET /api/v1/cache': () => b.cacheStats(),
         'GET /api/v1/atr': () => b.atr.status(),
         // Config as code (src/config/ascode.js).
+        // One secret of this workspace: set, rotate (send the new value) or
+        // remove (empty value). The value is never returned or logged.
+        'POST /api/v1/secrets': async ({ req, role }) => {
+            const body = await readBody(req);
+            const name = String(body.name || '');
+            if (!(b.secretKeys || []).includes(name) || typeof body.value !== 'string') throw new HttpError(400, 'secret.invalid', t('errors.secret_invalid'));
+            updateSettings({ [name]: body.value }, role);
+            return { success: true, secrets: b.settings.publicView().secrets };
+        },
+        // Prometheus text for this workspace only (workspace tokens).
+        'GET /api/v1/metrics/prometheus': ({ res }) => {
+            res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end(b.prometheusText());
+        },
         'GET /api/v1/config/export': ({ token }) => {
+            if (b.ascode) return b.ascode.exportDoc();
             const doc = ascode.exportDoc({ settings: b.settings, vhostsFile: b.vhostsFile, ruleStore: b.ruleStore });
             return token && !token.scopes.includes('admin') ? { ...doc, settings: redactSettings(doc.settings) } : doc;
         },
         'POST /api/v1/config/validate': async ({ req }) => {
+            if (b.ascode) {
+                const r = b.ascode.validate((await readBody(req)).doc);
+                return { ok: r.ok, errors: r.errors };
+            }
             const { errors, ok } = ascode.validateDoc((await readBody(req)).doc, { ruleStore: b.ruleStore });
             return { ok, errors };
         },
-        'POST /api/v1/config/apply': async ({ req, token }) => {
+        'POST /api/v1/config/apply': async ({ req, token, ip, canEditUpstreams }) => {
             const body = await readBody(req);
+            if (b.ascode) {
+                // A workspace document: routes and targets only for the platform owner.
+                const check = b.ascode.validate(body.doc);
+                if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
+                return b.ascode.apply(check.clean, { platform: canEditUpstreams === 'platform', dryRun: body.dryRun === true, author: token ? 'api' : `admin@${ip}` });
+            }
             if (token) for (const sc of scopesForDoc(body.doc)) if (!b.tokens.allows(token, sc)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
             const check = ascode.validateDoc(body.doc, { ruleStore: b.ruleStore });
             if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
@@ -360,7 +408,7 @@ function createHandlers(b, shared) {
         'POST /api/v1/tokens': async ({ req }) => {
             const body = await readBody(req);
             try {
-                return { success: true, ...b.tokens.create({ name: body.name, scopes: body.scopes, expiresDays: body.expiresDays }) };
+                return { success: true, ...b.tokens.create({ name: body.name, scopes: body.scopes, expiresDays: body.expiresDays, ...(b.isDefault ? {} : { role: body.role === undefined ? 'viewer' : body.role }) }) };
             } catch (e) {
                 if (typeof e.code === 'string' && e.code.startsWith('tokens.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
                 throw e;
@@ -387,14 +435,14 @@ function createHandlers(b, shared) {
         'GET /api/v1/cloudflare/dns': async () => {
             const domains = [...b.vhosts.entries()].map(([d]) => d).slice(0, 200);
             const out = [];
-            for (const d of domains) out.push(await b.cloudflare.dnsStatus(d));
+            for (const d of domains) out.push(await cfFor(d).dnsStatus(d));
             return { routes: out };
         },
         'POST /api/v1/cloudflare/dns/sync': async ({ req }) => {
             const body = await readBody(req);
             const domain = String(body.domain || '').toLowerCase();
             if (!b.vhosts.get(domain)) throw new HttpError(404, 'vhost.notFound', t('errors.vhostNotFound'));
-            return { domain, result: await b.cloudflare.ensureRecords(domain), status: await b.cloudflare.dnsStatus(domain) };
+            return { domain, result: await cfFor(domain).ensureRecords(domain), status: await cfFor(domain).dnsStatus(domain) };
         },
         // Notification center.
         'GET /api/v1/notify': () => b.notifier.status(),
@@ -451,10 +499,32 @@ function createHandlers(b, shared) {
             const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
             const prefix = typeof body.prefix === 'string' && body.prefix.startsWith('/') && body.prefix.length <= 512 ? body.prefix : null;
             if (body.prefix !== undefined && body.prefix !== '' && !prefix) throw new HttpError(400, 'cache.prefix', t('errors.cachePrefix'));
-            return { success: true, removed: b.microcache.purge(host, prefix) };
+            // Only hosts of this workspace; another workspace's host does not exist here.
+            if (host && !b.vhosts.get(host)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            return { success: true, removed: b.cachePurge(host, prefix) };
         },
         // Canary: promote makes it the only primary; abort removes it.
-        'POST /api/v1/routes/canary': async ({ req }) => {
+        // Options inside a route that a workspace editor may change. The
+        // target, the upstream list and the dasiiATR class are not among them.
+        'POST /api/v1/routes/options': async ({ req }) => {
+            const body = await readBody(req);
+            const current = b.vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            if (!body.options || typeof body.options !== 'object' || Array.isArray(body.options)) throw new HttpError(400, 'vhost.options', t('errors.routeOptionsInvalid'));
+            const options = { ...current.options };
+            for (const k of Object.keys(body.options)) {
+                if (!MEMBER_OPTION_KEYS.includes(k)) throw new HttpError(400, 'vhost.options', t('errors.routeOptionsInvalid'));
+                if (body.options[k] === null) delete options[k];
+                else options[k] = body.options[k];
+            }
+            const r = b.vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.options', t('errors.routeOptionsInvalid'));
+            b.vhosts.save();
+            if (b.onRoutesChanged) b.onRoutesChanged();
+            return { success: true, vhosts: b.vhosts.toJSON() };
+        },
+        'POST /api/v1/routes/canary': async ({ req, canEditUpstreams }) => {
+            if (!canEditUpstreams) throw new HttpError(403, 'vhost.upstreams.forbidden', t('errors.upstreamsForbidden'));
             const body = await readBody(req);
             const current = b.vhosts.get(String(body.domain || '').toLowerCase());
             if (!current || !current.options.canary) throw new HttpError(404, 'vhost.canary', t('errors.canaryNotFound'));
@@ -472,19 +542,20 @@ function createHandlers(b, shared) {
         'POST /api/vhosts/add': async ({ req }) => {
             const body = await readBody(req);
             if (!body.domain || body.port === undefined) throw new HttpError(400, 'vhost.required', t('errors.domainRequired'));
-            const result = b.vhosts.set(body.domain, body.port);
+            const result = b.setRoute(body.domain, body.port);
             if (!result.ok) {
                 if (result.error === 'port') throw new HttpError(400, 'vhost.port', t('errors.portInvalid'));
+                // A host name belongs to one workspace.
+                if (result.error === 'taken') throw new HttpError(409, 'vhost.taken', t('errors.domainTaken', { domain: String(body.domain).slice(0, 253) }));
+                if (result.error === 'quota') throw new HttpError(409, 'workspace.quota', t('errors.workspace_quota'));
                 throw new HttpError(400, 'vhost.domain', t('errors.domainInvalid', { domain: String(body.domain) }));
             }
-            b.vhosts.save();
             if (b.onVhostAdded) b.onVhostAdded(result.host);
-            return { success: true, vhosts: b.vhosts.toJSON() };
+            return { success: true, vhosts: b.vhosts.toJSON(), ...(result.warning ? { warning: result.warning } : {}) };
         },
         'POST /api/vhosts/delete': async ({ req }) => {
             const body = await readBody(req);
-            if (!b.vhosts.remove(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
-            b.vhosts.save();
+            if (!b.removeRoute(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
             if (b.onVhostRemoved) b.onVhostRemoved(String(body.domain).toLowerCase());
             return { success: true, vhosts: b.vhosts.toJSON() };
         },
@@ -593,15 +664,15 @@ function createHandlers(b, shared) {
         return {
             time: Date.now(),
             metrics: m,
-            memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() },
-            loadAvg: os.loadavg(),
+            ...(b.platform ? { memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() }, loadAvg: os.loadavg() } : {}),
             sessions: b.dpSessions.size(),
             bans: b.lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: b.health ? b.health.snapshot() : {},
-            workers: b.workers ? b.workers.status() : null,
-            atr: b.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(b.atr.status()) : null,
-            attack: b.attack ? { state: b.attack.status().state, active: b.attack.active(), override: b.attack.status().override, since: b.attack.status().since } : null,
+            workers: b.platform && b.workers ? b.workers.status() : null,
+            atr: b.platform && b.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(b.atr.status()) : null,
+            // The attack state is one for the platform; a workspace sees the state, not who set it.
+            attack: b.attack ? { state: b.attack.status().state, active: b.attack.active(), override: b.platform ? b.attack.status().override : null, since: b.attack.status().since } : null,
             recentBlocks: b.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
                 time: d.time,
@@ -617,8 +688,7 @@ function createHandlers(b, shared) {
     function summary() {
         return {
             version: b.version,
-            uptime: Math.floor(process.uptime()),
-            cpus: os.cpus().length,
+            ...(b.platform ? { uptime: Math.floor(process.uptime()), cpus: os.cpus().length } : {}),
             config: b.settings.publicView(),
             vhosts: b.vhosts.toJSON(),
             whitelist: cfg().ipWhitelist,
@@ -630,6 +700,8 @@ function createHandlers(b, shared) {
     // Security posture checks (v3 feature 18). Each check has a stable id;
     // the UI maps ids to Turkish text and guidance.
     function posture() {
+        // A workspace has its own, smaller list (secrets, 2FA, certificates).
+        if (b.posture) return b.posture();
         const c = cfg();
         const loop = ['127.0.0.1', '::1', 'localhost'].includes(String(c.dashboardHost));
         const nodeMajor = Number(process.versions.node.split('.')[0]);
@@ -663,4 +735,4 @@ function createHandlers(b, shared) {
     return routes;
 }
 
-module.exports = { createHandlers };
+module.exports = { createHandlers, UPSTREAM_KEYS, MEMBER_OPTION_KEYS };

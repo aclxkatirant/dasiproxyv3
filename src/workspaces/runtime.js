@@ -15,7 +15,7 @@
 // the stores src/app.js has always had.
 
 const fs = require('fs');
-const { buildBlockList, contains } = require('../security/ip');
+const { buildBlockList, contains, subnetKey } = require('../security/ip');
 const { createVhostStore, normalizeHost } = require('../config/vhosts');
 const { createBanStore } = require('../security/bans');
 const { createRateLimiter } = require('../security/ratelimit');
@@ -240,11 +240,14 @@ function createWorkspaces({
                 for (let i = 1; i <= Math.min(n, sampleCount); i++) out.push(samples[(sampleNext - i + SAMPLE_MAX) % SAMPLE_MAX]);
                 return out;
             },
+            // Keyed like the threat score table: IPv4 address or IPv6 /64.
             sawClient(ip) {
-                if (!seen.has(ip) && seen.size >= SEEN_MAX) seen.delete(seen.keys().next().value);
-                seen.set(ip, now());
+                const key = subnetKey(ip);
+                if (!seen.has(key) && seen.size >= SEEN_MAX) seen.delete(seen.keys().next().value);
+                seen.set(key, now());
             },
-            hasSeen: (ip) => seen.has(ip),
+            hasSeen: (ip) => seen.has(subnetKey(ip)),
+            hasSeenKey: (key) => seen.has(key),
             seenClients: () => [...seen.keys()],
             logRequest(ip, method, host, url, sessionId) {
                 accessLog.write(`[SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}`);

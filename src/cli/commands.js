@@ -19,6 +19,7 @@ const { version } = require('../../package.json');
 const { migrateWorkspaces } = require('../workspaces/migrate');
 const { createRegistry } = require('../workspaces/registry');
 const { createRepository } = require('../workspaces/repository');
+const { generatePassword } = require('../workspaces/accounts');
 
 const quiet = createLogger({ silent: true });
 
@@ -76,37 +77,132 @@ async function status(dataDir) {
     };
 }
 
-function addRoute(dataDir, domain, port) {
-    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+// ---- workspaces (--workspace <id|slug> on the commands below) ----
+// The files of one workspace, found through the repository layer. Without a
+// name it is the default workspace (the v3.1 files).
+function scope(dataDir, workspace) {
+    const registry = createRegistry({ dataDir, log: quiet });
+    registry.load();
+    const repo = createRepository({ dataDir });
+    const ws = workspace === undefined || workspace === null || workspace === '' ? registry.getWorkspace('default') : registry.findWorkspace(String(workspace));
+    if (!ws) throw Object.assign(new Error('workspace.notFound'), { code: 'workspace.notFound' });
+    const ctx = repo.context(ws.id);
+    return { registry, repo, ws, ctx, routesFile: repo.file(ctx, 'routes'), bansFile: repo.file(ctx, 'bans') };
+}
+
+function routeStore(file) {
+    const store = createVhostStore({ file, log: quiet });
     store.load();
+    return store;
+}
+
+// The workspace that already has this host, or null.
+function hostOwner(sc, host) {
+    for (const w of sc.registry.listWorkspaces()) {
+        if (w.id === sc.ws.id) continue;
+        const f = sc.repo.file(sc.repo.context(w.id), 'routes');
+        if (fs.existsSync(f) && routeStore(f).get(host)) return w.id;
+    }
+    return null;
+}
+
+function addRoute(dataDir, domain, port, { workspace } = {}) {
+    const sc = scope(dataDir, workspace);
+    if (!sc.ctx.isDefault) sc.repo.ensure(sc.ctx);
+    const store = routeStore(sc.routesFile);
     const r = store.set(domain, port);
     if (!r.ok) return r;
+    // A host name belongs to one workspace.
+    if (hostOwner(sc, r.host)) return { ok: false, error: 'taken' };
+    if (!store.get(r.host) || store.size() > sc.ws.quotas.maxRoutes) return { ok: false, error: 'quota' };
     store.save();
     return r;
 }
 
-function removeRoute(dataDir, domain) {
-    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
-    store.load();
+function removeRoute(dataDir, domain, { workspace } = {}) {
+    const store = routeStore(scope(dataDir, workspace).routesFile);
     const ok = store.remove(domain);
     if (ok) store.save();
     return ok;
 }
 
-async function ban(dataDir, target, { minutes = 0, reason = 'manual' } = {}) {
-    const store = createBanStore({ file: path.join(dataDir, 'blacklist.json'), log: quiet });
+async function ban(dataDir, target, { minutes = 0, reason = 'manual', workspace } = {}) {
+    const sc = scope(dataDir, workspace);
+    if (!sc.ctx.isDefault) sc.repo.ensure(sc.ctx);
+    const store = createBanStore({ file: sc.bansFile, log: quiet });
     store.load();
     const entry = store.ban(target, { source: 'manual', reason, durationMs: minutes > 0 ? minutes * 60000 : null });
     await store.flush();
     return entry;
 }
 
-async function unban(dataDir, target) {
-    const store = createBanStore({ file: path.join(dataDir, 'blacklist.json'), log: quiet });
+async function unban(dataDir, target, { workspace } = {}) {
+    const store = createBanStore({ file: scope(dataDir, workspace).bansFile, log: quiet });
     store.load();
     const ok = store.remove(target);
     await store.flush();
     return ok;
+}
+
+function workspaceCreate(dataDir, name) {
+    const sc = scope(dataDir);
+    migrateWorkspaces(dataDir, { settings: settingsFor(dataDir) });
+    sc.registry.load();
+    const ws = sc.registry.createWorkspace({ name });
+    sc.repo.ensure(sc.repo.context(ws.id));
+    return ws;
+}
+
+function workspaceList(dataDir) {
+    const sc = scope(dataDir);
+    return sc.registry.listWorkspaces().map((w) => {
+        const f = sc.repo.file(sc.repo.context(w.id), 'routes');
+        return { id: w.id, slug: w.slug, name: w.name, status: w.status, routes: fs.existsSync(f) ? routeStore(f).size() : 0, members: sc.registry.membersOf(w.id).length };
+    });
+}
+
+// Only an empty workspace can be deleted (move or remove its routes first).
+function workspaceDelete(dataDir, idOrSlug) {
+    const sc = scope(dataDir, idOrSlug);
+    if (sc.ctx.isDefault) throw Object.assign(new Error('workspace.default'), { code: 'workspace.default' });
+    if (fs.existsSync(sc.routesFile) && routeStore(sc.routesFile).size() > 0) throw Object.assign(new Error('workspace.hasRoutes'), { code: 'workspace.hasRoutes' });
+    sc.registry.removeWorkspace(sc.ws.id);
+    sc.repo.remove(sc.ctx);
+    return sc.ws;
+}
+
+// No browser here, so the one-time password is generated on the server
+// (crypto.randomBytes, rejection sampling) and returned to be printed once.
+function userCreate(dataDir, username, { workspace, role = 'viewer' } = {}) {
+    const sc = scope(dataDir, workspace);
+    migrateWorkspaces(dataDir, { settings: settingsFor(dataDir) });
+    sc.registry.load();
+    if (workspace !== undefined && sc.ctx.isDefault) throw Object.assign(new Error('workspace.default.members'), { code: 'workspace.default.members' });
+    const password = generatePassword();
+    const user = sc.registry.createUser({ username, passwordHash: hashPasswordSync(password), mustChangePassword: true });
+    if (workspace !== undefined) sc.registry.setMembership(user.id, sc.ws.id, role);
+    return { username: user.username, password, workspace: workspace !== undefined ? sc.ws.slug : null, role: workspace !== undefined ? role : null };
+}
+
+function userByName(sc, username) {
+    const user = sc.registry.findUser(String(username || ''));
+    if (!user) throw Object.assign(new Error('user.notFound'), { code: 'user.notFound' });
+    return user;
+}
+
+function userDisable(dataDir, username, { enable = false } = {}) {
+    const sc = scope(dataDir);
+    const user = userByName(sc, username);
+    sc.registry.setStatus(user.id, enable ? 'active' : 'disabled');
+    return { username: user.username, status: enable ? 'active' : 'disabled' };
+}
+
+function userResetPassword(dataDir, username) {
+    const sc = scope(dataDir);
+    const user = userByName(sc, username);
+    const password = generatePassword();
+    sc.registry.setPassword(user.id, hashPasswordSync(password), { mustChangePassword: true });
+    return { username: user.username, password };
 }
 
 // ---- backup / restore ----
@@ -408,4 +504,4 @@ function configApply(dataDir, file, { dryRun = false } = {}) {
     return { ...r, ...done };
 }
 
-module.exports = { multiUser, migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };
+module.exports = { workspaceCreate, workspaceList, workspaceDelete, userCreate, userDisable, userResetPassword, multiUser, migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

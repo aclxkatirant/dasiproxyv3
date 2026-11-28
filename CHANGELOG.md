@@ -12,6 +12,15 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   mode off nothing changes. `dasiiproxy multiuser enable|disable|status`;
   `dasiiproxy migrate` now also writes the workspace model
   (`workspaces.json`, `users.json`) without touching existing files.
+- Workspace API under `/api/v1/workspaces/{id}/...` with roles (owner,
+  editor, viewer), workspace- and role-scoped API tokens, management API
+  for workspaces, members and users, and the admin access trail. CLI:
+  `dasiiproxy workspace create|list|delete`, `dasiiproxy user
+  create|disable|enable|reset-password`, `--workspace` on `add`, `remove`,
+  `ban`, `unban`. `docs/openapi.yaml` is now checked against the route table
+  (`node scripts/openapi-sync.js`).
+- Route option `maintenance` (maintenance page while the route keeps its
+  target) and `POST /api/v1/routes/options`.
 - `scripts/ui-smoke.mjs`: dashboard smoke test in a headless browser (no
   dependencies).
 - Benchmark scenario `g` (dashboard polling) and `BENCH_WORKERS`.

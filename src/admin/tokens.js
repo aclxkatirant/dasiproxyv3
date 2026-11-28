@@ -70,7 +70,10 @@ function createTokenStore({ file, log, now = () => Date.now() }) {
         }
     }
 
-    function create({ name, scopes, expiresDays }) {
+    // role (workspace tokens): the most the token may do in its workspace,
+    // whatever its scopes: 'viewer', 'editor' or 'owner'.
+    function create({ name, scopes, expiresDays, role }) {
+        if (role !== undefined && !['viewer', 'editor', 'owner'].includes(role)) throw Object.assign(new Error('tokens.role'), { code: 'tokens.role' });
         const label = String(name || '').trim();
         if (!label || label.length > 64) throw Object.assign(new Error('tokens.name'), { code: 'tokens.name' });
         if (!Array.isArray(scopes) || !scopes.length || !scopes.every((s) => SCOPES.includes(s))) throw Object.assign(new Error('tokens.scopes'), { code: 'tokens.scopes' });
@@ -78,7 +81,7 @@ function createTokenStore({ file, log, now = () => Date.now() }) {
         if (tokens.length >= MAX_TOKENS) throw Object.assign(new Error('tokens.limit'), { code: 'tokens.limit' });
         const id = crypto.randomBytes(6).toString('hex');
         const secret = crypto.randomBytes(32).toString('base64url');
-        const record = { id, name: label, scopes: [...new Set(scopes)], hash: sha(secret).toString('hex'), createdAt: now(), expiresAt: expiresDays ? now() + expiresDays * 86400000 : null, lastUsedAt: null };
+        const record = { id, name: label, scopes: [...new Set(scopes)], hash: sha(secret).toString('hex'), createdAt: now(), expiresAt: expiresDays ? now() + expiresDays * 86400000 : null, lastUsedAt: null, ...(role ? { role } : {}) };
         tokens.push(record);
         writer.schedule();
         return { token: `dsp_${id}_${secret}`, record: view(record) };
@@ -113,7 +116,7 @@ function createTokenStore({ file, log, now = () => Date.now() }) {
         return tokens.length !== before;
     }
 
-    const view = (x) => ({ id: x.id, name: x.name, scopes: x.scopes, createdAt: x.createdAt, expiresAt: x.expiresAt, lastUsedAt: x.lastUsedAt, expired: x.expiresAt !== null && x.expiresAt <= now() });
+    const view = (x) => ({ id: x.id, name: x.name, scopes: x.scopes, ...(x.role ? { role: x.role } : {}), createdAt: x.createdAt, expiresAt: x.expiresAt, lastUsedAt: x.lastUsedAt, expired: x.expiresAt !== null && x.expiresAt <= now() });
     const list = () => tokens.map(view);
 
     load();

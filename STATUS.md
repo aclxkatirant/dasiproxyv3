@@ -14,10 +14,13 @@ Design: docs/workspaces.md (model, permission matrix, threat model).
 - W1: `src/workspaces/runtime.js` + `settings.js`, host index, pipeline
   scoping, quotas, scoped storage, test/workspaces-traffic.test.js.
 
+- W2: route table (`src/admin/routes.js`), per-workspace handler bundles,
+  scoped API, management API, tokens with roles, CLI, OpenAPI sync,
+  test/workspaces-api.test.js + workspaces-cli.test.js.
+
 ## Next
 
-- W2: route table + handler bundles under `/api/v1/workspaces/{id}/...`,
-  roles, users/workspaces API, CLI. W3: secrets, Cloudflare, notifications,
+- W3: secrets, Cloudflare, notifications,
   admin access trail. W4: dashboard. W5: leak suite, docs, release 3.2.0.
 
 ## Notes
