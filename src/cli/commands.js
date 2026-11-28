@@ -16,6 +16,8 @@ const { hashPasswordSync } = require('../admin/password');
 const { writeFileAtomicSync } = require('../util/atomic-write');
 const { createLogger } = require('../logging/logger');
 const { version } = require('../../package.json');
+const { migrateWorkspaces } = require('../workspaces/migrate');
+const { createRegistry } = require('../workspaces/registry');
 
 const quiet = createLogger({ silent: true });
 
@@ -252,6 +254,9 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
     }
     if (fs.existsSync(path.join(from, 'visit_stats.json'))) step('visit_stats.json', 'dropped', { reason: 'atr.removed' });
 
+    // 3.2: the workspace model (default workspace, platform owner).
+    report.workspaces = migrateWorkspaces(dataDir, { dryRun: true });
+    step('workspaces.json', report.workspaces.action, { workspaces: report.workspaces.workspaces, users: report.workspaces.users, owner: report.workspaces.owner });
     if (dryRun) return report;
 
     report.backup = createBackup(dataDir, { out: path.join(dataDir, 'backups', `before-migrate-${stamp()}.json`) }).file;
@@ -267,10 +272,27 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
     if (v2sessions !== undefined && path.resolve(from) !== path.resolve(dataDir)) {
         writeFileAtomicSync(path.join(dataDir, 'dpsessions.json'), JSON.stringify(v2sessions));
     }
+    report.workspaces = migrateWorkspaces(dataDir, { settings: settingsFor(dataDir) });
     const reportFile = path.join(dataDir, `migration-report-${stamp()}.json`);
     writeFileAtomicSync(reportFile, JSON.stringify(report, null, 2));
     report.reportFile = reportFile;
     return report;
+}
+
+// ---- multi-user mode ----
+// Switches multiUser.enabled. Enabling also writes the workspace model if it
+// is not there yet. Disabling deletes nothing: routes keep being served and
+// every file stays; only other users' logins and the multi-user API stop.
+function multiUser(dataDir, action) {
+    const settings = settingsFor(dataDir);
+    const current = settings.get().multiUser || {};
+    if (action === 'enable' || action === 'disable') {
+        if (action === 'enable') migrateWorkspaces(dataDir, { settings });
+        settings.update({ multiUser: { ...current, enabled: action === 'enable' } });
+    }
+    const registry = createRegistry({ dataDir, log: quiet, readOnly: true });
+    registry.load();
+    return { enabled: settings.get().multiUser.enabled === true, workspaces: registry.listWorkspaces().length, users: registry.listUsers().length };
 }
 
 // ---- upstreams ----
@@ -379,4 +401,4 @@ function configApply(dataDir, file, { dryRun = false } = {}) {
     return { ...r, ...done };
 }
 
-module.exports = { migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };
+module.exports = { multiUser, migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

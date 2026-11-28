@@ -20,8 +20,17 @@ const { redactUrl } = require('../integrations/webhooks');
 const ascode = require('../config/ascode');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
+const { OWNER_USER } = require('../workspaces/ids');
 
 const MAX_BODY = 64 * 1024;
+// Multi-user API: answers 404 while multiUser.enabled is false.
+const MULTI_USER_PREFIXES = ['/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/v1/me'];
+const isMultiUserPath = (p) => MULTI_USER_PREFIXES.some((x) => p === x || p.startsWith(`${x}/`));
+// What a signed-in user who is not the platform owner may call outside a
+// workspace; everything else on the legacy paths belongs to the owner.
+const ACCOUNT_ROUTES = new Set(['POST /api/logout', 'POST /api/password', 'POST /api/2fa/setup', 'POST /api/2fa/enable', 'POST /api/2fa/disable', 'GET /api/v1/me']);
+// Still allowed while a first-login password change is pending.
+const PASSWORD_CHANGE_ROUTES = new Set(['POST /api/logout', 'POST /api/password', 'GET /api/v1/me']);
 const LOOPBACK = new Set(['127.0.0.1', '::1']);
 
 // Admin actions written to the audit log, by route.
@@ -146,6 +155,33 @@ function createDashboardServer(deps) {
     const { settings, auth, lists, vhosts, dpSessions, log, metrics, logsDir, assetsDir, ipResolver } = deps;
     const cfg = () => settings.get();
     let warnedInsecure = false;
+    const registry = deps.registry;
+    const accounts = deps.accounts;
+    const multiUserOn = () => Boolean(registry && accounts && cfg().multiUser && cfg().multiUser.enabled === true);
+
+    // Password hash and TOTP secret of the signed-in user. The platform
+    // owner's live in secrets.json, as in single-user mode.
+    function credentialsOf(session) {
+        if (!session || !session.userId || session.userId === OWNER_USER) return { passwordHash: cfg().dashboardPasswordHash, totpSecret: cfg().totpSecret || null };
+        return registry.credentials(session.userId) || { passwordHash: '', totpSecret: null };
+    }
+    function storePassword(session, hash) {
+        if (session.userId === OWNER_USER) settings.setSecret('dashboardPasswordHash', hash);
+        else registry.setPassword(session.userId, hash, { mustChangePassword: false });
+    }
+    function storeTotp(session, secret) {
+        if (session.userId === OWNER_USER) settings.setSecret('totpSecret', secret);
+        else registry.setTotp(session.userId, secret);
+    }
+    // The session of this request, or null. Sessions of other users only
+    // count while multi-user mode is on and the account is active.
+    function sessionOf(req) {
+        const s = auth.getSession(req);
+        if (!s || s.userId === OWNER_USER) return s;
+        if (!multiUserOn()) return null;
+        const user = registry.getUser(s.userId);
+        return user && user.status === 'active' ? s : null;
+    }
 
     function clientIp(req) {
         return ipResolver.resolve(req).ip || 'unknown';
@@ -157,7 +193,10 @@ function createDashboardServer(deps) {
     function metricsAllowed(req) {
         const relayed = req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers.forwarded;
         if (!relayed && cfg().metricsAllowLoopback !== false && LOOPBACK.has(canonicalIp(req.socket.remoteAddress))) return true;
-        if (auth.getSession(req)) return true;
+        // /metrics covers the whole platform: a dashboard session counts only
+        // when it is the platform owner's.
+        const s = sessionOf(req);
+        if (s && s.userId === OWNER_USER) return true;
         const token = cfg().metricsToken;
         const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
         return Boolean(token && m && safeEqual(m[1], token));
@@ -305,11 +344,15 @@ function createDashboardServer(deps) {
             authenticated: Boolean(session),
             csrfToken: session ? session.csrf : null,
             passwordSet: Boolean(cfg().dashboardPasswordHash),
-            totpEnabled: Boolean(cfg().totpSecret),
+            totpEnabled: Boolean(session ? credentialsOf(session).totpSecret : cfg().totpSecret),
+            // Only whether the login form needs a user name; nothing about accounts.
+            ...(multiUserOn() ? { multiUser: true, ...(session ? { user: me(session) } : {}) } : {}),
         }),
 
         'POST /api/login': async ({ req, res, ip }) => {
-            const exempt = LOOPBACK.has(ip) || lists.isWhitelisted(ip);
+            // The installation-wide lock is a single-user device; in multi-user
+            // mode the per-user lock replaces it.
+            const exempt = multiUserOn() || LOOPBACK.has(ip) || lists.isWhitelisted(ip);
             const wait = auth.lockedFor(ip, { exempt });
             if (wait > 0) {
                 const minutes = Math.ceil(wait / 60000);
@@ -319,34 +362,58 @@ function createDashboardServer(deps) {
             if (!hash) throw new HttpError(409, 'auth.passwordNotSet', t('auth.passwordNotSet'));
             // Count the attempt now, before any await; only a full success
             // (password and TOTP) clears this IP's failure history.
-            const ticket = auth.reserveAttempt(ip);
+            const on = multiUserOn();
+            const badCode = on ? 'auth.invalidCredentials' : 'auth.invalidPassword';
+            // Multi-user mode counts failures per user name instead of for the
+            // whole installation, so one user cannot lock the others out.
+            const ticket = auth.reserveAttempt(ip, { account: !on });
             const body = await readBody(req);
-            const okPassword = await verifyPassword(String(body.password || ''), hash);
-            if (!okPassword) {
-                log.warn('[LOGIN] failed from', ip);
-                throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
+            const named = Boolean(accounts) && typeof body.username === 'string' && body.username.trim() !== '';
+            let who = { userId: OWNER_USER, totpSecret: cfg().totpSecret || null, mustChangePassword: false };
+            if (named) {
+                // A user name other than the owner's is only accepted while
+                // multi-user mode is on. Every failure gets the same answer
+                // and costs the same work.
+                const r = await accounts.verify(body.username, String(body.password || ''));
+                if (!r.ok || (!on && r.userId !== OWNER_USER)) {
+                    log.warn('[LOGIN] failed from', ip);
+                    throw new HttpError(401, badCode, t(badCode));
+                }
+                who = r;
+            } else {
+                const okPassword = await verifyPassword(String(body.password || ''), hash);
+                if (!okPassword) {
+                    log.warn('[LOGIN] failed from', ip);
+                    throw new HttpError(401, badCode, t(badCode));
+                }
             }
-            if (cfg().totpSecret) {
+            if (who.totpSecret) {
                 // A missing code after a correct password is not a guess.
                 if (!body.totp) {
                     // Correct password, no code yet: undo only this attempt.
                     auth.releaseAttempt(ticket);
                     throw new HttpError(401, 'auth.totpRequired', t('auth.totpRequired'));
                 }
-                if (!auth.acceptTotpCounter(verifyTotp(cfg().totpSecret, String(body.totp)))) {
+                if (!auth.acceptTotpCounter(verifyTotp(who.totpSecret, String(body.totp)), who.userId)) {
                     throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
                 }
             }
             auth.releaseAttempt(ticket);
             auth.recordSuccess(ip);
-            const { token, session } = auth.createSession();
+            if (named) accounts.success(body.username);
+            const mustChange = who.userId !== OWNER_USER && who.mustChangePassword === true && cfg().multiUser.forcePasswordChange !== false;
+            const { token, session } = auth.createSession({ userId: who.userId, mustChangePassword: mustChange });
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
             log.info('[LOGIN] success from', ip);
-            return { success: true, csrfToken: session.csrf };
+            return { success: true, csrfToken: session.csrf, ...(mustChange ? { mustChangePassword: true } : {}) };
         },
     };
 
     const routes = {
+        'GET /api/v1/me': ({ session, token }) => {
+            if (token) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+            return me(session);
+        },
         'POST /api/logout': ({ req, res, session }) => {
             auth.destroySession(session);
             res.setHeader('Set-Cookie', auth.clearCookieHeader({ secure: secureCookie(req) }));
@@ -355,16 +422,17 @@ function createDashboardServer(deps) {
 
         'POST /api/password': async ({ req, res, session }) => {
             const body = await readBody(req);
-            const ok = await verifyPassword(String(body.currentPassword || ''), cfg().dashboardPasswordHash);
+            const ok = await verifyPassword(String(body.currentPassword || ''), credentialsOf(session).passwordHash);
             if (!ok) throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
             const problem = passwordProblem(body.newPassword);
             if (problem) throw new HttpError(400, 'password.weak', t('cli.passwordWeak', { reason: t(problem) }));
-            settings.setSecret('dashboardPasswordHash', await hashPassword(body.newPassword));
-            // Changing the password ends every other session.
-            auth.destroyAll();
-            const { token, session: fresh } = auth.createSession();
+            // A forced change must really change it.
+            if (session.mustChangePassword && body.newPassword === body.currentPassword) throw new HttpError(400, 'password.same', t('errors.password_same'));
+            storePassword(session, await hashPassword(body.newPassword));
+            // Changing the password ends every other session of this user.
+            auth.destroyUser(session.userId);
+            const { token, session: fresh } = auth.createSession({ userId: session.userId });
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
-            void session;
             return { success: true, csrfToken: fresh.csrf };
         },
 
@@ -375,21 +443,22 @@ function createDashboardServer(deps) {
         'POST /api/2fa/enable': async ({ req, session }) => {
             const body = await readBody(req);
             const counter = session.pendingTotp ? verifyTotp(session.pendingTotp, String(body.code || '')) : null;
-            if (!auth.acceptTotpCounter(counter)) {
+            if (!auth.acceptTotpCounter(counter, session.userId)) {
                 throw new HttpError(400, 'auth.invalidTotp', t('auth.invalidTotp'));
             }
-            settings.setSecret('totpSecret', session.pendingTotp);
+            storeTotp(session, session.pendingTotp);
             delete session.pendingTotp;
             return { success: true };
         },
-        'POST /api/2fa/disable': async ({ req }) => {
+        'POST /api/2fa/disable': async ({ req, session }) => {
             const body = await readBody(req);
-            const ok = await verifyPassword(String(body.password || ''), cfg().dashboardPasswordHash);
+            const cred = credentialsOf(session);
+            const ok = await verifyPassword(String(body.password || ''), cred.passwordHash);
             if (!ok) throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
-            if (cfg().totpSecret && !auth.acceptTotpCounter(verifyTotp(cfg().totpSecret, String(body.code || '')))) {
+            if (cred.totpSecret && !auth.acceptTotpCounter(verifyTotp(cred.totpSecret, String(body.code || '')), session.userId)) {
                 throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
             }
-            settings.setSecret('totpSecret', null);
+            storeTotp(session, null);
             return { success: true };
         },
 
@@ -632,7 +701,7 @@ function createDashboardServer(deps) {
             // The session is checked on every push, so logout, password
             // change or expiry ends the stream; streams also have a max age.
             const push = () => {
-                if (!auth.getSession(req) || Date.now() - opened > SSE_MAX_AGE_MS) {
+                if (!sessionOf(req) || Date.now() - opened > SSE_MAX_AGE_MS) {
                     stop();
                     return res.end();
                 }
@@ -877,6 +946,22 @@ function createDashboardServer(deps) {
         },
     };
 
+    // Who is signed in and which workspaces they may open. A user sees only
+    // their own workspaces; the platform owner sees all of them.
+    function me(session) {
+        const user = registry.getUser(session.userId);
+        const isOwner = session.userId === OWNER_USER;
+        const brief = (w, role) => ({ id: w.id, name: w.name, slug: w.slug, status: w.status, role });
+        const mine = isOwner
+            ? registry.listWorkspaces().map((w) => brief(w, 'platform'))
+            : registry
+                  .membershipsOf(session.userId)
+                  .map((m) => [registry.getWorkspace(m.workspaceId), m.role])
+                  .filter(([w]) => w)
+                  .map(([w, role]) => brief(w, role));
+        return { username: user.username, isPlatformAdmin: isOwner, mustChangePassword: Boolean(session.mustChangePassword), twoFactor: Boolean(credentialsOf(session).totpSecret), workspaces: mine };
+    }
+
     // ---- rule engine helpers ----
     function rulesView() {
         const set = deps.ruleStore.get();
@@ -1043,8 +1128,10 @@ function createDashboardServer(deps) {
         }
 
         const ip = clientIp(req);
-        const session = auth.getSession(req);
+        const session = sessionOf(req);
         const key = `${req.method} ${pathname}`;
+        // While multi-user mode is off its API does not exist.
+        if (isMultiUserPath(pathname) && !multiUserOn()) return send(res, 404, { error: t('errors.notFound'), code: 'notFound' });
         // Bearer API token; verified on every request (cheap), used only when
         // there is no session.
         const verified = deps.tokens ? deps.tokens.verify(req.headers.authorization) : null;
@@ -1076,6 +1163,9 @@ function createDashboardServer(deps) {
                     if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
                         throw new HttpError(403, 'csrf', t('errors.csrf'));
                     }
+                    if (session.mustChangePassword && !PASSWORD_CHANGE_ROUTES.has(key)) throw new HttpError(403, 'auth.passwordChangeRequired', t('errors.password_changeRequired'));
+                    // The legacy paths are the platform owner's (default workspace and platform).
+                    if (session.userId !== OWNER_USER && !ACCOUNT_ROUTES.has(key)) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
                 }
             }
             const result = await handler(ctx);

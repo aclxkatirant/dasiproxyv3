@@ -10,6 +10,7 @@
 //     in scripts/build-error-pages.js, so they need no exception here)
 //   - CLI output and API errors go through t(), not string literals
 //   - no CSS text-transform (breaks Turkish dotted/dotless i)
+//   - no path into the workspaces directory outside the repository layer
 //   - JSON files parse; no trailing whitespace or CRLF in sources
 
 const fs = require('fs');
@@ -58,6 +59,14 @@ const RULES = [
         name: 'literal API error message (use t())',
         applies: (f) => f.startsWith('src/') && f.endsWith('.js'),
         re: /new HttpError\(\s*\d+\s*,\s*'[^']*'\s*,\s*['"`]/,
+    },
+    {
+        // Workspace files are reached through src/workspaces/repository.js
+        // only (it demands a workspace context); nobody else builds a path
+        // into the workspaces directory.
+        name: 'workspace directory path outside the repository layer',
+        applies: (f) => (f.startsWith('src/') || f.startsWith('bin/') || f === 'server.js' || f === 'setup.js') && f.endsWith('.js') && f !== 'src/workspaces/repository.js',
+        re: /['"`]workspaces['"`]\s*[,)\]]|WORKSPACES_DIR|['"`]workspaces[\\/]/,
     },
     {
         name: 'CSS text-transform breaks Turkish text',

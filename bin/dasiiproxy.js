@@ -12,6 +12,7 @@
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 //   dasiiproxy attack on|off|auto|status
+//   dasiiproxy multiuser enable|disable|status
 //   dasiiproxy migrate-storage --to sqlite|json   (stop the server first)
 //   dasiiproxy config export [--out FILE] | validate FILE | diff FILE | apply FILE [--dry-run]
 //   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
@@ -236,6 +237,19 @@ async function main(argv) {
             return 1;
         }
         out(t('cli.attackRequested', { mode: sub }));
+        return 0;
+    }
+    if (cmd === 'multiuser') {
+        const [sub] = positional(args);
+        if (sub !== undefined && !['enable', 'disable', 'status'].includes(sub)) {
+            out(t('cli.multiUserUsage'));
+            return 1;
+        }
+        const r = cmds.multiUser(dataDir, sub || 'status');
+        if (sub === 'enable') out(t('cli.multiUserEnabled'));
+        if (sub === 'disable') out(t('cli.multiUserDisabled'));
+        out(t('cli.multiUserStatus', { state: t(r.enabled ? 'cli.stateOn' : 'cli.stateOff'), workspaces: r.workspaces, users: r.users }));
+        if (sub === 'enable' || sub === 'disable') out(t('cli.reloadHint'));
         return 0;
     }
     if (cmd === 'migrate') {

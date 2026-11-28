@@ -4,6 +4,25 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- Multi-user mode ("Çoklu Kullanıcı Modu"), off by default
+  (`multiUser.enabled`): workspaces, user accounts with roles, and the
+  platform owner. See [docs/workspaces.md](docs/workspaces.md). With the
+  mode off nothing changes. `dasiiproxy multiuser enable|disable|status`;
+  `dasiiproxy migrate` now also writes the workspace model
+  (`workspaces.json`, `users.json`) without touching existing files.
+- `scripts/ui-smoke.mjs`: dashboard smoke test in a headless browser (no
+  dependencies).
+- Benchmark scenario `g` (dashboard polling) and `BENCH_WORKERS`.
+
+### Fixed
+
+- Dashboard dialogs: Tab could leave a dialog whose last control is an icon
+  button; editing a route left focus behind the dialog.
+- Status page: a long title without spaces no longer widens the page on
+  small screens.
+
 ### Changed
 
 - Error pages (`staticPages/*.html`) are simpler (plain numeral instead of

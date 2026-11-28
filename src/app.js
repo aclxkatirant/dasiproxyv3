@@ -45,7 +45,10 @@ const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 const { createAuth } = require('./admin/auth');
 const { createAuditLog } = require('./admin/audit');
 const { createDashboardServer } = require('./admin/server');
-const { hashPasswordSync } = require('./admin/password');
+const { hashPasswordSync, verifyPassword } = require('./admin/password');
+const { createRepository } = require('./workspaces/repository');
+const { createRegistry } = require('./workspaces/registry');
+const { createAccounts } = require('./workspaces/accounts');
 const { t, loadLocale } = require('./i18n');
 const { version } = require('../package.json');
 
@@ -97,6 +100,14 @@ function createApp(options = {}) {
     // Trusted plugins (off by default); every worker loads them.
     pluginHost = createPluginHost({ dataDir, getConfig: cfg, getPublicConfig: () => settings.publicView(), log });
     pluginHost.load();
+
+    // ---- Workspaces (multi-user mode; see docs/workspaces.md) ----
+    // The model always exists: without workspaces.json there is the
+    // 'default' workspace and the platform owner. Followers only read it.
+    const repo = createRepository({ dataDir });
+    const registry = createRegistry({ dataDir, log, readOnly: follower });
+    registry.load();
+    const accounts = createAccounts({ registry, getConfig: cfg, verifyPassword, hashPasswordSync });
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
 
@@ -338,6 +349,8 @@ function createApp(options = {}) {
             [path.basename(vhostsPath)]: () => reloadVhosts(),
             [path.basename(blacklistPath)]: () => reloadBans(),
             'rules.json': () => ruleStore.load(),
+            'workspaces.json': () => registry.load(),
+            'users.json': () => registry.load(),
             'attack-control.json': () => follower || readAttackControl(),
             [path.basename(settings.paths.configPath)]: () => {
                 try {
@@ -1044,13 +1057,19 @@ function createApp(options = {}) {
     // API tokens are read and written by the leader (the dashboard owner).
     const tokens = createTokenStore({ file: path.join(dataDir, 'api-tokens.json'), log });
     if (!follower) writers.push(tokens);
-    const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
+    const authSweep = setInterval(() => {
+        auth.sweep();
+        accounts.sweep();
+    }, 60 * 1000);
     authSweep.unref();
     timers.push(authSweep);
 
     const dashboardServer = createDashboardServer({
         settings,
         auth,
+        registry,
+        accounts,
+        repo,
         lists,
         vhosts,
         dpSessions: sessionsView,
@@ -1202,6 +1221,7 @@ function createApp(options = {}) {
         reloadVhosts();
         reloadBans();
         ruleStore.load();
+        registry.load();
         if (!follower) readAttackControl();
         log.info('[RELOAD] configuration reloaded');
     }
@@ -1228,7 +1248,7 @@ function createApp(options = {}) {
         metrics.close();
     }
 
-    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, getConfig: cfg };
+    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, registry, accounts, repo, getConfig: cfg };
 }
 
 module.exports = { createApp };

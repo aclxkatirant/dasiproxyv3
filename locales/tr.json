@@ -12,6 +12,8 @@
         "whatIfInvalid": "Geçerli bir IP, alan adı ve / ile başlayan bir yol girin.",
         "unauthorized": "Oturum açmanız gerekiyor.",
         "forbidden": "Bu işlem için yetkiniz yok.",
+        "password_same": "Yeni şifre eskisiyle aynı olamaz.",
+        "password_changeRequired": "Devam etmeden önce şifrenizi değiştirmelisiniz.",
         "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",
         "maintenance": "Bakım modu etkin.",
         "validation": "Geçersiz değer: {{field}}",
@@ -61,6 +63,7 @@
         "setup_route": "Rota geçersiz (alan adı ya da port)."
     },
     "auth": {
+        "invalidCredentials": "Kullanıcı adı ya da şifre hatalı.",
         "invalidPassword": "Hatalı şifre.",
         "invalidTotp": "Doğrulama kodu hatalı.",
         "totpRequired": "İki adımlı doğrulama kodu gerekli.",
@@ -179,13 +182,21 @@
             "converted": "dönüştürüldü",
             "copied": "kopyalandı",
             "missing": "bulunamadı, atlandı",
-            "dropped": "kullanılmıyor, taşınmadı"
+            "dropped": "kullanılmıyor, taşınmadı",
+            "created": "oluşturuldu",
+            "present": "zaten var, dokunulmadı"
         },
         "migrateWarn": {
             "routeInvalid": "Geçersiz rota atlandı: {{domain}}",
             "atrRemoved": "Öncelikli yönlendirme (ATR) v3'te kaldırıldı; şu ayarlar yok sayıldı: {{keys}}"
         },
         "migrateDry": "Deneme çalıştırması: hiçbir dosya değiştirilmedi.",
+        "multiUserUsage": "Kullanım: dasiiproxy multiuser enable|disable|status",
+        "multiUserEnabled": "Çoklu Kullanıcı Modu açıldı.",
+        "multiUserDisabled": "Çoklu Kullanıcı Modu kapatıldı. Rotalar çalışmaya devam eder, hiçbir veri silinmez; yalnızca diğer kullanıcıların girişi ve çalışma alanı yönetimi askıya alınır.",
+        "multiUserStatus": "Çoklu Kullanıcı Modu: {{state}}\nÇalışma alanı sayısı: {{workspaces}}\nKullanıcı sayısı: {{users}}",
+        "stateOn": "açık",
+        "stateOff": "kapalı",
         "migrateDone": "Taşıma tamamlandı.\nYedek: {{backup}}\nRapor: {{report}}",
         "attackStatus": "Saldırı Modu: {{state}}{{override}}\nSon değişiklik: {{since}}",
         "attackOverride": " (elle: {{mode}})",

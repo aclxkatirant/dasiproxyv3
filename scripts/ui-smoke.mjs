@@ -143,6 +143,16 @@ async function openTab(browser, extraHeaders) {
         if (r.exceptionDetails) throw new Error(`evaluate failed: ${(r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text}`);
         return r.result.value;
     }
+    // Sets the value of the element matched by a fixed selector. The value
+    // travels as a protocol argument, never as part of evaluated code.
+    async function setValue(selector, index, value) {
+        const { result } = await send('Runtime.evaluate', { expression: 'document' });
+        await send('Runtime.callFunctionOn', {
+            objectId: result.objectId,
+            functionDeclaration: 'function (selector, index, value) { this.querySelectorAll(selector)[index].value = value; }',
+            arguments: [{ value: selector }, { value: index }, { value }],
+        });
+    }
     async function waitFor(expression, what, ms = 8000) {
         const end = Date.now() + ms;
         while (Date.now() < end) {
@@ -159,6 +169,7 @@ async function openTab(browser, extraHeaders) {
     return {
         send,
         evaluate,
+        setValue,
         waitFor,
         errors,
         tab: () => key('Tab', 'Tab', 9),
@@ -278,7 +289,8 @@ async function dashboardRun(tab, base, defects, counts) {
     await tab.goto(`${base}/`);
     await tab.waitFor(`document.getElementById('login-view') && !document.getElementById('login-view').hidden`, 'login form');
     await checkPage(tab, 'login@1280', defects);
-    await tab.evaluate(`(() => { document.getElementById('login-password').value = ${JSON.stringify(helpers.TEST_PASSWORD)}; document.getElementById('login-form').requestSubmit(); })()`);
+    await tab.setValue('#login-password', 0, helpers.TEST_PASSWORD);
+    await tab.evaluate(`document.getElementById('login-form').requestSubmit()`);
     await tab.waitFor(READY, 'dashboard after login');
     for (const width of WIDTHS) {
         await tab.size(width);
@@ -329,14 +341,10 @@ async function wizardRun(tab, base, dataDir, defects) {
         await tab.shot(`wizard-${width}`);
     }
     const code = fs.readFileSync(path.join(dataDir, 'setup-token'), 'utf8').trim();
-    await tab.evaluate(`(() => {
-        const f = document.getElementById('setup-form');
-        const inputs = f.querySelectorAll('input');
-        inputs[0].value = ${JSON.stringify(code)};
-        inputs[1].value = 'smoke-test-password-42';
-        inputs[2].value = 'smoke-test-password-42';
-        [...f.querySelectorAll('button')].find((b) => b.type === 'button' && !b.hidden).click();
-    })()`);
+    await tab.setValue('#setup-form input', 0, code);
+    await tab.setValue('#setup-form input', 1, 'smoke-test-password-42');
+    await tab.setValue('#setup-form input', 2, 'smoke-test-password-42');
+    await tab.evaluate(`[...document.querySelectorAll('#setup-form button')].find((b) => b.type === 'button' && !b.hidden).click()`);
     await sleep(100);
     await checkPage(tab, 'wizard step 2', defects);
     await tab.evaluate(`document.getElementById('setup-form').requestSubmit()`);

@@ -103,6 +103,7 @@ dasiiproxy set-password | gen-key
   [workers](docs/workers.md), [HTTPS and certificates](docs/https.md),
   [notifications and Cloudflare sync](docs/notifications.md),
   [API tokens, webhooks, SDK, config as code, plugins](docs/automation.md)
+- [Workspaces and multi-user mode](docs/workspaces.md) (3.2, off by default)
 - [Privacy notes (KVKK/GDPR)](docs/privacy.md)
 - [Benchmarks](bench/RESULTS.md) and the [v3 report](docs/v3-report.md)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md)

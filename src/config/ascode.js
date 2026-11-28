@@ -20,7 +20,7 @@ const { writeFileAtomicSync } = require('../util/atomic-write');
 
 const DOC_VERSION = 1;
 // Settings that describe this machine rather than the site: not exported.
-const LOCAL_ONLY = new Set(['serverPublicIp', 'serverPublicIpv6', 'workers']);
+const LOCAL_ONLY = new Set(['serverPublicIp', 'serverPublicIpv6', 'workers', 'multiUser', 'workspaces']); // lint-allow: setting names, not paths
 
 function exportDoc({ settings, vhostsFile, ruleStore, now = () => Date.now() }) {
     const view = settings.publicView();

@@ -45,6 +45,7 @@ that way. A new dependency needs a one-line justification in the pull request.
 | `src/cluster/` | worker supervisor (`node:cluster`) |
 | `src/plugins/` | trusted plugin loader |
 | `src/status/` | public status page |
+| `src/workspaces/` | workspaces, users, roles; the repository layer (the only code that builds workspace file paths) |
 | `public/`, `dashboard.html` | dashboard UI |
 | `bin/` | CLI |
 | `bench/` | load tests |
