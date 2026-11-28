@@ -94,3 +94,20 @@ test('reverse DNS verifier confirms forward and reverse records', async () => {
     assert.equal(v.status('203.0.113.5', 'Googlebot'), 'fake');
     assert.equal(v.status('1.2.3.4', 'GPTBot'), 'unverifiable');
 });
+
+test('honeypot: no ban for browser sub-requests; a route can turn it off', async () => {
+    const up = await startUpstream((req, res) => res.end('ok'));
+    const ctx = await startApp({ vhosts: { 'a.test': String(up.port), 'wp.test': { port: up.port, honeypot: false } } });
+    try {
+        const planted = await request(ctx.ports.proxy, {
+            path: '/wp-login.php',
+            headers: cfHeaders('a.test', { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'image' }),
+        });
+        assert.equal(planted.status, 403);
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 200); // not banned
+        assert.equal((await request(ctx.ports.proxy, { path: '/wp-login.php', headers: cfHeaders('wp.test') })).status, 200);
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});

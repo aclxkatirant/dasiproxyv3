@@ -41,6 +41,7 @@ const OPTION_RULES = {
     timeoutMs: (v) => Number.isInteger(v) && v >= 1000 && v <= 3600000,
     wsIdleMs: (v) => Number.isInteger(v) && v >= 1000 && v <= 86400000,
     maxBodyBytes: (v) => Number.isInteger(v) && v >= 0 && v <= 10 * 1024 ** 3,
+    honeypot: (v) => typeof v === 'boolean', // false for sites that really serve e.g. /wp-login.php
 };
 
 // Returns cleaned options or null if any key/value is invalid.

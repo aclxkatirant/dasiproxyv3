@@ -124,12 +124,18 @@ function createPipeline(deps) {
         }
         step('route', 'pass', ctx.route.maintenance ? 'maintenance' : String(ctx.route.port));
 
-        if (!whitelisted && config.honeypotEnabled !== false && honeypots(config).has(pathOf(req.url))) {
+        const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false && !routeIsDashboard;
+        if (!whitelisted && honeypotOn && honeypots(config).has(pathOf(req.url))) {
+            // A browser sub-request (e.g. <img src=".../wp-login.php"> planted
+            // on another site) gets the 403 but no ban, so nobody can get
+            // visitors banned. Scanners do not send Sec-Fetch headers.
+            const fetchSite = req.headers['sec-fetch-site'];
+            const browserSubrequest = fetchSite !== undefined && fetchSite !== 'none';
             step('honeypot', 'match', pathOf(req.url));
-            if (onHoneypot && !dryRun) onHoneypot(ip, ctx, req);
+            if (onHoneypot && !dryRun && !browserSubrequest) onHoneypot(ip, ctx, req);
             return done(reject(403, 'honeypot'));
         }
-        step('honeypot', 'pass');
+        step('honeypot', honeypotOn ? 'pass' : 'skip');
 
         const wafMode = config.wafMode || 'block';
         if (wafMode === 'off') step('waf', 'skip');
