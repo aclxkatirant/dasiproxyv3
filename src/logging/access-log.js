@@ -26,7 +26,8 @@ function createAccessLog({ dir, log, getRetentionDays = () => 14, now = () => Da
         const iso = new Date(now()).toISOString();
         const ymd = iso.slice(0, 10);
         if (ymd !== day) open(ymd);
-        stream.write(`[${ymd} ${iso.slice(11, 19)}] ${line}\n`);
+        // One entry per line, whatever the request contained.
+        stream.write(`[${ymd} ${iso.slice(11, 19)}] ${String(line).replace(/[\r\n\u0000-\u001f\u007f]+/g, ' ')}\n`);
     }
 
     function prune() {

@@ -37,17 +37,27 @@ function connectionTokens(headers) {
         .filter(Boolean);
 }
 
+// Header names come from the network, so they are kept in a Map (never as
+// object properties) and handed to node:http as a flat [name, value, ...]
+// array, the format of message.rawHeaders.
 function stripHopByHop(headers) {
-    // Header names come from the network: a prototype-less object means a
-    // name like "__proto__" can never touch Object.prototype.
-    const out = Object.create(null);
+    const out = new Map();
     const extra = new Set(connectionTokens(headers));
     for (const [k, v] of Object.entries(headers)) {
         const key = k.toLowerCase();
         if (HOP_BY_HOP.has(key) || extra.has(key)) continue;
-        out[key] = v;
+        out.set(key, v);
     }
     return out;
+}
+
+function toRaw(map) {
+    const raw = [];
+    for (const [k, v] of map) {
+        if (Array.isArray(v)) for (const x of v) raw.push(k, String(x));
+        else if (v !== undefined) raw.push(k, String(v));
+    }
+    return raw;
 }
 
 function forwardedProto(req, ctx) {
@@ -65,12 +75,12 @@ function forwardedProto(req, ctx) {
 
 function upstreamHeaders(req, ctx) {
     const h = stripHopByHop(req.headers);
-    h.host = req.headers.host;
-    h['x-forwarded-for'] = ctx.ip;
-    h['x-forwarded-proto'] = forwardedProto(req, ctx);
-    h['x-forwarded-host'] = req.headers.host;
-    h['x-request-id'] = ctx.requestId;
-    delete h['x-real-ip'];
+    h.set('host', req.headers.host);
+    h.set('x-forwarded-for', ctx.ip);
+    h.set('x-forwarded-proto', forwardedProto(req, ctx));
+    h.set('x-forwarded-host', req.headers.host);
+    h.set('x-request-id', ctx.requestId);
+    h.delete('x-real-ip');
     return h;
 }
 
@@ -100,7 +110,7 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
             port: route.target.port,
             method: req.method,
             path: req.url,
-            headers: upstreamHeaders(req, ctx),
+            headers: toRaw(upstreamHeaders(req, ctx)),
             agent: agentFor(route.target),
         });
         let finished = false;
@@ -125,9 +135,9 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
             }
             const headers = stripHopByHop(upRes.headers);
             for (const [k, v] of Object.entries(ctx.responseHeaders || {})) {
-                if (!Object.prototype.hasOwnProperty.call(headers, k)) headers[k] = v;
+                if (!headers.has(k.toLowerCase())) headers.set(k.toLowerCase(), v);
             }
-            res.writeHead(status, upRes.statusMessage, headers);
+            res.writeHead(status, upRes.statusMessage, toRaw(headers));
             pipeline(upRes, res, (err) => {
                 if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log.warn('[PROXY STREAM]', ctx.host, err.code || err.message);
             });
@@ -178,14 +188,14 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
     function ws(req, socket, head, route, ctx) {
         const opts = route.options || {};
         const headers = upstreamHeaders(req, ctx);
-        headers.connection = 'Upgrade';
-        headers.upgrade = req.headers.upgrade;
+        headers.set('connection', 'Upgrade');
+        headers.set('upgrade', req.headers.upgrade);
         const upReq = http.request({
             host: route.target.host,
             port: route.target.port,
             method: req.method,
             path: req.url,
-            headers,
+            headers: toRaw(headers),
         });
         upReq.setTimeout(opts.timeoutMs || 60000, () => upReq.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
 

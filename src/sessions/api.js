@@ -22,15 +22,17 @@ function isStrongKey(key) {
     return typeof key === 'string' && key.length >= MIN_KEY_LENGTH;
 }
 
-// Constant-time comparison of two tokens. Both sides go through an HMAC with
-// a per-process random key, which makes the lengths equal (timingSafeEqual
-// needs that) without revealing anything about either value. This is a
-// comparison, not password storage: the keys are 256-bit random values.
-const COMPARE_KEY = crypto.randomBytes(32);
+// Constant-time comparison of two tokens. A length mismatch returns early:
+// key lengths are fixed and public (base64url of 32 bytes), only the content
+// is secret, and the equal-length comparison runs in constant time.
 function safeEqual(a, b) {
-    const ha = crypto.createHmac('sha256', COMPARE_KEY).update(String(a)).digest();
-    const hb = crypto.createHmac('sha256', COMPARE_KEY).update(String(b)).digest();
-    return crypto.timingSafeEqual(ha, hb);
+    const ba = Buffer.from(String(a));
+    const bb = Buffer.from(String(b));
+    if (ba.length !== bb.length) {
+        crypto.timingSafeEqual(ba, ba); // same work either way
+        return false;
+    }
+    return crypto.timingSafeEqual(ba, bb);
 }
 
 function bearerToken(req) {
