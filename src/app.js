@@ -297,6 +297,25 @@ function createApp(options = {}) {
         unban: (ips) => ips.filter((ip) => lists.unban(ip)),
     });
 
+    // Block log aggregation (P4): during an attack every blocked request
+    // would print a line. The first block per reason in a 10 s window is
+    // logged in full, the rest only counted and summarised. Details stay
+    // available per request in the decision log.
+    const blockWindow = new Map(); // reason -> count after the first
+    function logBlock(decision, ctx) {
+        const n = blockWindow.get(decision.reason);
+        if (n === undefined) {
+            blockWindow.set(decision.reason, 0);
+            log.warn('[BLOCK]', decision.reason, decision.rule || '', ctx.ip, ctx.host || '-');
+        } else blockWindow.set(decision.reason, n + 1);
+    }
+    timers.push(
+        setInterval(() => {
+            for (const [reason, n] of blockWindow) if (n > 0) log.warn('[BLOCK]', reason, `x${n} more in 10 s`);
+            blockWindow.clear();
+        }, 10000)
+    );
+
     // ---- Proxy server ----
     const decisions = createDecisionLog();
     const botVerifier = options.botVerifier || createVerifier();
@@ -317,7 +336,7 @@ function createApp(options = {}) {
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
-            if (decision.reason !== 'host.unknown') log.warn('[BLOCK]', decision.reason, decision.rule || '', ctx.ip, ctx.host || '-');
+            if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
         },
         onWafMatch(rule, ctx) {
             log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
