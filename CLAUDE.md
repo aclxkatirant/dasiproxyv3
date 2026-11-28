@@ -16,7 +16,7 @@ Self-hosted reverse proxy and traffic protection for sites behind Cloudflare. No
 
 ## Commands
 
-- `npm test` - node:test, serial, about 270 tests (helpers: `test/helpers.js`).
+- `npm test` - node:test, serial, 272 tests at 3.1.0 (270 pass, 2 skipped) (helpers: `test/helpers.js`).
 - `npm run lint` - syntax, DOM-sink ban, language policy (`scripts/lint.js`).
 - `npm run bench` - local load test. `node server.js` - run.
 - CI: lint, test, `npm audit` on Ubuntu and Windows (Node 22, 24); Docker build; installer checks; CodeQL.

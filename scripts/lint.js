@@ -6,6 +6,8 @@
 //   - every .js file parses (node --check)
 //   - no HTML string sinks (innerHTML, insertAdjacentHTML, eval, ...)
 //   - no Turkish text in code: user-visible strings live in locales/tr.json
+//     (the visitor-facing error pages are English on purpose and hard-coded
+//     in scripts/build-error-pages.js, so they need no exception here)
 //   - CLI output and API errors go through t(), not string literals
 //   - no CSS text-transform (breaks Turkish dotted/dotless i)
 //   - JSON files parse; no trailing whitespace or CRLF in sources

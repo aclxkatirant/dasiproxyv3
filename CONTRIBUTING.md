@@ -17,9 +17,12 @@ that way. A new dependency needs a one-line justification in the pull request.
 - Every fix or feature comes with a test (`node:test`, see `test/helpers.js`
   for a fake upstream and an app started on random ports).
 - Code, comments, commits and docs are English. Everything a user sees
-  (dashboard, error pages, CLI output, notifications) is Turkish and lives in
+  (dashboard, CLI output, notifications, API errors) is Turkish and lives in
   `locales/tr.json`; look it up with `t('section.key')`. `npm run lint` fails
   on Turkish text in code and on literal CLI or API error strings.
+  Exception: the visitor-facing error pages (`staticPages/*.html`) are
+  English; their text is hard-coded in `scripts/build-error-pages.js`, which
+  regenerates the pages.
 - Never render untrusted data with `innerHTML`; use DOM APIs. The lint
   rejects HTML string sinks.
 - Never commit secrets or runtime state (`config.json`, `secrets.json`,
@@ -29,12 +32,19 @@ that way. A new dependency needs a one-line justification in the pull request.
 
 | Path | Content |
 | --- | --- |
-| `src/proxy/` | request pipeline, forwarder, WAF |
+| `src/proxy/` | request pipeline, forwarder, WAF, microcache, dasiiATR, upstream balancing and health |
+| `src/rules/` | rule engine, built-in packs, schema, versioned store |
 | `src/security/` | client IP resolution, bans, rate limiter, bots |
 | `src/config/` | settings (schema-validated), vhosts |
 | `src/admin/` | dashboard server, auth, sessions, TOTP |
 | `src/sessions/` | dpsession API |
 | `src/logging/` | logger, access log |
+| `src/storage/` | storage adapter for sessions and statistics (JSON, `node:sqlite`) |
+| `src/integrations/` | Cloudflare (DNS, ban sync), notifier, outbound webhooks |
+| `src/tls/` | HTTPS listener, certificates, DER, ACME |
+| `src/cluster/` | worker supervisor (`node:cluster`) |
+| `src/plugins/` | trusted plugin loader |
+| `src/status/` | public status page |
 | `public/`, `dashboard.html` | dashboard UI |
 | `bin/` | CLI |
 | `bench/` | load tests |

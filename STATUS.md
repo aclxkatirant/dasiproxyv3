@@ -1,19 +1,17 @@
-# STATUS (v3.1 work, branch `v3.1`)
+# STATUS (v3.2 work, branch `v3.2`)
 
-Plan: the "dasiiproxy v3.1" continuation prompt (S1-S13).
+Plan: docs/v3.2-prompt.md (sessions V0, W0-W5). v3.1.0 is released
+(PR #7 merged as 50d5a5b, tag `v3.1.0`); PR #8 (English error pages) is on main.
 
 ## Done
 
-- S0-S12 complete (see docs/v3.1-report.md, Done).
-- S13: storage adapter (`src/storage/`), `migrate-storage`,
-  docs/upgrading.md, docs sweep, version 3.1.0, final report.
+- V0.0 housekeeping: CLAUDE.md, prompt saved, stale docs fixed.
 
 ## Next
 
-- Release: PR #7 ready; merge to main, tag `v3.1.0`, GitHub release from
-  CHANGELOG, only when CI and CodeQL are green.
+- V0.1 browser smoke test (`scripts/ui-smoke.mjs`), V0.2 benchmark, V0.3 report.
+- Then W0 (model, threat model, scaffolding) through W5 (leak suite, release).
 
 ## Notes
 
-- Config reference: `docs/configuration.md`; upgrade guides:
-  `docs/upgrading.md` (3.0 to 3.1), `docs/upgrade.md` (v2).
+- Report for this cycle: docs/v3.2-report.md.

@@ -83,6 +83,9 @@ dasiiproxy status | add <domain> <port> | remove <domain>
 dasiiproxy ban <ip|cidr> [--minutes N] [--reason TEXT] | unban <ip|cidr>
 dasiiproxy backup [--out FILE] [--passphrase-stdin] | restore <FILE>
 dasiiproxy migrate [--from V2_DIR] [--dry-run]
+dasiiproxy migrate-storage --to sqlite|json      (stop the server first)
+dasiiproxy upstream add|remove|drain <domain> <host:port>
+dasiiproxy attack on|off|auto|status
 dasiiproxy set-password | gen-key
 ```
 
@@ -122,11 +125,13 @@ atomically; all in-memory tables are bounded.
 npm test        # node:test, no dependencies
 npm run lint    # syntax, DOM-sink ban, language policy
 npm run bench   # local load test
-node scripts/build-error-pages.js   # after editing errorPages in tr.json
+node scripts/build-error-pages.js   # after editing the error page text in that script
 ```
 
-Code, comments and docs are English; everything users see is Turkish and
-lives in `locales/tr.json`.
+Code, comments and docs are English; everything dashboard and CLI users see
+is Turkish and lives in `locales/tr.json`. One deliberate exception: the
+error pages shown to the sites' visitors (`staticPages/*.html`) are English
+and their text is hard-coded in `scripts/build-error-pages.js`.
 
 ## License
 

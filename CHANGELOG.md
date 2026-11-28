@@ -10,6 +10,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   the halftone SVG, no radar rings; about 3.6 KB each instead of 40 KB) with
   the same look, and English by default. Their text lives in
   `scripts/build-error-pages.js`, no longer in `locales/tr.json`.
+  Note: the `v3.1.0` tag still ships the old Turkish pages; the English ones
+  arrive with this release.
 
 ## [3.1.0] - 2026-11-28
 
