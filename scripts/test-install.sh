@@ -100,7 +100,9 @@ if command -v systemd-analyze >/dev/null; then
     check "systemd-analyze reports no unit errors" bash -c '! grep "dasiiproxy.service" /tmp/verify.log | grep -Ei "unknown (key|lvalue|section)|failed to parse|not executable|invalid"'
 fi
 sleep 2
-check "the server process runs as dasiiproxy, none as root" bash -c 'pgrep -u dasiiproxy -f "/opt/dasiiproxy/server.js" >/dev/null && ! pgrep -u root -f "node /opt/dasiiproxy/server.js" >/dev/null'
+ps -eo user,pid,args | grep -E "node|runuser" | grep -v grep || true
+check "a node process runs as dasiiproxy" pgrep -u dasiiproxy -x node
+check "no node process runs as root" bash -c '! pgrep -u root -x node'
 check "dashboard answers /healthz" healthy || { cat /var/log/dasiiproxy.log; exit 1; }
 check "dashboard listens on loopback only" bash -c '! curl -fsS --max-time 2 "http://$(hostname -I | cut -d" " -f1):8081/healthz"'
 check "proxy refuses a direct (non-Cloudflare) request with 403" test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: x.test' http://127.0.0.1:8080/)" = 403
