@@ -38,7 +38,9 @@ function connectionTokens(headers) {
 }
 
 function stripHopByHop(headers) {
-    const out = {};
+    // Header names come from the network: a prototype-less object means a
+    // name like "__proto__" can never touch Object.prototype.
+    const out = Object.create(null);
     const extra = new Set(connectionTokens(headers));
     for (const [k, v] of Object.entries(headers)) {
         const key = k.toLowerCase();
@@ -123,7 +125,7 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
             }
             const headers = stripHopByHop(upRes.headers);
             for (const [k, v] of Object.entries(ctx.responseHeaders || {})) {
-                if (!(k in headers)) headers[k] = v;
+                if (!Object.prototype.hasOwnProperty.call(headers, k)) headers[k] = v;
             }
             res.writeHead(status, upRes.statusMessage, headers);
             pipeline(upRes, res, (err) => {

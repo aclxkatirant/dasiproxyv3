@@ -20,9 +20,10 @@ function createAuditLog({ file, log, now = () => Date.now() }) {
 
     // Load the tail of an existing log so the dashboard shows history.
     try {
-        const stat = fs.statSync(file);
-        const size = Math.min(stat.size, 256 * 1024);
+        // Open first, then stat the open descriptor: no check-then-use race.
         const fd = fs.openSync(file, 'r');
+        const stat = fs.fstatSync(fd);
+        const size = Math.min(stat.size, 256 * 1024);
         const buf = Buffer.alloc(size);
         fs.readSync(fd, buf, 0, size, stat.size - size);
         fs.closeSync(fd);

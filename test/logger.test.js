@@ -28,3 +28,12 @@ test('json format and level filter', () => {
     assert.equal(obj.msg, '[HEALTH] a.test down');
     assert.equal(log.recent().length, 2); // the dashboard still sees info
 });
+
+test('a request value cannot forge an extra log line', () => {
+    const lines = [];
+    const sink = { log: (l) => lines.push(l), warn: (l) => lines.push(l), error: (l) => lines.push(l) };
+    const log = createLogger({ sink });
+    log.warn('[BLOCK]', 'host\n[LOGIN] success from 1.2.3.4');
+    assert.equal(lines.length, 1);
+    assert.doesNotMatch(lines[0], /\n/);
+});

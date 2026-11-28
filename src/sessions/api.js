@@ -22,10 +22,14 @@ function isStrongKey(key) {
     return typeof key === 'string' && key.length >= MIN_KEY_LENGTH;
 }
 
-// Constant-time comparison; hashing first makes the lengths equal.
+// Constant-time comparison of two tokens. Both sides go through an HMAC with
+// a per-process random key, which makes the lengths equal (timingSafeEqual
+// needs that) without revealing anything about either value. This is a
+// comparison, not password storage: the keys are 256-bit random values.
+const COMPARE_KEY = crypto.randomBytes(32);
 function safeEqual(a, b) {
-    const ha = crypto.createHash('sha256').update(String(a)).digest();
-    const hb = crypto.createHash('sha256').update(String(b)).digest();
+    const ha = crypto.createHmac('sha256', COMPARE_KEY).update(String(a)).digest();
+    const hb = crypto.createHmac('sha256', COMPARE_KEY).update(String(b)).digest();
     return crypto.timingSafeEqual(ha, hb);
 }
 
