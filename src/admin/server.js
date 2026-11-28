@@ -352,7 +352,8 @@ function createDashboardServer(deps) {
         'POST /api/login': async ({ req, res, ip }) => {
             // The installation-wide lock is a single-user device; in multi-user
             // mode the per-user lock replaces it.
-            const exempt = multiUserOn() || LOOPBACK.has(ip) || lists.isWhitelisted(ip);
+            const trusted = LOOPBACK.has(ip) || lists.isWhitelisted(ip);
+            const exempt = multiUserOn() || trusted;
             const wait = auth.lockedFor(ip, { exempt });
             if (wait > 0) {
                 const minutes = Math.ceil(wait / 60000);
@@ -368,13 +369,17 @@ function createDashboardServer(deps) {
             // whole installation, so one user cannot lock the others out.
             const ticket = auth.reserveAttempt(ip, { account: !on });
             const body = await readBody(req);
-            const named = Boolean(accounts) && typeof body.username === 'string' && body.username.trim() !== '';
+            // With the mode on, a login without a user name is the owner's and
+            // is counted under the owner's name like any other, so the
+            // per-user lock cannot be sidestepped by leaving the name out.
+            const username = typeof body.username === 'string' && body.username.trim() !== '' ? body.username : on ? accounts.ownerName() : null;
+            const named = Boolean(accounts) && username !== null;
             let who = { userId: OWNER_USER, totpSecret: cfg().totpSecret || null, mustChangePassword: false };
             if (named) {
                 // A user name other than the owner's is only accepted while
                 // multi-user mode is on. Every failure gets the same answer
                 // and costs the same work.
-                const r = await accounts.verify(body.username, String(body.password || ''));
+                const r = await accounts.verify(username, String(body.password || ''), { exempt: trusted });
                 if (!r.ok || (!on && r.userId !== OWNER_USER)) {
                     log.warn('[LOGIN] failed from', ip);
                     throw new HttpError(401, badCode, t(badCode));
@@ -400,7 +405,7 @@ function createDashboardServer(deps) {
             }
             auth.releaseAttempt(ticket);
             auth.recordSuccess(ip);
-            if (named) accounts.success(body.username);
+            if (named) accounts.success(username);
             const mustChange = who.userId !== OWNER_USER && who.mustChangePassword === true && cfg().multiUser.forcePasswordChange !== false;
             const { token, session } = auth.createSession({ userId: who.userId, mustChangePassword: mustChange });
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));

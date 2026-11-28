@@ -51,10 +51,12 @@ function createAccounts({ registry, getConfig, verifyPassword, hashPasswordSync,
     const ownerName = () => registry.getUser(OWNER_USER).username;
 
     // Resolves to { ok: true, userId, totpSecret, mustChangePassword } or
-    // { ok: false }. Never says why it failed.
-    async function verify(rawUsername, password) {
+    // { ok: false }. Never says why it failed. exempt: the caller is on
+    // loopback or a whitelisted address (the way back in when somebody
+    // keeps an account locked from outside, as in single-user mode).
+    async function verify(rawUsername, password, { exempt = false } = {}) {
         const username = normalizeUsername(rawUsername);
-        const locked = lockedFor(rawUsername) > 0;
+        const locked = !exempt && lockedFor(rawUsername) > 0;
         let hash = dummyHash();
         let found = null;
         if (username && username === ownerName()) {

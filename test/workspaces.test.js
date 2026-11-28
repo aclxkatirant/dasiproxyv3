@@ -510,3 +510,38 @@ test('lint: a path into the workspaces directory outside the repository layer is
         fs.rmSync(probe, { force: true });
     }
 });
+
+test('multi-user on: a login without a user name is counted under the owner name (no lockout bypass)', async () => {
+    const ctx = await startApp({ config: { multiUser: { enabled: true } } });
+    const dash = ctx.ports.dashboard;
+    // Different client addresses, so only the per-user counter can stop this.
+    let n = 0;
+    const from = () => ({ 'cf-connecting-ip': `198.51.100.${++n}`, 'cf-ray': 'x' });
+    try {
+        for (let i = 0; i < USER_MAX_FAILS; i++) {
+            const r = await request(dash, { method: 'POST', path: '/api/login', headers: from(), body: { password: `wrong guess number ${i}` } });
+            assert.deepEqual([r.status, r.json.code], [401, 'auth.invalidCredentials']);
+        }
+        assert.ok(ctx.app.accounts.lockedFor('admin') > 0, 'unnamed failures were not counted for the owner');
+        // Locked: even the right password is refused, named or not, with the generic answer.
+        for (const body of [{ password: TEST_PASSWORD }, { username: 'admin', password: TEST_PASSWORD }]) {
+            const r = await request(dash, { method: 'POST', path: '/api/login', headers: from(), body });
+            assert.deepEqual([r.status, r.json.code], [401, 'auth.invalidCredentials']);
+        }
+    } finally {
+        await ctx.close();
+    }
+});
+
+test('multi-user on: a locked owner can still log in from loopback (the way back in)', async () => {
+    const ctx = await startApp({ config: { multiUser: { enabled: true } } });
+    const dash = ctx.ports.dashboard;
+    try {
+        for (let i = 0; i < USER_MAX_FAILS; i++) await request(dash, { method: 'POST', path: '/api/login', headers: { 'cf-connecting-ip': `198.51.100.${i + 1}`, 'cf-ray': 'x' }, body: { username: 'admin', password: 'wrong' } });
+        assert.ok(ctx.app.accounts.lockedFor('admin') > 0);
+        assert.equal((await request(dash, { method: 'POST', path: '/api/login', headers: { 'cf-connecting-ip': '198.51.100.200', 'cf-ray': 'x' }, body: { username: 'admin', password: TEST_PASSWORD } })).status, 401);
+        assert.equal((await request(dash, { method: 'POST', path: '/api/login', body: { username: 'admin', password: TEST_PASSWORD } })).status, 200);
+    } finally {
+        await ctx.close();
+    }
+});
