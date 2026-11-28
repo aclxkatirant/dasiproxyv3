@@ -415,14 +415,24 @@ function createDashboardServer(deps) {
                 Connection: 'keep-alive',
                 'X-Accel-Buffering': 'no',
             });
-            const push = () => res.write(`event: summary\ndata: ${JSON.stringify(live())}\n\n`);
-            push();
-            const timer = setInterval(push, SSE_INTERVAL_MS);
-            sseClients.add(res);
+            const opened = Date.now();
+            let timer = null;
             const stop = () => {
                 clearInterval(timer);
                 sseClients.delete(res);
             };
+            // The session is checked on every push, so logout, password
+            // change or expiry ends the stream; streams also have a max age.
+            const push = () => {
+                if (!auth.getSession(req) || Date.now() - opened > SSE_MAX_AGE_MS) {
+                    stop();
+                    return res.end();
+                }
+                res.write(`event: summary\ndata: ${JSON.stringify(live())}\n\n`);
+            };
+            push();
+            timer = setInterval(push, SSE_INTERVAL_MS);
+            sseClients.add(res);
             req.on('close', stop);
             res.on('error', stop);
         },
@@ -496,6 +506,7 @@ function createDashboardServer(deps) {
     };
 
     const MAX_SSE = 10;
+    const SSE_MAX_AGE_MS = 60 * 60 * 1000;
     const SSE_INTERVAL_MS = deps.sseIntervalMs || 3000;
     const sseClients = new Set();
 
@@ -633,7 +644,7 @@ function createDashboardServer(deps) {
             if (event && deps.audit) deps.audit.record(event, ip, auditDetail(key, req.parsedBody));
             if (!res.headersSent) send(res, 200, result);
         } catch (err) {
-            if (key === 'POST /api/login' && deps.audit) deps.audit.record('auth.login.failed', ip, { code: err.code || 'error' });
+            if (key === 'POST /api/login' && deps.audit && err.code !== 'auth.locked') deps.audit.recordFailure(ip, err.code || 'error');
             if (!res.headersSent) fail(res, err);
         }
     }

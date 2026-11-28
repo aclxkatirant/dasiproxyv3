@@ -31,18 +31,12 @@ const DEFAULT_HONEYPOTS = [
 
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
-// A browser loading a sub-resource, e.g. <img src=".../wp-login.php">
-// planted on another site to get its visitors banned. Such hits only count
-// as strikes; the headers are client-set, so they never fully exempt.
-const SUBRESOURCE_DEST = new Set(['image', 'script', 'style', 'iframe', 'frame', 'audio', 'video', 'font', 'embed', 'object']);
-function isBrowserSubrequest(req) {
-    const site = req.headers['sec-fetch-site'];
-    return (
-        (site === 'cross-site' || site === 'same-site') &&
-        SUBRESOURCE_DEST.has(req.headers['sec-fetch-dest']) &&
-        req.headers['sec-fetch-mode'] === 'no-cors'
-    );
-}
+// Honeypot hits from browsers never ban: a link or <img src=".../wp-login.php">
+// planted elsewhere must not get real visitors banned. Browsers always send
+// Sec-Fetch-Site; scanners and scripts do not. A scanner that fakes the
+// header still gets the 403 and still meets the WAF and rate limit; it only
+// avoids the extra ban, which is the safer side of this trade-off.
+const fromBrowser = (req) => req.headers['sec-fetch-site'] !== undefined;
 
 // Lower-case path without query, for honeypot matching.
 function pathOf(url) {
@@ -140,7 +134,8 @@ function createPipeline(deps) {
         const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false;
         if (!whitelisted && honeypotOn && honeypots(config).has(pathOf(req.url))) {
             step('honeypot', 'match', pathOf(req.url));
-            if (onHoneypot && !dryRun) onHoneypot(ip, { subrequest: isBrowserSubrequest(req) });
+            // Never ban on the dashboard route: an admin must not lock themselves out.
+            if (onHoneypot && !dryRun && !fromBrowser(req) && !routeIsDashboard) onHoneypot(ip);
             return done(reject(403, 'honeypot'));
         }
         step('honeypot', honeypotOn ? 'pass' : 'skip');

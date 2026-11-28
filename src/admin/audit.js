@@ -9,10 +9,14 @@ const fs = require('fs');
 
 const MEMORY = 500;
 const MAX_DETAIL = 400;
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // then audit.log -> audit.log.1
+const FAIL_WINDOW_MS = 10 * 60 * 1000;
 
 function createAuditLog({ file, log, now = () => Date.now() }) {
     const recent = [];
     let stream = null;
+    let written = 0;
+    const failures = new Map(); // ip -> { count, since }: one entry per IP per window
 
     // Load the tail of an existing log so the dashboard shows history.
     try {
@@ -36,7 +40,21 @@ function createAuditLog({ file, log, now = () => Date.now() }) {
     }
 
     function writer() {
+        if (stream && written > MAX_FILE_BYTES) {
+            stream.end();
+            stream = null;
+            try {
+                fs.renameSync(file, `${file}.1`);
+            } catch (e) {
+                log.error('[AUDIT] rotate failed:', e.message);
+            }
+        }
         if (!stream) {
+            try {
+                written = fs.statSync(file).size;
+            } catch {
+                written = 0;
+            }
             stream = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
             stream.on('error', (e) => log.error('[AUDIT] write failed:', e.message));
         }
@@ -50,12 +68,32 @@ function createAuditLog({ file, log, now = () => Date.now() }) {
         const entry = { time: new Date(now()).toISOString(), event, ip: ip || null, detail: d };
         recent.push(entry);
         if (recent.length > MEMORY) recent.shift();
-        writer().write(JSON.stringify(entry) + '\n');
+        const line = JSON.stringify(entry) + '\n';
+        writer().write(line);
+        written += line.length;
         return entry;
+    }
+
+    // Failed logins are unauthenticated, so they are merged: the first one
+    // per IP in a 10 minute window is written, later ones only counted and
+    // reported with the next entry after the window.
+    function recordFailure(ip, code) {
+        const t = now();
+        const f = failures.get(ip);
+        if (f && t - f.since < FAIL_WINDOW_MS) {
+            f.count++;
+            return null;
+        }
+        const previous = f ? f.count - 1 : 0;
+        failures.delete(ip);
+        failures.set(ip, { count: 1, since: t });
+        if (failures.size > 10000) failures.delete(failures.keys().next().value);
+        return record('auth.login.failed', ip, previous > 0 ? { code, earlierFailures: previous } : { code });
     }
 
     return {
         record,
+        recordFailure,
         recent: (limit = 100) => recent.slice(-limit).reverse(),
         flush: () => (stream ? new Promise((r) => stream.end(r)).then(() => (stream = null)) : Promise.resolve()),
     };
