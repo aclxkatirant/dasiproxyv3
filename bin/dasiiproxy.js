@@ -12,6 +12,11 @@
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 //   dasiiproxy attack on|off|auto|status
+//   dasiiproxy multiuser enable|disable|status
+//   dasiiproxy workspace create <name> | list | delete <id|slug>
+//   dasiiproxy user create <username> [--workspace ID|SLUG] [--role owner|editor|viewer]
+//   dasiiproxy user disable|enable|reset-password <username>
+//   add, remove, ban and unban take --workspace <id|slug>
 //   dasiiproxy migrate-storage --to sqlite|json   (stop the server first)
 //   dasiiproxy config export [--out FILE] | validate FILE | diff FILE | apply FILE [--dry-run]
 //   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
@@ -33,7 +38,7 @@ function flag(args, name) {
     }
     return undefined;
 }
-const VALUE_FLAGS = /^--(minutes|reason|out|from|weight|to)$/;
+const VALUE_FLAGS = /^--(minutes|reason|out|from|weight|to|workspace|role)$/;
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.test(args[i - 1])));
 const yesNo = (v) => t(v ? 'cli.yes' : 'cli.no');
 
@@ -90,9 +95,9 @@ async function main(argv) {
     }
     if (cmd === 'add') {
         const [domain, port] = positional(args);
-        const r = cmds.addRoute(dataDir, domain, port);
+        const r = cmds.addRoute(dataDir, domain, port, { workspace: flag(args, 'workspace') });
         if (!r.ok) {
-            out(t(r.error === 'port' ? 'errors.portInvalid' : 'errors.domainInvalid', { domain: String(domain) }));
+            out(t(r.error === 'port' ? 'errors.portInvalid' : r.error === 'taken' ? 'errors.domainTaken' : r.error === 'quota' ? 'errors.workspace_quota' : 'errors.domainInvalid', { domain: String(domain) }));
             return 1;
         }
         out(t('cli.routeAdded', { domain: r.host, port }));
@@ -101,7 +106,7 @@ async function main(argv) {
     }
     if (cmd === 'remove') {
         const [domain] = positional(args);
-        if (!cmds.removeRoute(dataDir, domain)) {
+        if (!cmds.removeRoute(dataDir, domain, { workspace: flag(args, 'workspace') })) {
             out(t('errors.domainNotFound'));
             return 1;
         }
@@ -116,7 +121,7 @@ async function main(argv) {
             out(t('errors.banDuration'));
             return 1;
         }
-        const entry = await cmds.ban(dataDir, target, { minutes, reason: flag(args, 'reason') || 'manual' });
+        const entry = await cmds.ban(dataDir, target, { minutes, reason: flag(args, 'reason') || 'manual', workspace: flag(args, 'workspace') });
         if (!entry) {
             out(t('errors.ipRequired'));
             return 1;
@@ -127,7 +132,7 @@ async function main(argv) {
     }
     if (cmd === 'unban') {
         const [target] = positional(args);
-        if (!(await cmds.unban(dataDir, target))) {
+        if (!(await cmds.unban(dataDir, target, { workspace: flag(args, 'workspace') }))) {
             out(t('errors.banNotFound'));
             return 1;
         }
@@ -238,6 +243,61 @@ async function main(argv) {
         out(t('cli.attackRequested', { mode: sub }));
         return 0;
     }
+    if (cmd === 'workspace') {
+        const [sub, name] = positional(args);
+        if (sub === 'list' || sub === undefined) {
+            for (const w of cmds.workspaceList(dataDir)) out(t('cli.workspaceLine', { ...w, status: t(w.status === 'suspended' ? 'cli.workspaceSuspended' : 'cli.workspaceActive') }));
+            return 0;
+        }
+        if (sub === 'create' && name) {
+            const w = cmds.workspaceCreate(dataDir, name);
+            out(t('cli.workspaceCreated', { name: w.name, id: w.id, slug: w.slug }));
+            out(t('cli.reloadHint'));
+            return 0;
+        }
+        if (sub === 'delete' && name) {
+            const w = cmds.workspaceDelete(dataDir, name);
+            out(t('cli.workspaceDeleted', { name: w.name }));
+            out(t('cli.reloadHint'));
+            return 0;
+        }
+        out(t('cli.workspaceUsage'));
+        return 1;
+    }
+    if (cmd === 'user') {
+        const [sub, username] = positional(args);
+        if (sub === 'create' && username) {
+            const r = cmds.userCreate(dataDir, username, { workspace: flag(args, 'workspace'), role: flag(args, 'role') || 'viewer' });
+            // Shown once; only its scrypt hash is stored.
+            out(t('cli.userCreated', { username: r.username, password: r.password }));
+            return 0;
+        }
+        if ((sub === 'disable' || sub === 'enable') && username) {
+            const r = cmds.userDisable(dataDir, username, { enable: sub === 'enable' });
+            out(t(r.status === 'disabled' ? 'cli.userDisabled' : 'cli.userEnabled', { username: r.username }));
+            return 0;
+        }
+        if (sub === 'reset-password' && username) {
+            const r = cmds.userResetPassword(dataDir, username);
+            out(t('cli.userReset', { username: r.username, password: r.password }));
+            return 0;
+        }
+        out(t('cli.userUsage'));
+        return 1;
+    }
+    if (cmd === 'multiuser') {
+        const [sub] = positional(args);
+        if (sub !== undefined && !['enable', 'disable', 'status'].includes(sub)) {
+            out(t('cli.multiUserUsage'));
+            return 1;
+        }
+        const r = cmds.multiUser(dataDir, sub || 'status');
+        if (sub === 'enable') out(t('cli.multiUserEnabled'));
+        if (sub === 'disable') out(t('cli.multiUserDisabled'));
+        out(t('cli.multiUserStatus', { state: t(r.enabled ? 'cli.stateOn' : 'cli.stateOff'), workspaces: r.workspaces, users: r.users }));
+        if (sub === 'enable' || sub === 'disable') out(t('cli.reloadHint'));
+        return 0;
+    }
     if (cmd === 'migrate') {
         const dryRun = args.includes('--dry-run');
         const report = cmds.migrate(dataDir, { from: flag(args, 'from') || dataDir, dryRun });
@@ -258,7 +318,10 @@ if (require.main === module) {
     main(process.argv.slice(2)).then(
         (code) => process.exit(code),
         (err) => {
-            process.stderr.write(`${err.message}\n`);
+            // Known problems (unknown workspace, reserved user name, ...) in Turkish.
+            const key = typeof err.code === 'string' ? `errors.${err.code.replace(/\./g, '_')}` : null;
+            const text = key ? t(key, { field: err.field || '' }) : null;
+            process.stderr.write(`${text && text !== key ? text : err.message}\n`);
             process.exit(1);
         }
     );

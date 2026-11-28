@@ -64,12 +64,45 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
     const inflight = new Map(); // full key -> { waiters: [fn] }
     const stats = { hits: 0, misses: 0, bypass: 0, coalesced: 0, stale: 0, evictions: 0, stores: 0 };
     let bytes = 0;
+    // Per-owner accounting (an owner is a workspace id): bytes held, for the
+    // workspace byte budget, and the same counters as above.
+    const owners = new Map(); // owner -> { bytes, entries, hits, misses, bypass, coalesced, stale, evictions, stores }
+    function ownerRec(owner) {
+        let o = owners.get(owner);
+        if (!o) {
+            o = { bytes: 0, entries: 0, hits: 0, misses: 0, bypass: 0, coalesced: 0, stale: 0, evictions: 0, stores: 0 };
+            owners.set(owner, o);
+        }
+        return o;
+    }
+    const count = (owner, field) => {
+        stats[field]++;
+        if (owner) ownerRec(owner)[field]++;
+    };
 
     function evict(key) {
         const e = entries.get(key);
         if (!e) return;
         bytes -= e.bytes;
+        if (e.owner) {
+            const o = ownerRec(e.owner);
+            o.bytes -= e.bytes;
+            o.entries--;
+        }
         entries.delete(key);
+    }
+    // Keeps one owner within its byte budget by dropping that owner's oldest
+    // entries (only walked when the owner is over its budget).
+    function makeOwnerRoom(owner, need, budget) {
+        const o = ownerRec(owner);
+        if (o.bytes + need <= budget) return;
+        for (const [key, e] of entries) {
+            if (e.owner !== owner) continue;
+            evict(key);
+            stats.evictions++;
+            o.evictions++;
+            if (o.bytes + need <= budget) return;
+        }
     }
     function makeRoom(need) {
         while (entries.size >= maxEntries || (bytes + need > maxBytes && entries.size)) {
@@ -101,37 +134,39 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
     //   { type: 'bypass' } | { type: 'hit', entry, stale } |
     //   { type: 'miss', capture } (this request fetches and fills) |
     //   { type: 'wait', promise } (another identical request is fetching)
-    // opts: { scheme: 'http' | 'https', rewritten: bool (rules changed headers) }
+    // opts: { scheme: 'http' | 'https', rewritten: bool (rules changed headers),
+    //         owner: workspace id or null, budget: that owner's byte budget (0: none) }
     function lookup(req, route, host, opts = {}) {
         const s = routeSettings(route.options && route.options.microcache);
         if (!s) return null;
         if ((req.method !== 'GET' && req.method !== 'HEAD') || req.headers.authorization || !cookieOk(req, s) || req.headers.range || opts.rewritten) {
-            stats.bypass++;
+            count(opts.owner, 'bypass');
             return { type: 'bypass', settings: s };
         }
+        const owner = opts.owner || null;
         const k = keys(host, req, opts.scheme || 'http');
         const t = now();
         const e = entries.get(k.full);
         if (e && t < e.expires) {
             entries.delete(k.full);
             entries.set(k.full, e);
-            stats.hits++;
+            count(owner, 'hits');
             return { type: 'hit', entry: e, stale: false, settings: s };
         }
         const pending = inflight.get(k.full);
         if (e && t < e.staleUntil) {
-            stats.stale++;
+            count(owner, 'stale');
             // Serve stale and refresh once in the background.
-            return { type: 'hit', entry: e, stale: true, settings: s, refresh: pending ? null : begin(k, host, s, req.headers) };
+            return { type: 'hit', entry: e, stale: true, settings: s, refresh: pending ? null : begin(k, host, s, req.headers, owner, opts.budget) };
         }
         if (e) evict(k.full);
         // A HEAD answer has no body: it must never fill the cache.
         if (req.method === 'HEAD') {
-            stats.bypass++;
+            count(owner, 'bypass');
             return { type: 'bypass', settings: s };
         }
         if (pending) {
-            stats.coalesced++;
+            count(owner, 'coalesced');
             return {
                 type: 'wait',
                 settings: s,
@@ -144,14 +179,14 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
                 }),
             };
         }
-        stats.misses++;
-        return { type: 'miss', settings: s, capture: begin(k, host, s, req.headers) };
+        count(owner, 'misses');
+        return { type: 'miss', settings: s, capture: begin(k, host, s, req.headers, owner, opts.budget) };
     }
 
     // Capture of one upstream answer. begin(status, headers) says whether it
     // is worth buffering; data(chunk) buffers within the cap; end() stores
     // and wakes waiters; abort() wakes them empty-handed.
-    function begin(k, host, s, reqHeaders) {
+    function begin(k, host, s, reqHeaders, owner = null, budget = 0) {
         const slot = { waiters: [] };
         inflight.set(k.full, slot);
         let chunks = [];
@@ -219,16 +254,25 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
                     staleUntil: t + ttlMs + s.staleWhileRevalidate * 1000,
                     bytes: body.length + 512,
                     host,
+                    owner,
                     path: k.path,
                     varyNames: names,
                 };
+                // An answer larger than the workspace's whole budget is not kept.
+                if (owner && budget > 0 && entry.bytes > budget) return finish(null);
                 entry.varyValues = names.map((n) => String(reqHeaders[n] || ''));
                 const fullKey = names.length ? `${k.base}\n${names.map((n, i) => `${n}=${entry.varyValues[i]}`).join('\n')}` : k.base;
-                makeRoom(entry.bytes);
                 evict(fullKey);
+                if (owner && budget > 0) makeOwnerRoom(owner, entry.bytes, budget);
+                makeRoom(entry.bytes);
                 entries.set(fullKey, entry);
                 bytes += entry.bytes;
-                stats.stores++;
+                if (owner) {
+                    const o = ownerRec(owner);
+                    o.bytes += entry.bytes;
+                    o.entries++;
+                }
+                count(owner, 'stores');
                 finish(entry);
             },
             abort: () => finish(null),
@@ -236,9 +280,12 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
     }
 
     // Removes entries of a host, optionally only paths with a prefix.
-    function purge(host, prefix) {
+    // owner: undefined purges whatever matches (platform); a workspace id or
+    // null (the default workspace) confines the purge to that owner's entries.
+    function purge(host, prefix, owner) {
         let n = 0;
         for (const [key, e] of entries) {
+            if (owner !== undefined && e.owner !== owner) continue;
             if ((!host || e.host === host) && (!prefix || e.path.startsWith(prefix))) {
                 evict(key);
                 n++;
@@ -272,6 +319,16 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
         stats: () => {
             const lookups = stats.hits + stats.stale + stats.misses + stats.coalesced;
             return { ...stats, entries: entries.size, bytes, hitRatio: lookups ? (stats.hits + stats.stale + stats.coalesced) / lookups : 0 };
+        },
+        // Numbers of one owner only (a workspace's cache card and metrics).
+        statsFor(owner) {
+            const o = owners.get(owner) || { bytes: 0, entries: 0, hits: 0, misses: 0, bypass: 0, coalesced: 0, stale: 0, evictions: 0, stores: 0 };
+            const lookups = o.hits + o.stale + o.misses + o.coalesced;
+            return { hits: o.hits, misses: o.misses, bypass: o.bypass, coalesced: o.coalesced, stale: o.stale, evictions: o.evictions, stores: o.stores, entries: o.entries, bytes: o.bytes, hitRatio: lookups ? (o.hits + o.stale + o.coalesced) / lookups : 0 };
+        },
+        forgetOwner(owner) {
+            for (const [key, e] of entries) if (e.owner === owner) evict(key);
+            owners.delete(owner);
         },
         size: () => entries.size,
     };

@@ -33,6 +33,7 @@ const SEVERITY = {
     'attack.elevated': 'warning',
     'cloudflare.drift': 'warning',
     'certs.expiring': 'warning',
+    'admin.access': 'info',
     'upstream.up': 'info',
     'attack.ended': 'info',
     test: 'info',

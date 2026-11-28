@@ -54,6 +54,9 @@ const OPTION_RULES = {
     // dasiiATR 2 (src/proxy/atr.js)
     priority: (v) => v === 'critical' || v === 'normal' || v === 'low',
     maxConcurrent: (v) => Number.isInteger(v) && v >= 1 && v <= 100000,
+    // Maintenance page for the route while it keeps its target (the
+    // workspace member's switch; port "maintenance" replaces the target).
+    maintenance: (v) => typeof v === 'boolean',
 };
 
 // Returns cleaned options or null if any key/value is invalid.
@@ -102,7 +105,7 @@ function createVhostStore({ file, log }) {
         const upstreams = routeUpstreams(port, options);
         const first = upstreams.find((u) => !u.backup) || upstreams[0];
         const effectivePort = first.port || port || 0;
-        return { maintenance: false, port: effectivePort, options, methods, upstreams, canary: routeCanary(options), target: { host: first.host || '127.0.0.1', port: effectivePort } };
+        return { maintenance: options.maintenance === true, port: effectivePort, options, methods, upstreams, canary: routeCanary(options), target: { host: first.host || '127.0.0.1', port: effectivePort } };
     }
 
     function load() {
@@ -171,7 +174,7 @@ function createVhostStore({ file, log }) {
     function setOptions(domain, options) {
         const host = normalizeHost(domain);
         const existing = host && routes.get(host);
-        if (!existing || existing.maintenance) return { ok: false, error: 'domain' };
+        if (!existing || existing.port === MAINTENANCE) return { ok: false, error: 'domain' };
         const clean = parseOptions(options);
         if (clean === null) return { ok: false, error: 'options' };
         const port = clean.upstreams ? clean.upstreams.find((u) => !u.backup).port || 0 : existing.port;

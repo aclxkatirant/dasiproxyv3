@@ -68,6 +68,15 @@
         "retryAfterSeconds": 5
     },
     "workers": 1,
+    "multiUser": {
+        "enabled": false,
+        "forcePasswordChange": true,
+        "notifyAdminAccess": true,
+        "globalRateLimit": { "limit": 6000, "window": 60000 }
+    },
+    "workspaces": {
+        "usersMayEditUpstreams": false
+    },
     "https": {
         "enabled": false,
         "port": 443,

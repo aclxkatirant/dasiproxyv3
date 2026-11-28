@@ -20,7 +20,7 @@ const { writeFileAtomicSync } = require('../util/atomic-write');
 
 const DOC_VERSION = 1;
 // Settings that describe this machine rather than the site: not exported.
-const LOCAL_ONLY = new Set(['serverPublicIp', 'serverPublicIpv6', 'workers']);
+const LOCAL_ONLY = new Set(['serverPublicIp', 'serverPublicIpv6', 'workers', 'multiUser', 'workspaces']); // lint-allow: setting names, not paths
 
 function exportDoc({ settings, vhostsFile, ruleStore, now = () => Date.now() }) {
     const view = settings.publicView();
@@ -49,7 +49,9 @@ function validateDoc(doc, { ruleStore }) {
     if (doc.settings !== undefined) {
         if (!doc.settings || typeof doc.settings !== 'object' || Array.isArray(doc.settings)) errors.push({ path: 'settings', code: 'ascode.settings' });
         else {
-            clean.settings = {};
+            // Collected in a Map (keys come from the document) and turned into
+            // an object once every key has passed the allow-list.
+            const settingsOut = new Map();
             for (const [key, value] of Object.entries(doc.settings)) {
                 if (SECRET_KEYS.includes(key)) {
                     errors.push({ path: `settings.${key}`, code: 'ascode.secret' });
@@ -60,24 +62,26 @@ function validateDoc(doc, { ruleStore }) {
                     continue;
                 }
                 try {
-                    clean.settings[key] = WRITABLE[key](key, value);
+                    settingsOut.set(key, WRITABLE[key](key, value));
                 } catch (e) {
                     errors.push({ path: `settings.${e instanceof ValidationError ? e.field || key : key}`, code: 'ascode.invalid' });
                 }
             }
+            clean.settings = Object.fromEntries(settingsOut);
         }
     }
     if (doc.vhosts !== undefined) {
         if (!doc.vhosts || typeof doc.vhosts !== 'object' || Array.isArray(doc.vhosts)) errors.push({ path: 'vhosts', code: 'ascode.vhosts' });
         else {
-            clean.vhosts = {};
+            const vhostsOut = new Map();
             for (const [domain, value] of Object.entries(doc.vhosts)) {
                 const host = normalizeHost(domain);
                 if (!host) errors.push({ path: `vhosts.${domain}`, code: 'ascode.domain' });
                 else if (!parseEntry(value)) errors.push({ path: `vhosts.${domain}`, code: 'ascode.invalid' });
-                else if (Object.prototype.hasOwnProperty.call(clean.vhosts, host)) errors.push({ path: `vhosts.${domain}`, code: 'ascode.duplicate' });
-                else clean.vhosts[host] = value;
+                else if (vhostsOut.has(host)) errors.push({ path: `vhosts.${domain}`, code: 'ascode.duplicate' });
+                else vhostsOut.set(host, value);
             }
+            clean.vhosts = Object.fromEntries(vhostsOut);
         }
     }
     if (doc.rules !== undefined) {

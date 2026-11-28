@@ -34,6 +34,11 @@ no runtime dependencies.
   posture score.
 - **Dashboard.** Turkish, responsive, dark and light, live over SSE.
   scrypt password, optional TOTP, CSRF protection, strict CSP, audit log.
+- **Several users on one install (optional).** Multi-user mode, off by
+  default: each person gets a workspace with its own routes, rules, bans,
+  logs, secrets, tokens and Cloudflare credentials; owner, editor and
+  viewer roles; every access of the machine owner to a workspace is logged
+  and shown to its owner. See [docs/workspaces.md](docs/workspaces.md).
 - **Operations.** Atomic state writes, hot reload, `SIGHUP` reload, daily
   access logs with retention, encrypted backups, v2 migration, Cloudflare
   DNS records for new routes.
@@ -50,7 +55,7 @@ sudo bash install.sh
 
 Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
 Re-running the script updates the install; a failed start rolls back. Pin a
-release with `DASIIPROXY_REF=v3.1.0`.
+release with `DASIIPROXY_REF=v3.2.0`.
 
 Docker:
 
@@ -83,7 +88,15 @@ dasiiproxy status | add <domain> <port> | remove <domain>
 dasiiproxy ban <ip|cidr> [--minutes N] [--reason TEXT] | unban <ip|cidr>
 dasiiproxy backup [--out FILE] [--passphrase-stdin] | restore <FILE>
 dasiiproxy migrate [--from V2_DIR] [--dry-run]
+dasiiproxy migrate-storage --to sqlite|json      (stop the server first)
+dasiiproxy upstream add|remove|drain <domain> <host:port>
+dasiiproxy attack on|off|auto|status
 dasiiproxy set-password | gen-key
+dasiiproxy multiuser enable|disable|status
+dasiiproxy workspace create <name> | list | delete <id|slug>
+dasiiproxy user create <username> [--workspace ID] [--role owner|editor|viewer]
+dasiiproxy user disable|enable|reset-password <username>
+(add, remove, ban, unban take --workspace <id|slug>)
 ```
 
 ## Documentation
@@ -93,15 +106,16 @@ dasiiproxy set-password | gen-key
 - [Security model and hardening checklist](docs/security.md)
 - [Operations, monitoring and troubleshooting](docs/operations.md)
 - [Admin API (OpenAPI)](docs/openapi.yaml)
-- [Upgrading from 3.0 to 3.1](docs/upgrading.md) and [from v2](docs/upgrade.md)
+- [Upgrading from 3.1 to 3.2 and from 3.0 to 3.1](docs/upgrading.md), and [from v2](docs/upgrade.md)
 - 3.1 features: [Kural Motoru](docs/rules.md), [threat score](docs/scoring.md),
   [Saldırı Modu](docs/attack-mode.md), [upstreams](docs/upstreams.md),
   [microcache](docs/caching.md), [dasiiATR](docs/atr.md),
   [workers](docs/workers.md), [HTTPS and certificates](docs/https.md),
   [notifications and Cloudflare sync](docs/notifications.md),
   [API tokens, webhooks, SDK, config as code, plugins](docs/automation.md)
+- [Workspaces and multi-user mode](docs/workspaces.md) (3.2, off by default)
 - [Privacy notes (KVKK/GDPR)](docs/privacy.md)
-- [Benchmarks](bench/RESULTS.md) and the [v3 report](docs/v3-report.md)
+- [Benchmarks](bench/RESULTS.md) and the reports: [v3](docs/v3-report.md), [3.1](docs/v3.1-report.md), [3.2](docs/v3.2-report.md)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md)
 
 ## FAQ
@@ -122,11 +136,15 @@ atomically; all in-memory tables are bounded.
 npm test        # node:test, no dependencies
 npm run lint    # syntax, DOM-sink ban, language policy
 npm run bench   # local load test
-node scripts/build-error-pages.js   # after editing errorPages in tr.json
+node scripts/ui-smoke.mjs       # dashboard in a headless browser (skips without one)
+node scripts/openapi-sync.js    # after changing src/admin/routes.js
+node scripts/build-error-pages.js   # after editing the error page text in that script
 ```
 
-Code, comments and docs are English; everything users see is Turkish and
-lives in `locales/tr.json`.
+Code, comments and docs are English; everything dashboard and CLI users see
+is Turkish and lives in `locales/tr.json`. One deliberate exception: the
+error pages shown to the sites' visitors (`staticPages/*.html`) are English
+and their text is hard-coded in `scripts/build-error-pages.js`.
 
 ## License
 

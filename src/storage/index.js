@@ -5,6 +5,10 @@
 //   json    one file per document (<name>.json), atomic writes (default)
 //   sqlite  one table in <dataDir>/dasiiproxy.db through node:sqlite, when
 //           the Node version has it; WAL mode
+// Documents are kept per workspace: scoped(id, fileOf) is the same interface
+// bound to one workspace (sqlite: the `workspace` column, part of the
+// primary key; json: the files fileOf(name) names, which the workspace
+// repository supplies).
 // Settings, routes, bans and rules stay JSON files on purpose: they are
 // edited by hand and by the CLI, and hot reload watches them.
 //
@@ -44,6 +48,16 @@ function createJsonStorage({ dataDir }) {
         writeNow(name, value) {
             fs.writeFileSync(file(name), JSON.stringify(value), { mode: 0o600 });
         },
+        scoped: (id, fileOf) => ({
+            read: (name) => readJsonFile(fileOf(name)),
+            writer: (name, serialize, opts = {}) => createDebouncedWriter(fileOf(name), serialize, { ...opts, mode: 0o600 }),
+            writeNow(name, value) {
+                fs.mkdirSync(path.dirname(fileOf(name)), { recursive: true, mode: 0o700 });
+                fs.writeFileSync(fileOf(name), JSON.stringify(value), { mode: 0o600 });
+            },
+            // The files go away with the workspace directory.
+            remove() {},
+        }),
         close() {},
     };
 }
@@ -58,29 +72,41 @@ function createSqliteStorage({ dataDir }) {
     } catch {
         // best effort (Windows)
     }
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; CREATE TABLE IF NOT EXISTS docs (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated INTEGER NOT NULL)');
-    const get = db.prepare('SELECT value FROM docs WHERE name = ?');
-    const put = db.prepare('INSERT INTO docs (name, value, updated) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated = excluded.updated');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL');
+    // 3.2 schema: documents are keyed by (workspace, name). A 3.1 table
+    // (name only) is rebuilt in one transaction; its rows become the
+    // default workspace's.
+    const TABLE = "CREATE TABLE docs (workspace TEXT NOT NULL DEFAULT 'default', name TEXT NOT NULL, value TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY (workspace, name))";
+    const columns = db.prepare('PRAGMA table_info(docs)').all().map((c) => c.name);
+    if (!columns.length) db.exec(TABLE);
+    else if (!columns.includes('workspace')) {
+        db.exec(`BEGIN; ALTER TABLE docs RENAME TO docs_v1; ${TABLE}; INSERT INTO docs (workspace, name, value, updated) SELECT 'default', name, value, updated FROM docs_v1; DROP TABLE docs_v1; COMMIT`);
+    }
+    db.exec('CREATE INDEX IF NOT EXISTS docs_workspace ON docs (workspace)');
+    const get = db.prepare('SELECT value FROM docs WHERE workspace = ? AND name = ?');
+    const put = db.prepare('INSERT INTO docs (workspace, name, value, updated) VALUES (?, ?, ?, ?) ON CONFLICT(workspace, name) DO UPDATE SET value = excluded.value, updated = excluded.updated');
+    const drop = db.prepare('DELETE FROM docs WHERE workspace = ?');
+    const DEFAULT = 'default';
     let closed = false;
 
-    function read(name) {
+    function read(name, workspace = DEFAULT) {
         try {
-            const row = get.get(name);
+            const row = get.get(workspace, name);
             return { value: row ? JSON.parse(row.value) : undefined, error: null };
         } catch (e) {
             return { value: undefined, error: e };
         }
     }
-    function writeText(name, text) {
-        if (!closed) put.run(name, text, Date.now());
+    function writeText(name, text, workspace = DEFAULT) {
+        if (!closed) put.run(workspace, name, text, Date.now());
     }
     // Same interface as createDebouncedWriter: schedule() and flush().
-    function writer(name, serialize, { delayMs = 1000, onError = () => {} } = {}) {
+    function writer(name, serialize, { delayMs = 1000, onError = () => {} } = {}, workspace = DEFAULT) {
         let timer = null;
         const run = () => {
             timer = null;
             try {
-                writeText(name, serialize());
+                writeText(name, serialize(), workspace);
             } catch (e) {
                 onError(e);
             }
@@ -106,6 +132,14 @@ function createSqliteStorage({ dataDir }) {
         read,
         writer,
         writeNow: (name, value) => writeText(name, JSON.stringify(value)),
+        scoped: (id) => ({
+            read: (name) => read(name, id),
+            writer: (name, serialize, opts) => writer(name, serialize, opts, id),
+            writeNow: (name, value) => writeText(name, JSON.stringify(value), id),
+            remove() {
+                if (!closed && id !== DEFAULT) drop.run(id);
+            },
+        }),
         close() {
             if (!closed) {
                 closed = true;
@@ -125,7 +159,8 @@ function createStorage({ dataDir, kind = 'json', log }) {
 }
 
 // Copies every document from one backend to the other (server stopped).
-function migrateStorage({ dataDir, to }) {
+// workspaces: [{ id, fileOf }] for the workspaces besides the default one.
+function migrateStorage({ dataDir, to, workspaces = [] }) {
     if (to !== 'json' && to !== 'sqlite') throw Object.assign(new Error('storage.kind'), { code: 'storage.kind' });
     if (to === 'sqlite' && !sqliteAvailable()) throw Object.assign(new Error('storage.sqliteUnavailable'), { code: 'storage.sqliteUnavailable' });
     const from = to === 'sqlite' ? createJsonStorage({ dataDir }) : createSqliteStorage({ dataDir });
@@ -138,6 +173,17 @@ function migrateStorage({ dataDir, to }) {
             if (r.value === undefined) continue;
             target.writeNow(name, r.value);
             copied.push(name);
+        }
+        for (const ws of workspaces) {
+            const src = from.scoped(ws.id, ws.fileOf);
+            const dst = target.scoped(ws.id, ws.fileOf);
+            for (const name of DOCS) {
+                const r = src.read(name);
+                if (r.error) throw Object.assign(new Error(`storage.read ${name}`), { code: 'storage.read' });
+                if (r.value === undefined) continue;
+                dst.writeNow(name, r.value);
+                copied.push(`${ws.id}:${name}`);
+            }
         }
     } finally {
         from.close();

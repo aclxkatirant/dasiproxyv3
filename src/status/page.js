@@ -94,7 +94,7 @@ function createStatusPage({ getConfig, stateOf, attackActive = () => false, norm
 @media (prefers-color-scheme:dark){:root{--bg:#0f1115;--fg:#e8eaee;--muted:#9aa1ab;--card:#171a20;--line:#262a32}}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
 main{max-width:720px;margin:0 auto;padding:32px 16px}
-h1{font-size:1.5rem;margin:0 0 8px}.banner{padding:16px;border-radius:10px;background:var(--card);border:1px solid var(--line);margin:16px 0;font-weight:600}
+h1{font-size:1.5rem;margin:0 0 8px;overflow-wrap:anywhere}.banner{padding:16px;border-radius:10px;background:var(--card);border:1px solid var(--line);margin:16px 0;font-weight:600}
 .banner.ok{border-left:6px solid var(--ok)}.banner.degraded{border-left:6px solid var(--warn)}.banner.down{border-left:6px solid var(--bad)}
 ul{list-style:none;padding:0;margin:0;background:var(--card);border:1px solid var(--line);border-radius:10px}
 .row{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;padding:12px 16px;border-bottom:1px solid var(--line)}.row:last-child{border-bottom:0}

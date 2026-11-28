@@ -1,3 +1,39 @@
+# Upgrading from 3.1 to 3.2
+
+3.2 adds multi-user mode (workspaces). It is **off by default** and a 3.1
+installation behaves the same after the upgrade: same login, same files,
+same API. See [workspaces.md](workspaces.md).
+
+## Steps
+
+1. Back up: `node bin/dasiiproxy.js backup --out /root/dasiiproxy-3.1.json --passphrase-stdin`.
+2. Update the code (git checkout of `v3.2.0`, or `install.sh` with
+   `DASIIPROXY_REF=v3.2.0`).
+3. Restart: `systemctl restart dasiiproxy`.
+
+## What changes even with the mode off
+
+- Visitor-facing error pages are the simpler English ones (the `v3.1.0`
+  tag still shipped the Turkish ones). Routes with `errorPages:
+  "passthrough"` are not affected.
+- `dasiiproxy backup` also contains `rules.json`.
+- With `storage: "sqlite"`, the table in `dasiiproxy.db` gets a
+  `workspace` column on first start. To go back to 3.1 afterwards, run
+  `node bin/dasiiproxy.js migrate-storage --to json` first.
+- New files appear only when you use the feature: `workspaces.json`,
+  `users.json` (0600) and `workspaces/<id>/`.
+- API: `POST /api/v1/routes/options`, the route option `maintenance`,
+  `POST /api/v1/secrets`, `GET /api/v1/metrics/prometheus`. Nothing was
+  removed or renamed.
+- Dialogs in the dashboard keep keyboard focus inside them (two defects
+  found in the first browser run were fixed).
+
+## Rollback
+
+Switch multi-user mode off if you had switched it on, install 3.1, and (if
+you want the files gone) delete `workspaces.json`, `users.json` and
+`workspaces/`. No 3.1 file was changed by 3.2.
+
 # Upgrading from 3.0 to 3.1
 
 3.1 is a drop-in upgrade. Every new feature is off (or in monitor /

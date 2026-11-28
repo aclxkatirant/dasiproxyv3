@@ -31,6 +31,29 @@ cookie for administrators. No data is sent to third parties, except:
 - reverse DNS lookups of IPs that claim to be search engine crawlers
   (`verifySearchBots`), through the server's resolver.
 
+## Multi-user mode (workspaces)
+
+With several workspaces on one installation (off by default, see
+[workspaces.md](workspaces.md)):
+
+- Each workspace has its own access log, sessions, bans, decisions,
+  statistics and audit log (`workspaces/<id>/`), with its own retention
+  (`logRetentionDays` quota, default 14 days). A workspace's members see
+  only their own.
+- The platform owner (the machine owner) can open every workspace. Each
+  such access is recorded (time, user name, request, filter, IP) and shown
+  to the workspace's owner on "Yönetici Erişimleri"; by default the owner
+  is also notified when logs are viewed. If the workspaces belong to
+  different people or companies, the platform owner is a processor for
+  them: say so in your agreements and privacy notices.
+- Accounts hold a user name and a scrypt hash of the password, nothing
+  else (no e-mail address). Admin access entries and audit logs hold the
+  acting user's name and IP.
+- This is separation in the dashboard and API, not on the operating
+  system: anyone with shell access to the machine can read all files.
+- Deleting a workspace deletes its directory (logs, sessions, bans, rules,
+  secrets) at once.
+
 ## Recommendations
 
 - Keep `accessLogRetentionDays` as short as your needs allow (7–30 days).

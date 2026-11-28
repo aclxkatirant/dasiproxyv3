@@ -4,12 +4,56 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.2.0] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Multi-user mode is
+off by default; with it off the installation behaves like 3.1.
+
+### Added
+
+- Multi-user mode ("Çoklu Kullanıcı Modu"), off by default
+  (`multiUser.enabled`): workspaces, user accounts with roles, and the
+  platform owner. See [docs/workspaces.md](docs/workspaces.md). With the
+  mode off nothing changes. `dasiiproxy multiuser enable|disable|status`;
+  `dasiiproxy migrate` now also writes the workspace model
+  (`workspaces.json`, `users.json`) without touching existing files.
+- Workspace API under `/api/v1/workspaces/{id}/...` with roles (owner,
+  editor, viewer), workspace- and role-scoped API tokens, management API
+  for workspaces, members and users, and the admin access trail. CLI:
+  `dasiiproxy workspace create|list|delete`, `dasiiproxy user
+  create|disable|enable|reset-password`, `--workspace` on `add`, `remove`,
+  `ban`, `unban`. `docs/openapi.yaml` is now checked against the route table
+  (`node scripts/openapi-sync.js`).
+- Per workspace: sealed secrets (`POST .../secrets`), Cloudflare token and
+  zone(s), notification channels, outbound webhooks, custom error pages
+  (`.../error-pages`), a status page, encrypted export and import.
+  `dasiiproxy backup` and `restore` now include `rules.json`, the workspace
+  model and every workspace.
+- Dashboard: "Çoklu Kullanıcı Modu" card in Ayarlar, login with Kullanıcı
+  Adı, forced "Şifreni Değiştir" step, workspace switcher, pages Üyeler,
+  Yönetici Erişimleri, Çalışma Alanları, Kullanıcılar and Platform
+  Denetimi, "Kullanıcı Ekle" with a one-time generated password.
+- Route option `maintenance` (maintenance page while the route keeps its
+  target) and `POST /api/v1/routes/options`.
+- `scripts/ui-smoke.mjs`: dashboard smoke test in a headless browser (no
+  dependencies).
+- Benchmark scenario `g` (dashboard polling) and `BENCH_WORKERS`.
+
+### Fixed
+
+- Dashboard dialogs: Tab could leave a dialog whose last control is an icon
+  button; editing a route left focus behind the dialog.
+- Status page: a long title without spaces no longer widens the page on
+  small screens.
+
 ### Changed
 
 - Error pages (`staticPages/*.html`) are simpler (plain numeral instead of
   the halftone SVG, no radar rings; about 3.6 KB each instead of 40 KB) with
   the same look, and English by default. Their text lives in
   `scripts/build-error-pages.js`, no longer in `locales/tr.json`.
+  Note: the `v3.1.0` tag still ships the old Turkish pages; the English ones
+  arrive with this release.
 
 ## [3.1.0] - 2026-11-28
 

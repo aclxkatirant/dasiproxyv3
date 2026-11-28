@@ -38,18 +38,20 @@ function parseCookies(header) {
 }
 
 function createAuth({ now = () => Date.now() } = {}) {
-    const sessions = new Map(); // sha256(token) -> { csrf, created, lastSeen, pendingTotp }
+    const sessions = new Map(); // sha256(token) -> { csrf, created, lastSeen, userId, pendingTotp }
     const fails = new Map(); // ip -> { count, first, lockedUntil }
     let account = { count: 0, first: 0, lockedUntil: 0 };
 
-    function createSession() {
+    // userId: 'owner' (the platform owner, the only account in single-user
+    // mode) or a user id from the workspace registry.
+    function createSession({ userId = 'owner', mustChangePassword = false } = {}) {
         const token = crypto.randomBytes(32).toString('base64url');
         const t = now();
         if (sessions.size >= MAX_SESSIONS) {
             const oldest = [...sessions.entries()].sort((a, b) => a[1].lastSeen - b[1].lastSeen)[0];
             sessions.delete(oldest[0]);
         }
-        const session = { csrf: crypto.randomBytes(32).toString('base64url'), created: t, lastSeen: t };
+        const session = { csrf: crypto.randomBytes(32).toString('base64url'), created: t, lastSeen: t, userId, mustChangePassword: Boolean(mustChangePassword) };
         sessions.set(sha256(token), session);
         return { token, session };
     }
@@ -76,6 +78,30 @@ function createAuth({ now = () => Date.now() } = {}) {
 
     function destroyAll() {
         sessions.clear();
+    }
+
+    // Ends every session of one user (password change, reset, disable,
+    // "log out everywhere"); returns how many ended.
+    function destroyUser(userId) {
+        let n = 0;
+        for (const [id, s] of sessions) {
+            if (s.userId === userId) {
+                sessions.delete(id);
+                n++;
+            }
+        }
+        return n;
+    }
+
+    // Open sessions of one user, newest first; never the tokens.
+    function sessionsOf(userId, current) {
+        const t = now();
+        const out = [];
+        for (const s of sessions.values()) {
+            if (s.userId !== userId || t - s.lastSeen > IDLE_MS || t - s.created > ABSOLUTE_MS) continue;
+            out.push({ created: s.created, lastSeen: s.lastSeen, current: s === current });
+        }
+        return out.sort((a, b) => b.lastSeen - a.lastSeen);
     }
 
     function checkCsrf(req, session) {
@@ -111,8 +137,8 @@ function createAuth({ now = () => Date.now() } = {}) {
     // Counts the attempt before any async work so parallel requests cannot
     // slip past the limit. Returns a ticket; releaseAttempt(ticket) undoes
     // exactly this one attempt (and only the locks it caused).
-    function reserveAttempt(ip) {
-        return recordFailure(ip);
+    function reserveAttempt(ip, opts) {
+        return recordFailure(ip, opts);
     }
 
     function releaseAttempt(ticket) {
@@ -130,14 +156,18 @@ function createAuth({ now = () => Date.now() } = {}) {
     }
 
     // TOTP replay protection: a code's time step can be used only once.
-    let lastTotpCounter = -1;
-    function acceptTotpCounter(counter) {
-        if (counter === null || counter <= lastTotpCounter) return false;
-        lastTotpCounter = counter;
+    // Kept per user.
+    const lastTotpCounter = new Map();
+    function acceptTotpCounter(counter, userId = 'owner') {
+        const last = lastTotpCounter.has(userId) ? lastTotpCounter.get(userId) : -1;
+        if (counter === null || counter <= last) return false;
+        lastTotpCounter.set(userId, counter);
         return true;
     }
 
-    function recordFailure(ip) {
+    // account: false leaves the installation-wide counter alone (multi-user
+    // mode counts per user name instead, see src/workspaces/accounts.js).
+    function recordFailure(ip, { account: countAccount = true } = {}) {
         const t = now();
         const key = bucket(ip);
         let rec = fails.get(key);
@@ -147,6 +177,7 @@ function createAuth({ now = () => Date.now() } = {}) {
         if (rec.count >= IP_MAX_FAILS) rec.lockedUntil = Math.max(rec.lockedUntil, t + LOCK_MS);
         fails.set(key, rec);
 
+        if (!countAccount) return { key, rec, account: null, lockedIp, lockedAccount: false, released: false };
         if (t - account.first > FAIL_WINDOW_MS) account = { count: 0, first: t, lockedUntil: account.lockedUntil };
         account.count++;
         const lockedAccount = account.count >= ACCOUNT_MAX_FAILS && account.lockedUntil <= t;
@@ -175,6 +206,8 @@ function createAuth({ now = () => Date.now() } = {}) {
         getSession,
         destroySession,
         destroyAll,
+        destroyUser,
+        sessionsOf,
         checkCsrf,
         cookieHeader,
         clearCookieHeader,

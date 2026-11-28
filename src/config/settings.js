@@ -16,7 +16,7 @@ const { normalizeHost } = require('./vhosts');
 const { normalizeTarget } = require('../security/bans');
 const { CATEGORIES: BOT_CATEGORIES } = require('../security/bots');
 
-const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken', 'telegramBotToken', 'notifyWebhookSecret'];
+const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken', 'telegramBotToken', 'notifyWebhookSecret', 'platformSecret'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
 
 const ENV_SECRETS = {
@@ -78,6 +78,9 @@ const DEFAULTS = {
     acme: { enabled: false },
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
+    // Multi-user mode (workspaces); off by default. See docs/workspaces.md.
+    multiUser: { enabled: false, forcePasswordChange: true, notifyAdminAccess: true, globalRateLimit: { limit: 6000, window: 60000 } },
+    workspaces: { usersMayEditUpstreams: false },
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -312,6 +315,25 @@ const WRITABLE = {
     attackMode: attackModeObj,
     microcacheMaxEntries: int(100, 1000000),
     workers: int(1, 64),
+    multiUser: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = { ...DEFAULTS.multiUser };
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled' || k === 'forcePasswordChange' || k === 'notifyAdminAccess') out[k] = bool(`${field}.${k}`, v[k]);
+            else if (k === 'globalRateLimit') out[k] = rateLimitObj(`${field}.${k}`, v[k]);
+            else throw new ValidationError(`${field}.${String(k).slice(0, 40)}`);
+        }
+        return out;
+    },
+    workspaces: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = { ...DEFAULTS.workspaces };
+        for (const k of Object.keys(v)) {
+            if (k === 'usersMayEditUpstreams') out[k] = bool(`${field}.${k}`, v[k]);
+            else throw new ValidationError(`${field}.${String(k).slice(0, 40)}`);
+        }
+        return out;
+    },
     // Storage backend for sessions and statistics (read at startup).
     storage: (field, v) => {
         if (v !== 'json' && v !== 'sqlite') throw new ValidationError(field);

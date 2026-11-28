@@ -10,6 +10,9 @@
 //   c  POST with a 10 KB body
 //   e  attack mix: WAF hit, missing cf-ray, short UA, AI bot
 //   f  session churn: unique client IP/UA on every request
+//   g  dashboard polling: authenticated GET /api/summary
+// BENCH_WORKERS=auto|N runs the proxy through server.js with worker
+// processes (scenario g and the proxy-side metrics need one process).
 // Output: one JSON line per scenario; record them in bench/RESULTS.md.
 
 const http = require('http');
@@ -21,7 +24,8 @@ const CONNECTIONS = Number(process.env.BENCH_CONNECTIONS || 50);
 const UA = 'Mozilla/5.0 (bench)';
 const POST_BODY = Buffer.alloc(10 * 1024, 'y');
 const PASS = { ipWhitelist: ['198.51.100.1'] };
-const base = { host: 'bench.test', 'cf-ray': 'bench', 'cf-connecting-ip': '198.51.100.1', 'user-agent': UA };
+// BENCH_WORKSPACE_HOST=1: the benchmarked host belongs to a workspace other than the default one.
+const base = { host: process.env.BENCH_WORKSPACE_HOST ? 'ws.bench.test' : 'bench.test', 'cf-ray': 'bench', 'cf-connecting-ip': '198.51.100.1', 'user-agent': UA };
 
 const scenarios = {
     // a-c whitelist the load generator so they measure the pass-through path,
@@ -44,11 +48,12 @@ const scenarios = {
         req: (i) =>
             [
                 { path: '/.env', headers: base },
-                { headers: { host: 'bench.test', 'user-agent': UA } }, // not via Cloudflare
+                { headers: { host: base.host, 'user-agent': UA } }, // not via Cloudflare
                 { headers: { ...base, 'user-agent': 'x' } },
                 { headers: { ...base, 'user-agent': 'GPTBot/1.0' } },
             ][i % 4],
     },
+    g: { bodySize: 2, dashboard: true, req: (i, auth) => ({ path: '/api/summary', headers: auth }) },
     f: {
         bodySize: 2,
         req: (i) => ({
@@ -66,7 +71,7 @@ function percentile(sorted, p) {
     return +sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))].toFixed(2);
 }
 
-async function load(port, makeRequest) {
+async function load(port, makeRequest, auth) {
     const agent = new http.Agent({ keepAlive: true, maxSockets: CONNECTIONS });
     const latencies = [];
     const statuses = {};
@@ -95,7 +100,7 @@ async function load(port, makeRequest) {
         });
     await Promise.all(
         Array.from({ length: CONNECTIONS }, async () => {
-            while (Date.now() < end) await one(makeRequest(i++));
+            while (Date.now() < end) await one(makeRequest(i++, auth));
         })
     );
     agent.destroy();
@@ -116,17 +121,17 @@ function runScenario(name, direct) {
     return new Promise((resolve, reject) => {
         const child = fork(
             path.join(__dirname, 'target.js'),
-            [String(sc.bodySize), direct ? 'direct' : 'proxy', JSON.stringify(sc.config || {})],
+            [String(sc.bodySize), direct ? 'direct' : sc.dashboard ? 'dashboard' : 'proxy', JSON.stringify(sc.config || {})],
             { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }
         );
         let result;
         child.on('message', async (msg) => {
             if (msg.port) {
                 child.send('begin');
-                result = await load(msg.port, sc.req);
+                result = await load(msg.port, sc.req, msg.auth);
                 child.send('end');
             } else {
-                resolve({ scenario: direct ? `${name}-direct` : name, durationMs: DURATION_MS, connections: CONNECTIONS, ...result, proxy: msg });
+                resolve({ scenario: direct ? `${name}-direct` : name, ...(process.env.BENCH_WORKSPACES && !direct ? { workspaces: Number(process.env.BENCH_WORKSPACES), workspaceHost: Boolean(process.env.BENCH_WORKSPACE_HOST) } : {}), ...(process.env.BENCH_WORKERS && !direct ? { workers: process.env.BENCH_WORKERS } : {}), durationMs: DURATION_MS, connections: CONNECTIONS, ...result, proxy: msg });
             }
         });
         child.on('error', reject);
@@ -135,8 +140,9 @@ function runScenario(name, direct) {
 
 (async () => {
     const only = process.argv[2];
-    for (const name of only ? [only] : Object.keys(scenarios)) {
+    for (const name of only ? only.split(',') : Object.keys(scenarios)) {
         if (!scenarios[name]) throw new Error(`unknown scenario: ${name}`);
+        if (process.env.BENCH_WORKERS && scenarios[name].dashboard) continue;
         console.log(JSON.stringify(await runScenario(name, false)));
         if (name === 'a' || name === 'b') console.log(JSON.stringify(await runScenario(name, true)));
     }

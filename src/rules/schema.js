@@ -119,7 +119,9 @@ function int(v, min, max, path) {
     return v;
 }
 
-function validateAction(a, path, { messageKeys = [], normalizeHost = (h) => h } = {}) {
+// ownsHost (workspace rules only): a host the rule may name; a `route`
+// target outside the workspace is refused.
+function validateAction(a, path, { messageKeys = [], normalizeHost = (h) => h, ownsHost = null } = {}) {
     if (!a || typeof a !== 'object' || Array.isArray(a) || !ACTION_TYPES.includes(a.type)) throw new RuleError('rule.action.type', `${path}.type`);
     switch (a.type) {
         case 'allow':
@@ -166,7 +168,7 @@ function validateAction(a, path, { messageKeys = [], normalizeHost = (h) => h } 
         }
         case 'route': {
             const to = normalizeHost(a.to);
-            if (!to) throw new RuleError('rule.action.route', `${path}.to`);
+            if (!to || (ownsHost && !ownsHost(to))) throw new RuleError('rule.action.route', `${path}.to`);
             return { type: 'route', to };
         }
         default:
@@ -195,6 +197,9 @@ function validateRule(raw, opts = {}) {
         hosts = h.map((x, i) => {
             const s = str(x, `scope.hosts[${i}]`, 253).toLowerCase();
             if (!/^[a-z0-9*?.-]+$/.test(s)) throw new RuleError('rule.scope', `scope.hosts[${i}]`);
+            // A workspace rule may name '*' (every host of the workspace) or
+            // hosts the workspace owns; no patterns that could reach further.
+            if (opts.ownsHost && s !== '*' && !opts.ownsHost(s)) throw new RuleError('rule.scope.foreign', `scope.hosts[${i}]`);
             return s;
         });
     }

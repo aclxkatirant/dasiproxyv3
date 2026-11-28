@@ -32,6 +32,11 @@
     const state = {
         tz: 'Europe/Istanbul',
         csrf: null,
+        // Multi-user mode: who is signed in, the selected workspace and the role in it.
+        multiUser: false,
+        me: null,
+        ws: null,
+        role: null,
         summary: null,
         live: null,
         config: null,
@@ -136,13 +141,25 @@
             this.code = code;
         }
     }
+    // Paths that are never rewritten: the account, multi-user management and
+    // the platform-only routes. Everything else is a workspace route.
+    const UNSCOPED = ['/api/login', '/api/logout', '/api/session', '/api/setup', '/api/password', '/api/2fa', '/api/v1/me', '/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/reload', '/api/v1/atr', '/api/v1/plugins', '/api/v1/workers', '/api/v1/certs/origin-pull-ca', '/api/v1/certs/acme', '/api/dpsession/key', '/api/logs', '/api/v1/score/reset'];
+    // In a workspace other than the default one, '/api/bans/add' becomes
+    // '/api/v1/workspaces/<id>/bans/add': same request, that workspace's data.
+    function scopedPath(path, method) {
+        if (!state.multiUser || !state.ws || state.ws === 'default' || !path.startsWith('/api/')) return path;
+        const bare = path.split('?')[0];
+        if (UNSCOPED.some((p) => bare === p || bare.startsWith(`${p}/`))) return path;
+        if (method !== 'GET' && bare === '/api/v1/attack') return path;
+        return `/api/v1/workspaces/${state.ws}${path.replace(/^\/api(\/v1)?/, '')}`;
+    }
     async function api(method, path, body) {
         const headers = {};
         if (body !== undefined) headers['Content-Type'] = 'application/json';
         if (method !== 'GET' && state.csrf) headers['X-CSRF-Token'] = state.csrf;
         let res;
         try {
-            res = await fetch(path, { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
+            res = await fetch(scopedPath(path, method), { method, headers, credentials: 'same-origin', body: body === undefined ? undefined : JSON.stringify(body) });
         } catch {
             throw new ApiError(0, t('ui.common.serverUnreachable'), 'network');
         }
@@ -173,7 +190,11 @@
     function openLayer(content, { drawer = false, onClose } = {}) {
         const previous = document.activeElement;
         const overlay = h('div', { class: `overlay${drawer ? ' overlay--drawer' : ''}` }, [content]);
+        // guard: a function that must answer true before the layer may close
+        // (the one-time password step); close.force() closes regardless.
+        let guardFn = null;
         function close() {
+            if (guardFn && !guardFn()) return;
             overlay.remove();
             document.removeEventListener('keydown', onKey, true);
             if (onClose) onClose();
@@ -184,11 +205,17 @@
                 e.preventDefault();
                 close();
             } else if (e.key === 'Tab') {
-                const items = [...content.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.disabled && n.offsetParent !== null);
-                if (!items.length) return;
+                const items = [...content.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.disabled && n.getClientRects().length > 0);
+                if (!items.length) {
+                    e.preventDefault(); // nothing to move to: keep focus on the dialog
+                    return;
+                }
                 const first = items[0];
                 const last = items[items.length - 1];
-                if (e.shiftKey && document.activeElement === first) {
+                if (!content.contains(document.activeElement) || document.activeElement === content) {
+                    e.preventDefault();
+                    (e.shiftKey ? last : first).focus();
+                } else if (e.shiftKey && document.activeElement === first) {
                     e.preventDefault();
                     last.focus();
                 } else if (!e.shiftKey && document.activeElement === last) {
@@ -202,8 +229,21 @@
         });
         document.addEventListener('keydown', onKey, true);
         $('layer').append(overlay);
-        const focusable = content.querySelector('[data-autofocus], input, select, button');
+        // First enabled control; a disabled one (the domain of an existing
+        // route) cannot take focus, and focus must never stay behind the layer.
+        const focusable = content.querySelector('[data-autofocus]') || content.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
         if (focusable) focusable.focus();
+        if (!content.contains(document.activeElement)) {
+            content.setAttribute('tabindex', '-1');
+            content.focus();
+        }
+        close.guard = (fn) => {
+            guardFn = fn;
+        };
+        close.force = () => {
+            guardFn = null;
+            close();
+        };
         return close;
     }
 
@@ -328,8 +368,18 @@
             extra || null,
         ]);
     }
+    // Panels that belong to the platform (hidden inside another workspace)
+    // and panels only a workspace owner may use. Keyed by title or
+    // description key.
+    const PLATFORM_PANELS = new Set(['ui.security.wafTitle', 'ui.security.protectionTitle', 'ui.security.botsTitle', 'ui.security.honeypotTitle', 'ui.attack.desc', 'ui.score.settingsDesc', 'ui.certs.httpsTitle', 'ui.certs.acmeTitle', 'ui.certs.originPullTitle', 'ui.integrations.dpTitle', 'ui.integrations.metricsTitle', 'ui.cache.globalTitle', 'ui.atr.globalTitle', 'ui.workers.title', 'ui.automation.title', 'ui.settings.logsTitle', 'ui.settings.about']);
+    const OWNER_PANELS = new Set(['ui.security.rateTitle', 'ui.tokens.title', 'ui.ascode.title', 'ui.statusPage.title', 'ui.integrations.cfTitle', 'ui.integrations.discordTitle', 'ui.notify.telegramTitle', 'ui.notify.webhookTitle', 'ui.cfsync.bansTitle', 'ui.wsSettings.title']);
     function panel(titleKey, descKey, children) {
-        return h('section', { class: 'panel' }, [titleKey ? h('h3', { text: t(titleKey) }) : null, descKey ? h('p', { text: t(descKey) }) : null, ...[].concat(children)]);
+        const node = h('section', { class: 'panel' }, [titleKey ? h('h3', { text: t(titleKey) }) : null, descKey ? h('p', { text: t(descKey) }) : null, ...[].concat(children)]);
+        if (state.multiUser && state.ws && state.ws !== 'default') {
+            if (PLATFORM_PANELS.has(titleKey) || PLATFORM_PANELS.has(descKey)) node.hidden = true;
+            else if ((OWNER_PANELS.has(titleKey) || OWNER_PANELS.has(descKey)) && state.role !== 'owner' && state.role !== 'platform') node.hidden = true;
+        }
+        return node;
     }
 
     // ------------------------------------------------------------- charts
@@ -420,9 +470,10 @@
             st ? h('span', { text: t('ui.routes.requests', { n: num(st.requests) }) }) : null,
             st && st.errors ? chip(t('ui.routes.errors', { n: num(st.errors) }), 'alert') : null,
         ]);
-        const edit = h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
-        const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
-        const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
+        // Creating, deleting and re-targeting a route is the platform owner's (data-role).
+        const edit = h('button', { class: 'icon-btn icon-btn--lg', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
+        const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
+        const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
         if (ups) ups.addEventListener('click', () => upstreamDialog(route, onChanged));
         const head = h('div', { class: 'row__head' }, [
             h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]),
@@ -563,19 +614,21 @@
                 );
             }
             const name = input({ spellcheck: 'false', placeholder: 'ci-deploy', 'aria-label': t('ui.tokens.name') });
+            // A workspace token also has a role: the most it may do, whatever its scopes.
+            const wsRole = state.multiUser && state.ws && state.ws !== 'default' ? select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer') : null;
             const days = input({ type: 'number', min: 1, max: 3650, placeholder: '90', 'aria-label': t('ui.tokens.days') });
             const boxes = r.scopes.map((sc) => {
                 const cb = h('input', { attrs: { type: 'checkbox', value: sc, checked: sc === 'read' } });
                 return h('label', { class: 'check' }, [cb, h('span', { class: 'data', text: sc }), h('small', { class: 'muted', text: t(`ui.tokens.scopes.${sc.replace(':', '_')}`) })]);
             });
             const form = h('form', { attrs: { novalidate: true } }, [
-                h('div', { class: 'form-grid' }, [field('ui.tokens.name', name), field('ui.tokens.days', days, 'ui.tokens.daysHint')]),
+                h('div', { class: 'form-grid' }, [field('ui.tokens.name', name), field('ui.tokens.days', days, 'ui.tokens.daysHint'), wsRole ? field('ui.tokens.role', wsRole, 'ui.tokens.roleHint') : null]),
                 h('fieldset', { class: 'checks' }, [h('legend', { text: t('ui.tokens.scopesTitle') }), ...boxes]),
                 h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.tokens.create'), attrs: { type: 'submit' } })]),
             ]);
             onSubmit(form, async () => {
                 const scopes = boxes.map((b) => b.querySelector('input')).filter((cb) => cb.checked).map((cb) => cb.value);
-                const res = await api('POST', '/api/v1/tokens', { name: name.value.trim(), scopes, expiresDays: days.value ? Number(days.value) : undefined });
+                const res = await api('POST', '/api/v1/tokens', { name: name.value.trim(), scopes, expiresDays: days.value ? Number(days.value) : undefined, ...(wsRole ? { role: wsRole.value } : {}) });
                 showOnce({ title: t('ui.tokens.createdTitle'), body: t('ui.tokens.createdBody'), value: res.token });
                 draw();
             });
@@ -1045,8 +1098,16 @@
         { id: 'certs', icon: 'key', render: renderCerts },
         { sep: true },
         { id: 'settings', icon: 'settings', render: renderSettings },
-        { id: 'audit', icon: 'audit', render: renderAudit },
+        { id: 'audit', icon: 'audit', render: renderAudit, when: () => roleAtLeast('owner') },
+        // Multi-user mode: workspace pages (owner) and platform pages (platform owner).
+        { sep: true, when: () => state.multiUser },
+        { id: 'members', icon: 'sessions', render: (root) => renderMembers(root), when: () => inWorkspace() && roleAtLeast('owner') },
+        { id: 'access', icon: 'audit', render: (root) => renderAccess(root), when: () => inWorkspace() && roleAtLeast('owner') },
+        { id: 'workspaces', icon: 'routes', render: (root) => renderWorkspaces(root), when: () => state.multiUser && isPlatformAdmin() },
+        { id: 'users', icon: 'sessions', render: (root) => renderUsers(root), when: () => state.multiUser && isPlatformAdmin() },
+        { id: 'platformaudit', icon: 'audit', render: (root) => renderPlatformAudit(root), when: () => state.multiUser && isPlatformAdmin() },
     ];
+    const visiblePages = () => PAGES.filter((p) => !p.when || p.when());
 
     // ---------------------------------------------------------- overview
     function renderOverview(root) {
@@ -1145,8 +1206,12 @@
                 unit: w.latencyMs.p95 === null ? '' : t('ui.common.msUnit'),
                 context: t('ui.overview.latencyContext', { p50: ms(w.latencyMs.p50), p99: ms(w.latencyMs.p99) }),
             });
-            const used = live.memory.total ? (live.memory.total - live.memory.free) / live.memory.total : 0;
-            cards.memory.set({ text: pct(used), ratio: used, context: t('ui.overview.memoryContext', { rss: bytes(live.memory.rss), total: bytes(live.memory.total) }) });
+            // Machine memory is a platform fact: a workspace summary has none.
+            cards.memory.node.hidden = !live.memory;
+            if (live.memory) {
+                const used = live.memory.total ? (live.memory.total - live.memory.free) / live.memory.total : 0;
+                cards.memory.set({ text: pct(used), ratio: used, context: t('ui.overview.memoryContext', { rss: bytes(live.memory.rss), total: bytes(live.memory.total) }) });
+            }
             const p = state.summary && state.summary.posture;
             if (p) {
                 const kind = p.score >= 80 ? 'ok' : p.score >= 50 ? 'warn' : 'alert';
@@ -1195,7 +1260,7 @@
     // ------------------------------------------------------------ routes
     function renderRoutes(root) {
         const search = h('input', { attrs: { type: 'search', placeholder: t('ui.routes.search'), 'aria-label': t('ui.routes.search') } });
-        const add = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.routes.add')]);
+        const add = h('button', { class: 'btn btn--primary', data: { role: 'platform' }, attrs: { type: 'button' } }, [icon('plus'), t('ui.routes.add')]);
         root.append(pageHead(t('ui.titles.routes'), t('ui.routes.subtitle'), h('div', { class: 'form-actions' }, [h('label', { class: 'search' }, [icon('search'), search]), add])));
         const rows = h('div', { class: 'rows' });
         const head = h('div');
@@ -1368,7 +1433,7 @@
                 h('h3', { class: 'small', text: st.state === 'attack' || st.state === 'recovering' ? t('ui.attack.effectsTitle') : t('ui.attack.effectsInactive') })
             );
             const fx = h('ul', { class: 'list' });
-            for (const [k, v] of Object.entries(st.effects)) {
+            for (const [k, v] of Object.entries(st.effects || {})) {
                 if (v === false || (typeof v === 'number' && v >= 1)) continue;
                 fx.append(h('li', { text: t(`ui.attack.effects.${k}`, { v: typeof v === 'number' ? num(v, 2) : '' }) }));
             }
@@ -1380,7 +1445,9 @@
             }
             attackBox.append(tl);
         }
-        api('GET', '/api/v1/attack').then(drawAttack, (e) => clear(attackBox).append(errorState(e)));
+        // Attack mode is controlled by the platform owner; the panel is hidden in a workspace.
+        if (inWorkspace()) clear(attackBox);
+        else api('GET', '/api/v1/attack').then(drawAttack, (e) => clear(attackBox).append(errorState(e)));
 
         // Threat scoring (dasiiShield)
         const ts = { ...(c.threatScore || {}) };
@@ -2160,9 +2227,11 @@
             }
         });
 
+        // The time zone is the platform's.
+        if (inWorkspace()) tz.disabled = true;
         root.append(
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [panel('ui.password.title', 'ui.password.desc', [pwForm]), panel('ui.totp.title', 'ui.totp.desc', [totpBox])]),
+                h('div', {}, [panel('ui.password.title', 'ui.password.desc', [pwForm]), panel('ui.totp.title', 'ui.totp.desc', [totpBox]), isPlatformAdmin() && !inWorkspace() ? multiUserCard() : null, inWorkspace() ? workspaceSettingsCard() : null]),
                 h('div', {}, [
                     panel('ui.settings.appearance', null, [field('ui.settings.theme', theme), field('ui.settings.timezone', tz)]),
                     panel('ui.cache.globalTitle', null, [
@@ -2653,6 +2722,620 @@
         return {};
     }
 
+    // ====================================================== multi-user mode
+    // Everything below exists only while multiUser.enabled is true. The
+    // workspace switcher changes the API prefix (see scopedPath), so every
+    // page above shows the selected workspace without knowing about it; the
+    // server decides what the signed-in user may see and do.
+    const ROLE_RANK = { viewer: 1, editor: 2, owner: 3, platform: 4 };
+    const roleAtLeast = (wanted) => !state.multiUser || (ROLE_RANK[state.role] || 0) >= ROLE_RANK[wanted];
+    const isPlatformAdmin = () => !state.multiUser || Boolean(state.me && state.me.isPlatformAdmin);
+    const inWorkspace = () => Boolean(state.multiUser && state.ws && state.ws !== 'default');
+    const wsBase = () => `/api/v1/workspaces/${state.ws}`;
+
+    function currentWorkspace() {
+        return state.me ? state.me.workspaces.find((w) => w.id === state.ws) || null : null;
+    }
+
+    // Who am I and which workspace am I in. Returns false when the user has
+    // no workspace at all.
+    async function loadMe() {
+        state.me = await api('GET', '/api/v1/me');
+        let wanted = null;
+        try {
+            wanted = sessionStorage.getItem('ws');
+        } catch {
+            wanted = null;
+        }
+        const list = state.me.workspaces;
+        const pick = list.find((w) => w.id === wanted) || list.find((w) => w.id === 'default') || list[0] || null;
+        state.ws = pick ? pick.id : null;
+        state.role = pick ? pick.role : null;
+        return Boolean(pick);
+    }
+
+    async function switchWorkspace(id) {
+        const w = state.me.workspaces.find((x) => x.id === id);
+        if (!w) return;
+        state.ws = w.id;
+        state.role = w.role;
+        try {
+            sessionStorage.setItem('ws', w.id);
+        } catch {
+            // private mode: the choice lasts for this page only
+        }
+        stopEvents();
+        clear($('layer'));
+        state.summary = null;
+        buildNav();
+        drawWorkspaceBar();
+        route();
+        try {
+            await loadSummary();
+            route();
+            startEvents();
+        } catch (e) {
+            if (e.status !== 401) clear($('page')).append(errorState(e));
+        }
+    }
+
+    // Bar above the page: which workspace, and a clear sign when the
+    // platform owner is looking at somebody else's.
+    function drawWorkspaceBar() {
+        const bar = $('ws-bar');
+        if (!state.multiUser || !state.me) {
+            bar.hidden = true;
+            return;
+        }
+        clear(bar);
+        bar.hidden = false;
+        const list = state.me.workspaces;
+        const sel = select(list.map((w) => [w.id, w.status === 'suspended' ? t('ui.ws.suspendedName', { name: w.name }) : w.name]), state.ws, { 'aria-label': t('ui.ws.switch'), id: 'ws-select' });
+        sel.addEventListener('change', () => switchWorkspace(sel.value));
+        bar.append(h('label', { class: 'ws-bar__label', attrs: { for: 'ws-select' }, text: t('ui.ws.label') }), sel);
+        const w = currentWorkspace();
+        if (w) bar.append(chip(t(`ui.ws.roles.${w.role}`), w.role === 'platform' ? 'warn' : ''));
+        if (state.me.isPlatformAdmin && inWorkspace()) bar.append(h('span', { class: 'ws-bar__admin', attrs: { role: 'status' } }, [icon('alert', 'icon icon--14'), t('ui.ws.adminMode')]));
+        bar.append(h('span', { class: 'spacer' }), h('span', { class: 'ws-bar__user small muted', text: state.me.username }));
+    }
+
+    // Controls a role cannot use are switched off as they appear. This is
+    // for clarity only: the server checks every request.
+    function applyRole(root) {
+        if (!state.multiUser || !root || !root.querySelectorAll) return;
+        for (const n of root.querySelectorAll('[data-role]')) {
+            const need = n.dataset.role;
+            const ok = need === 'platform' ? state.role === 'platform' : roleAtLeast(need);
+            if (!ok) n.hidden = true;
+        }
+        // A heading whose panel is hidden goes with it.
+        for (const head of root.querySelectorAll('.section-head')) if (head.nextElementSibling && head.nextElementSibling.hidden && head.nextElementSibling.classList.contains('panel')) head.hidden = true;
+        if (state.role !== 'viewer') return;
+        for (const n of root.querySelectorAll('button[type="submit"], .btn--danger, .icon-btn--danger, .toggle input, [data-write]')) {
+            if (n.closest('[data-read]')) continue;
+            n.disabled = true;
+            n.setAttribute('aria-disabled', 'true');
+        }
+    }
+    function watchRole() {
+        if (!window.MutationObserver) return;
+        const obs = new MutationObserver((list) => {
+            for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) applyRole(n.parentNode || n);
+        });
+        obs.observe($('page'), { childList: true, subtree: true });
+        obs.observe($('layer'), { childList: true, subtree: true });
+    }
+
+    // ------------------------------------------- generated password panel
+    // Shows a freshly generated one-time password: hidden until revealed,
+    // copy, generate again. The value lives in this closure and in one text
+    // node; clear() wipes both.
+    function passwordPanel({ canRegenerate = true } = {}) {
+        let value = window.DasiiPassword.generate();
+        let shown = false;
+        const code = h('code', { class: 'data pw-panel__value', attrs: { 'aria-live': 'off' } });
+        const draw = () => {
+            code.textContent = shown ? value : '•'.repeat(value.length);
+        };
+        const reveal = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button', 'aria-pressed': 'false', 'data-read': true } });
+        const setReveal = () => {
+            reveal.textContent = t(shown ? 'ui.users.hide' : 'ui.users.reveal');
+            reveal.setAttribute('aria-pressed', String(shown));
+        };
+        reveal.addEventListener('click', () => {
+            shown = !shown;
+            setReveal();
+            draw();
+        });
+        const copy = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('copy', 'icon icon--14'), t('ui.users.copy')]);
+        copy.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(value);
+                toast(t('ui.common.copied'));
+            } catch {
+                toast(t('ui.common.copyFailed'), 'error');
+            }
+        });
+        const again = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('reload', 'icon icon--14'), t('ui.users.regenerate')]);
+        again.addEventListener('click', () => {
+            value = window.DasiiPassword.generate();
+            draw();
+        });
+        setReveal();
+        draw();
+        const node = h('div', { class: 'pw-panel' }, [
+            h('div', { class: 'pw-panel__label small', text: t('ui.users.tempPassword') }),
+            h('div', { class: 'secret-box' }, [code]),
+            h('div', { class: 'form-actions' }, [reveal, copy, canRegenerate ? again : null]),
+            h('p', { class: 'small pw-panel__notice', text: t('ui.users.shownOnce') }),
+        ]);
+        return {
+            node,
+            value: () => value,
+            lock() {
+                again.hidden = true;
+            },
+            clear() {
+                value = '';
+                code.textContent = '';
+            },
+        };
+    }
+
+    // Second step of "add user" and "reset password": the password stays on
+    // screen until the owner confirms it was written down. The dialog cannot
+    // be closed before that.
+    function confirmSavedStep(dialog, pw, close, done) {
+        const check = h('input', { attrs: { type: 'checkbox', id: 'pw-saved' } });
+        const closeBtn = h('button', { class: 'btn btn--primary', text: t('ui.common.done'), attrs: { type: 'button', disabled: true } });
+        check.addEventListener('change', () => {
+            closeBtn.disabled = !check.checked;
+        });
+        closeBtn.addEventListener('click', () => {
+            pw.clear();
+            close.force();
+            if (done) done();
+        });
+        pw.lock();
+        dialog.append(h('label', { class: 'check', attrs: { for: 'pw-saved' } }, [check, h('span', { text: t('ui.users.savedConfirm') })]), h('div', { class: 'dialog__actions' }, [closeBtn]));
+        close.guard(() => check.checked);
+        check.focus();
+    }
+
+    function userDialog(onDone) {
+        const titleId = 'user-dlg';
+        const pw = passwordPanel();
+        const name = input({ autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', maxlength: 32, required: true, placeholder: 'ayse.k', 'data-autofocus': true });
+        const hint = h('small', { class: 'field__state', attrs: { 'aria-live': 'polite' } });
+        const spaces = (state.me ? state.me.workspaces : []).filter((w) => w.id !== 'default');
+        const ws = select([['', t('ui.users.noWorkspace')], ...spaces.map((w) => [w.id, w.name])], inWorkspace() ? state.ws : '');
+        const role = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer');
+        const submit = h('button', { class: 'btn btn--primary', text: t('ui.users.create'), attrs: { type: 'submit', disabled: true } });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
+        let timer = null;
+        let valid = false;
+        // Live check of the user name (format first, then with the server).
+        name.addEventListener('input', () => {
+            clearTimeout(timer);
+            valid = false;
+            submit.disabled = true;
+            const v = name.value.trim().toLowerCase();
+            if (!/^[a-z0-9._-]{3,32}$/.test(v)) {
+                hint.textContent = v ? t('ui.users.nameRules') : '';
+                return;
+            }
+            hint.textContent = '';
+            timer = setTimeout(async () => {
+                try {
+                    const r = await api('GET', `/api/v1/users/check?username=${encodeURIComponent(v)}`);
+                    if (name.value.trim().toLowerCase() !== v) return;
+                    valid = r.ok;
+                    hint.textContent = r.ok ? t('ui.users.nameFree') : r.error;
+                    submit.disabled = !r.ok;
+                } catch (e) {
+                    hint.textContent = e.message;
+                }
+            }, 250);
+        });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            h('label', { class: 'field' }, [h('span', { text: t('ui.users.username') }), name, hint]),
+            h('div', { class: 'form-grid' }, [field('ui.users.workspace', ws), field('ui.users.role', role)]),
+            pw.node,
+            h('div', { class: 'dialog__actions' }, [cancel, submit]),
+        ]);
+        const dialog = h('div', { class: 'dialog dialog--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [h('h2', { text: t('ui.users.addTitle'), attrs: { id: titleId } }), form]);
+        const close = openLayer(dialog, { onClose: () => pw.clear() });
+        cancel.addEventListener('click', close);
+        onSubmit(form, async () => {
+            if (!valid) return;
+            const body = { username: name.value.trim().toLowerCase(), password: pw.value() };
+            if (ws.value) Object.assign(body, { workspaceId: ws.value, role: role.value });
+            await api('POST', '/api/v1/users', body);
+            toast(t('ui.users.created', { username: body.username }));
+            // Keep only the password panel; the form is gone.
+            form.replaceWith(h('p', { text: t('ui.users.createdBody', { username: body.username }) }), pw.node);
+            confirmSavedStep(dialog, pw, close, onDone);
+        });
+    }
+
+    function resetDialog(user, onDone) {
+        const titleId = 'reset-dlg';
+        const pw = passwordPanel();
+        const go = h('button', { class: 'btn btn--danger', text: t('ui.users.resetConfirm'), attrs: { type: 'button' } });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button', 'data-autofocus': true } });
+        const actions = h('div', { class: 'dialog__actions' }, [cancel, go]);
+        const dialog = h('div', { class: 'dialog dialog--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+            h('h2', { text: t('ui.users.resetTitle', { username: user.username }), attrs: { id: titleId } }),
+            h('p', { text: t('ui.users.resetBody') }),
+            pw.node,
+            actions,
+        ]);
+        const close = openLayer(dialog, { onClose: () => pw.clear() });
+        cancel.addEventListener('click', close);
+        go.addEventListener('click', async () => {
+            go.disabled = true;
+            try {
+                await api('POST', '/api/v1/users/reset-password', { id: user.id, password: pw.value() });
+                toast(t('ui.users.resetDone', { username: user.username }));
+                actions.remove();
+                confirmSavedStep(dialog, pw, close, onDone);
+            } catch (e) {
+                go.disabled = false;
+                fail(e);
+            }
+        });
+    }
+
+    // Forced password change step after a first login or a reset.
+    function showForcedChange(currentPassword) {
+        const card = document.querySelector('.login__card');
+        const loginForm = $('login-form');
+        loginForm.hidden = true;
+        const old = $('force-form');
+        if (old) old.remove();
+        let current = currentPassword || '';
+        const cur = input({ type: 'password', autocomplete: 'current-password' });
+        const next = input({ type: 'password', autocomplete: 'new-password', minlength: 12 });
+        const again = input({ type: 'password', autocomplete: 'new-password' });
+        const err = h('p', { class: 'login__error', attrs: { role: 'alert' } });
+        const form = h('form', { attrs: { novalidate: true, id: 'force-form' } }, [
+            h('h2', { text: t('ui.force.title') }),
+            h('p', { class: 'muted small', text: t('ui.force.body') }),
+            current ? null : field('ui.password.current', cur),
+            field('ui.password.new', next, 'ui.password.rules'),
+            field('ui.password.confirm', again),
+            err,
+            h('button', { class: 'btn btn--primary', text: t('ui.force.submit'), attrs: { type: 'submit' } }),
+        ]);
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            err.textContent = '';
+            if (next.value !== again.value) return (err.textContent = t('ui.password.mismatch'));
+            try {
+                const r = await api('POST', '/api/password', { currentPassword: current || cur.value, newPassword: next.value });
+                current = '';
+                state.csrf = r.csrfToken;
+                state.session = await api('GET', '/api/session');
+                form.remove();
+                loginForm.hidden = false;
+                await showApp();
+            } catch (x) {
+                err.textContent = x.message;
+            }
+            return undefined;
+        });
+        $('app-view').hidden = true;
+        $('login-view').hidden = false;
+        card.append(form);
+        (current ? next : cur).focus();
+    }
+
+    // ---------------------------------------------------- workspace pages
+    function simpleTable(columns, rows) {
+        return h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, columns.map((c) => h('th', { text: c, attrs: { scope: 'col' } })))]), h('tbody', {}, rows)])]);
+    }
+
+    // Members page: who is in this workspace and with which role.
+    function renderMembers(root) {
+        root.append(pageHead(t('ui.titles.members'), t('ui.members.subtitle')));
+        const box = h('div', {}, [skeleton(4)]);
+        const name = input({ autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', maxlength: 32, placeholder: 'ayse.k', required: true });
+        const role = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer');
+        const form = h('form', { attrs: { novalidate: true } }, [h('div', { class: 'form-grid' }, [field('ui.users.username', name, 'ui.members.addHint'), field('ui.users.role', role)]), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.members.add'), attrs: { type: 'submit' } })])]);
+        async function load() {
+            try {
+                const { members } = await api('GET', `${wsBase()}/members`);
+                clear(box);
+                if (!members.length) return box.append(emptyState(t('ui.members.empty')));
+                box.append(
+                    simpleTable(
+                        ['username', 'role', 'status', 'actions'].map((k) => t(`ui.members.col.${k}`)),
+                        members.map((m) => {
+                            const sel = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), m.role, { 'aria-label': t('ui.members.roleOf', { username: m.username }) });
+                            sel.addEventListener('change', async () => {
+                                try {
+                                    await api('POST', `${wsBase()}/members/set`, { username: m.username, role: sel.value });
+                                    toast(t('ui.common.saved'));
+                                } catch (e) {
+                                    fail(e);
+                                    load();
+                                }
+                            });
+                            const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.members.removeLabel', { username: m.username }) } }, [icon('trash')]);
+                            rm.addEventListener('click', async () => {
+                                if (!(await confirmDialog({ title: t('ui.members.removeTitle', { username: m.username }), body: t('ui.members.removeBody'), confirm: t('ui.common.remove') }))) return;
+                                try {
+                                    await api('POST', `${wsBase()}/members/remove`, { username: m.username });
+                                    load();
+                                } catch (e) {
+                                    fail(e);
+                                }
+                            });
+                            return h('tr', {}, [h('td', { class: 'data', text: m.username }), h('td', {}, [sel]), h('td', {}, [chip(t(m.status === 'active' ? 'ui.users.active' : 'ui.users.disabled'), m.status === 'active' ? 'ok' : 'warn'), m.twoFactor ? chip(t('ui.users.twoFactor'), 'ok') : null]), h('td', {}, [rm])]);
+                        })
+                    )
+                );
+            } catch (e) {
+                clear(box).append(errorState(e));
+            }
+            return undefined;
+        }
+        onSubmit(form, async () => {
+            await api('POST', `${wsBase()}/members/set`, { username: name.value.trim().toLowerCase(), role: role.value });
+            name.value = '';
+            toast(t('ui.common.saved'));
+            load();
+        });
+        root.append(panel('ui.members.addTitle', 'ui.members.addDesc', [form]), sectionHead(t('ui.members.listTitle')), box);
+        load();
+        return {};
+    }
+
+    // Admin access page: every time the platform owner opened this workspace.
+    function renderAccess(root) {
+        root.append(pageHead(t('ui.titles.access'), t('ui.access.subtitle')));
+        const box = h('div', {}, [skeleton(6)]);
+        root.append(box);
+        api('GET', `${wsBase()}/admin-access?limit=300`).then(
+            ({ entries }) => {
+                clear(box);
+                if (!entries.length) return box.append(emptyState(t('ui.access.empty')));
+                return box.append(
+                    simpleTable(
+                        ['time', 'actor', 'what', 'filter', 'ip'].map((k) => t(`ui.access.col.${k}`)),
+                        entries.map((e) => h('tr', {}, [h('td', { text: when(Date.parse(e.time)) }), h('td', { class: 'data', text: (e.detail && e.detail.actor) || '' }), h('td', { class: 'data', text: e.detail ? `${e.detail.method} ${e.detail.path}` : '' }), h('td', { class: 'data', text: (e.detail && e.detail.query) || '' }), h('td', { class: 'data', text: e.ip || '' })]))
+                    )
+                );
+            },
+            (e) => clear(box).append(errorState(e))
+        );
+        return {};
+    }
+
+    // ----------------------------------------------------- platform pages
+    const QUOTA_KEYS = ['maxRoutes', 'maxRules', 'logRetentionDays', 'maxConnections', 'cacheMB', 'requestsPerSecond', 'rateLimitMax'];
+    function quotaDialog(w, onDone) {
+        const titleId = 'quota-dlg';
+        const inputs = Object.fromEntries(QUOTA_KEYS.map((k) => [k, input({ type: 'number', min: 0, value: w.quotas[k], inputmode: 'numeric' })]));
+        const ports = input({ value: (w.portAllowlist || []).join(', '), spellcheck: 'false', placeholder: '3000-3099, 8080' });
+        const nameInput = input({ value: w.name, maxlength: 60, required: true, 'data-autofocus': true });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            field('ui.workspaces.name', nameInput),
+            h('div', { class: 'form-grid' }, QUOTA_KEYS.map((k) => field(`ui.workspaces.quota.${k}`, inputs[k]))),
+            h('p', { class: 'small muted', text: t('ui.workspaces.quotaHint') }),
+            field('ui.workspaces.ports', ports, 'ui.workspaces.portsHint'),
+            h('div', { class: 'dialog__actions' }, [cancel, h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        const dialog = h('div', { class: 'dialog dialog--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [h('h2', { text: t('ui.workspaces.editTitle', { name: w.name }), attrs: { id: titleId } }), form]);
+        const close = openLayer(dialog);
+        cancel.addEventListener('click', close);
+        onSubmit(form, async () => {
+            const quotas = Object.fromEntries(QUOTA_KEYS.map((k) => [k, Number(inputs[k].value)]));
+            const portAllowlist = ports.value.split(',').map((s) => s.trim()).filter(Boolean);
+            await api('POST', `/api/v1/workspaces/${w.id}/update`, { ...(w.id === 'default' ? {} : { name: nameInput.value.trim() }), quotas, portAllowlist });
+            toast(t('ui.common.saved'));
+            close();
+            onDone();
+        });
+    }
+
+    // Workspaces page: list, create, quotas, suspend, delete.
+    function renderWorkspaces(root) {
+        const name = input({ maxlength: 60, required: true, placeholder: t('ui.workspaces.namePlaceholder') });
+        const form = h('form', { attrs: { novalidate: true } }, [h('div', { class: 'form-grid' }, [field('ui.workspaces.name', name), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', attrs: { type: 'submit' } }, [icon('plus'), t('ui.workspaces.create')])])])]);
+        root.append(pageHead(t('ui.titles.workspaces'), t('ui.workspaces.subtitle')));
+        const box = h('div', { class: 'rows' }, [skeleton(4)]);
+        async function refreshMe() {
+            await loadMe();
+            drawWorkspaceBar();
+        }
+        async function load() {
+            try {
+                const { workspaces } = await api('GET', '/api/v1/workspaces');
+                clear(box);
+                for (const w of workspaces) {
+                    const actions = h('div', { class: 'row__actions' });
+                    const open = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.workspaces.open'), attrs: { type: 'button' } });
+                    open.addEventListener('click', async () => {
+                        await refreshMe();
+                        location.hash = '#/overview';
+                        switchWorkspace(w.id);
+                    });
+                    const edit = h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.workspaces.editLabel', { name: w.name }) } }, [icon('edit')]);
+                    edit.addEventListener('click', () => quotaDialog(w, load));
+                    actions.append(open, edit);
+                    if (w.id !== 'default') {
+                        const sus = h('button', { class: 'btn btn--secondary btn--compact', text: t(w.status === 'suspended' ? 'ui.workspaces.resume' : 'ui.workspaces.suspend'), attrs: { type: 'button' } });
+                        sus.addEventListener('click', async () => {
+                            const to = w.status === 'suspended' ? 'active' : 'suspended';
+                            if (to === 'suspended' && !(await confirmDialog({ title: t('ui.workspaces.suspendTitle', { name: w.name }), body: t('ui.workspaces.suspendBody'), confirm: t('ui.workspaces.suspend') }))) return;
+                            try {
+                                await api('POST', `/api/v1/workspaces/${w.id}/update`, { status: to });
+                                await refreshMe();
+                                load();
+                            } catch (e) {
+                                fail(e);
+                            }
+                        });
+                        const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.workspaces.deleteLabel', { name: w.name }) } }, [icon('trash')]);
+                        del.addEventListener('click', async () => {
+                            if (!(await confirmDialog({ title: t('ui.workspaces.deleteTitle', { name: w.name }), body: t('ui.workspaces.deleteBody'), confirm: t('ui.common.remove') }))) return;
+                            try {
+                                await api('POST', `/api/v1/workspaces/${w.id}/delete`, {});
+                                await refreshMe();
+                                load();
+                            } catch (e) {
+                                fail(e);
+                            }
+                        });
+                        actions.append(sus, del);
+                    }
+                    box.append(
+                        h('div', { class: 'row' }, [
+                            h('div', { class: 'row__head' }, [
+                                h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]),
+                                h('div', { class: 'row__main' }, [
+                                    h('strong', { text: w.name }),
+                                    h('div', { class: 'row__facts' }, [chip(t(w.status === 'suspended' ? 'ui.workspaces.suspended' : 'ui.workspaces.active'), w.status === 'suspended' ? 'warn' : 'ok'), h('span', { class: 'data', text: w.slug }), h('span', { text: t('ui.workspaces.counts', { routes: num(w.routes), members: num(w.members) }) })]),
+                                ]),
+                                actions,
+                            ]),
+                        ])
+                    );
+                }
+            } catch (e) {
+                clear(box).append(errorState(e));
+            }
+        }
+        onSubmit(form, async () => {
+            await api('POST', '/api/v1/workspaces', { name: name.value.trim() });
+            name.value = '';
+            toast(t('ui.workspaces.created'));
+            await refreshMe();
+            load();
+        });
+        root.append(panel('ui.workspaces.createTitle', 'ui.workspaces.createDesc', [form]), sectionHead(t('ui.workspaces.listTitle')), box);
+        load();
+        return {};
+    }
+
+    // Users page: accounts, their workspaces, reset, disable, delete.
+    function renderUsers(root) {
+        const add = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.users.add')]);
+        root.append(pageHead(t('ui.titles.users'), t('ui.users.subtitle'), h('div', { class: 'form-actions' }, [add])));
+        const box = h('div', {}, [skeleton(4)]);
+        root.append(box);
+        async function load() {
+            try {
+                const { users } = await api('GET', '/api/v1/users');
+                clear(box).append(
+                    simpleTable(
+                        ['username', 'status', 'workspaces', 'actions'].map((k) => t(`ui.users.col.${k}`)),
+                        users.map((u) => {
+                            const cell = h('td', {}, [h('div', { class: 'form-actions' })]);
+                            const actions = cell.firstChild;
+                            if (!u.isPlatformAdmin) {
+                                const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.users.reset'), attrs: { type: 'button', 'aria-label': t('ui.users.resetLabel', { username: u.username }) } });
+                                reset.addEventListener('click', () => resetDialog(u, load));
+                                const tog = h('button', { class: 'btn btn--secondary btn--compact', text: t(u.status === 'active' ? 'ui.users.disable' : 'ui.users.enable'), attrs: { type: 'button', 'aria-label': t(u.status === 'active' ? 'ui.users.disableLabel' : 'ui.users.enableLabel', { username: u.username }) } });
+                                tog.addEventListener('click', async () => {
+                                    try {
+                                        await api('POST', '/api/v1/users/status', { id: u.id, status: u.status === 'active' ? 'disabled' : 'active' });
+                                        load();
+                                    } catch (e) {
+                                        fail(e);
+                                    }
+                                });
+                                const del = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.users.deleteLabel', { username: u.username }) } }, [icon('trash')]);
+                                del.addEventListener('click', async () => {
+                                    if (!(await confirmDialog({ title: t('ui.users.deleteTitle', { username: u.username }), body: t('ui.users.deleteBody'), confirm: t('ui.common.remove') }))) return;
+                                    try {
+                                        await api('POST', '/api/v1/users/delete', { id: u.id });
+                                        load();
+                                    } catch (e) {
+                                        fail(e);
+                                    }
+                                });
+                                actions.append(reset, tog, del);
+                            }
+                            return h('tr', {}, [
+                                h('td', { class: 'data', text: u.username }),
+                                h('td', {}, [u.isPlatformAdmin ? chip(t('ui.ws.roles.platform'), 'warn') : chip(t(u.status === 'active' ? 'ui.users.active' : 'ui.users.disabled'), u.status === 'active' ? 'ok' : 'warn'), u.twoFactor ? chip(t('ui.users.twoFactor'), 'ok') : null, u.mustChangePassword ? chip(t('ui.users.mustChange')) : null]),
+                                h('td', { text: u.isPlatformAdmin ? t('ui.users.allWorkspaces') : u.memberships.map((m) => `${m.name} (${t(`ui.ws.roles.${m.role}`)})`).join(', ') || t('ui.users.noWorkspace') }),
+                                cell,
+                            ]);
+                        })
+                    )
+                );
+            } catch (e) {
+                clear(box).append(errorState(e));
+            }
+        }
+        add.addEventListener('click', () => userDialog(load));
+        load();
+        return {};
+    }
+
+    // Platform Denetimi: the platform audit log and every admin access entry.
+    function renderPlatformAudit(root) {
+        root.append(pageHead(t('ui.titles.platformaudit'), t('ui.platformAudit.subtitle')));
+        const a = h('div', {}, [skeleton(4)]);
+        const b = h('div', {}, [skeleton(4)]);
+        root.append(sectionHead(t('ui.platformAudit.accessTitle')), a, sectionHead(t('ui.platformAudit.auditTitle')), b);
+        api('GET', '/api/v1/platform/audit?limit=300').then(
+            (r) => {
+                clear(a);
+                clear(b);
+                if (!r.adminAccess.length) a.append(emptyState(t('ui.access.empty')));
+                else a.append(simpleTable(['time', 'workspace', 'what', 'filter', 'ip'].map((k) => t(`ui.access.col.${k}`)), r.adminAccess.map((e) => h('tr', {}, [h('td', { text: when(Date.parse(e.time)) }), h('td', { text: e.workspace.name }), h('td', { class: 'data', text: e.detail ? `${e.detail.method} ${e.detail.path}` : '' }), h('td', { class: 'data', text: (e.detail && e.detail.query) || '' }), h('td', { class: 'data', text: e.ip || '' })]))));
+                if (!r.audit.length) b.append(emptyState(t('ui.audit.empty')));
+                else b.append(simpleTable(['time', 'event', 'ip', 'detail'].map((k) => t(`ui.audit.col.${k}`)), r.audit.map((e) => h('tr', {}, [h('td', { text: when(Date.parse(e.time)) }), h('td', { text: tCode('events', e.event) }), h('td', { class: 'data', text: e.ip || '' }), h('td', { class: 'data', text: e.detail ? JSON.stringify(e.detail) : '' })]))));
+            },
+            (e) => {
+                clear(a).append(errorState(e));
+                clear(b);
+            }
+        );
+        return {};
+    }
+
+    // Ayarlar card: the mode switch (platform owner only).
+    function multiUserCard() {
+        const on = Boolean(state.multiUser);
+        return panel('ui.multiuser.title', 'ui.multiuser.desc', [
+            h('ul', { class: 'small muted list' }, ['ui.multiuser.point1', 'ui.multiuser.point2', 'ui.multiuser.point3'].map((k) => h('li', { text: t(k) }))),
+            toggle({
+                labelKey: 'ui.multiuser.toggle',
+                hintKey: on ? 'ui.multiuser.onHint' : 'ui.multiuser.offHint',
+                checked: on,
+                onChange: async (v) => {
+                    if (!v && !(await confirmDialog({ title: t('ui.multiuser.offTitle'), body: t('ui.multiuser.offBody'), confirm: t('ui.multiuser.offConfirm'), danger: false }))) throw new Error(t('ui.common.cancelled'));
+                    await saveConfig({ multiUser: { ...(state.config.multiUser || {}), enabled: v } });
+                    state.session = await api('GET', '/api/session');
+                    try {
+                        sessionStorage.removeItem('ws');
+                    } catch {
+                        // nothing stored
+                    }
+                    await showApp();
+                },
+            }),
+        ]);
+    }
+
+    // Ayarlar card inside a workspace: switches that belong to the workspace.
+    function workspaceSettingsCard() {
+        const c = state.config;
+        const sw = (key, labelKey, hintKey) => toggle({ labelKey, hintKey, checked: c[key] === true, onChange: (v) => saveConfig({ [key]: v }) });
+        return panel('ui.wsSettings.title', 'ui.wsSettings.desc', [
+            sw('enableAccessLogs', 'ui.wsSettings.accessLogs', 'ui.wsSettings.accessLogsHint'),
+            sw('customErrorPages', 'ui.wsSettings.errorPages', 'ui.wsSettings.errorPagesHint'),
+            sw('notifyAdminAccess', 'ui.wsSettings.notifyAccess', 'ui.wsSettings.notifyAccessHint'),
+            sw('attackCloudflare', 'ui.wsSettings.attackCf', 'ui.wsSettings.attackCfHint'),
+        ]);
+    }
+
     // ============================================================ shell
     function currentTheme() {
         try {
@@ -2696,7 +3379,7 @@
     function buildNav() {
         const nav = clear($('nav'));
         const bottom = clear($('bottom-nav'));
-        for (const p of PAGES) {
+        for (const p of visiblePages()) {
             if (p.sep) {
                 nav.append(h('div', { class: 'nav-sep', attrs: { role: 'separator' } }));
                 continue;
@@ -2714,7 +3397,7 @@
 
     function route() {
         const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || 'overview';
-        const page = PAGES.find((p) => p.id === id) || PAGES[0];
+        const page = visiblePages().find((p) => p.id === id) || PAGES[0];
         if (state.pageApi && state.pageApi.destroy) state.pageApi.destroy();
         state.page = page.id;
         markNav(page.id);
@@ -2741,13 +3424,14 @@
         drawAttackBanner(s.live);
         state.tz = s.config.timezone || 'Europe/Istanbul';
         $('profile-version').textContent = t('ui.profile.version', { version: s.version });
+        if (state.multiUser && state.me) document.querySelector('#profile-btn strong').textContent = state.me.username;
     }
 
     // Server-sent events: live summary every few seconds.
     function startEvents() {
         stopEvents();
         if (document.hidden || !window.EventSource) return;
-        const es = new EventSource('/api/events');
+        const es = new EventSource(scopedPath('/api/events', 'GET'));
         state.events = es;
         es.addEventListener('summary', (e) => {
             try {
@@ -2850,7 +3534,7 @@
             const s = text.trim();
             const lower = s.toLowerCase();
             const out = [];
-            for (const p of PAGES) if (!p.sep && (!lower || t(`ui.titles.${p.id}`).toLocaleLowerCase('tr-TR').includes(s.toLocaleLowerCase('tr-TR')))) out.push({ icon: p.icon, label: t('ui.palette.goTo', { page: t(`ui.titles.${p.id}`) }), run: () => (location.hash = `#/${p.id}`) });
+            for (const p of visiblePages()) if (!p.sep && (!lower || t(`ui.titles.${p.id}`).toLocaleLowerCase('tr-TR').includes(s.toLocaleLowerCase('tr-TR')))) out.push({ icon: p.icon, label: t('ui.palette.goTo', { page: t(`ui.titles.${p.id}`) }), run: () => (location.hash = `#/${p.id}`) });
             if (/^[0-9a-f-]{36}$/i.test(s)) out.unshift({ icon: 'logs', label: t('ui.palette.openRequest', { id: s }), run: () => openDecision(s) });
             if (/^[0-9a-f:.]+(\/\d{1,3})?$/i.test(s) && (s.includes('.') || s.includes(':'))) {
                 out.unshift({ icon: 'bans', label: t('ui.palette.ban', { ip: s }), run: () => banIp(s) });
@@ -2934,12 +3618,47 @@
         $('login-totp-field').hidden = true;
         $('login-password').value = '';
         $('login-error').textContent = '';
-        $('login-password').focus();
+        $('ws-bar').hidden = true;
+        state.me = null;
+        const forced = $('force-form');
+        if (forced) forced.remove();
+        $('login-form').hidden = false;
+        // Multi-user mode asks for a user name; otherwise the form is the v3.1 one.
+        const mu = Boolean(state.session && state.session.multiUser);
+        $('login-username-field').hidden = !mu;
+        $('login-username-hidden').disabled = mu;
+        if (mu) $('login-username').focus();
+        else $('login-password').focus();
     }
     async function showApp() {
+        state.multiUser = Boolean(state.session && state.session.multiUser);
+        state.me = null;
+        state.ws = null;
+        state.role = null;
+        state.summary = null;
+        if (state.multiUser) {
+            if (state.session.user && state.session.user.mustChangePassword) return showForcedChange('');
+            let any = false;
+            try {
+                any = await loadMe();
+            } catch (e) {
+                if (e.status === 401) return undefined;
+                throw e;
+            }
+            if (!any) {
+                // Signed in, but not a member anywhere yet.
+                $('login-view').hidden = true;
+                $('app-view').hidden = false;
+                buildNav();
+                drawWorkspaceBar();
+                clear($('page')).append(emptyState(t('ui.ws.none')));
+                return undefined;
+            }
+        }
         $('login-view').hidden = true;
         $('app-view').hidden = false;
         buildNav();
+        drawWorkspaceBar();
         route();
         try {
             await loadSummary();
@@ -2958,10 +3677,13 @@
             $('login-error').textContent = '';
             try {
                 const body = { password: $('login-password').value };
+                if (!$('login-username-field').hidden) body.username = $('login-username').value.trim().toLowerCase();
                 if (!$('login-totp-field').hidden) body.totp = $('login-totp').value.trim();
                 const r = await api('POST', '/api/login', body);
                 state.csrf = r.csrfToken;
                 state.session = await api('GET', '/api/session');
+                // First login or after a reset: set an own password before anything else.
+                if (r.mustChangePassword) return showForcedChange(body.password);
                 await showApp();
             } catch (err) {
                 if (err.code === 'auth.totpRequired') {
@@ -3064,6 +3786,7 @@
         applyStaticText();
         initLogin();
         $('profile-btn').addEventListener('click', toggleProfileMenu);
+        watchRole();
         window.addEventListener('hashchange', route);
         try {
             const s = await api('GET', '/api/session');

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dasiiproxy admin API
-  version: 3.1.0
+  version: 3.2.0
   description: |
     API behind the dashboard, served on the dashboard listener
     (127.0.0.1:8081 by default). Authentication is a session cookie
@@ -11,6 +11,13 @@ info:
     matches `Host` when present. Bodies are JSON (`application/json`, at
     most 64 KB). Errors are `{ "error": "<Turkish message>", "code": "<stable code>" }`.
     Admin actions are recorded in the audit log.
+
+    Multi-user mode (off by default, see workspaces.md): every request that
+    works on a workspace also exists as `/api/v1/workspaces/{id}/...` with
+    the role named in `x-role`; the legacy paths mean the default workspace
+    and are the platform owner's. `x-routes` at the end of this document is
+    the complete route table (level, role, token scope). Routes of level
+    `manage` answer 404 while the mode is off and never accept API tokens.
   license:
     name: Apache-2.0
 servers:
@@ -443,3 +450,296 @@ paths:
       summary: Audit log, newest first
       parameters: [{ name: limit, in: query, schema: { type: integer, maximum: 500 } }]
       responses: { '200': { description: '[{ time, event, ip, detail }]' } }
+# ---- generated from src/admin/routes.js by scripts/openapi-sync.js; do not edit below ----
+  /api/v1/workspaces/{id}/status:
+    get: { summary: 'Workspace-scoped GET /api/status: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/metrics:
+    get: { summary: 'Workspace-scoped GET /api/metrics: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/metrics/history:
+    get: { summary: 'Workspace-scoped GET /api/metrics/history: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/decisions:
+    get: { summary: 'Workspace-scoped GET /api/decisions: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/decision:
+    get: { summary: 'Workspace-scoped GET /api/decision: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/decisions/test:
+    post: { summary: 'Workspace-scoped POST /api/decisions/test: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/config:
+    get: { summary: 'Workspace-scoped GET /api/config: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+    post: { summary: 'Workspace-scoped POST /api/config: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/whitelist:
+    get: { summary: 'Workspace-scoped GET /api/whitelist: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/blacklist:
+    get: { summary: 'Workspace-scoped GET /api/blacklist: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/bans:
+    get: { summary: 'Workspace-scoped GET /api/bans: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/attack:
+    get: { summary: 'Workspace-scoped GET /api/v1/attack: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/score:
+    get: { summary: 'Workspace-scoped GET /api/v1/score: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/score/top:
+    get: { summary: 'Workspace-scoped GET /api/v1/score/top: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules:
+    get: { summary: 'Workspace-scoped GET /api/v1/rules: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+    post: { summary: 'Workspace-scoped POST /api/v1/rules: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/versions:
+    get: { summary: 'Workspace-scoped GET /api/v1/rules/versions: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/version:
+    get: { summary: 'Workspace-scoped GET /api/v1/rules/version: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/test:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/test: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/dry-run:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/dry-run: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/posture:
+    get: { summary: 'Workspace-scoped GET /api/posture: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/summary:
+    get: { summary: 'Workspace-scoped GET /api/summary: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/events:
+    get: { summary: 'Workspace-scoped GET /api/events: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/vhosts:
+    get: { summary: 'Workspace-scoped GET /api/vhosts: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/routes:
+    get: { summary: 'Workspace-scoped GET /api/v1/routes: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cache:
+    get: { summary: 'Workspace-scoped GET /api/v1/cache: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cloudflare/bans:
+    get: { summary: 'Workspace-scoped GET /api/v1/cloudflare/bans: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cloudflare/dns:
+    get: { summary: 'Workspace-scoped GET /api/v1/cloudflare/dns: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/notify:
+    get: { summary: 'Workspace-scoped GET /api/v1/notify: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/certs:
+    get: { summary: 'Workspace-scoped GET /api/v1/certs: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+    post: { summary: 'Workspace-scoped POST /api/v1/certs: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/access-logs:
+    get: { summary: 'Workspace-scoped GET /api/access-logs: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/sessions:
+    get: { summary: 'GET /api/sessions. Needs: viewer or above.', x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/sessions:
+    get: { summary: 'Workspace-scoped GET /api/sessions: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/sessions/logs:
+    get: { summary: 'Workspace-scoped GET /api/sessions/logs: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/sessions/list:
+    get: { summary: 'Workspace-scoped GET /api/sessions/list: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/metrics/prometheus:
+    get: { summary: 'Prometheus text for this workspace only. Needs: viewer or above.', x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/metrics/prometheus:
+    get: { summary: 'Workspace-scoped GET /api/v1/metrics/prometheus: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/error-pages:
+    get: { summary: 'Custom error pages of the workspace: which status codes have one. Needs: viewer or above.', x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+    post: { summary: 'Set ({ code, html }) or remove ({ code }) a custom error page; static HTML only. Needs: editor or above.', x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/error-pages:
+    get: { summary: 'Workspace-scoped GET /api/v1/error-pages: the same request and answer, for workspace {id}. Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+    post: { summary: 'Workspace-scoped POST /api/v1/error-pages: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/whitelist/add:
+    post: { summary: 'Workspace-scoped POST /api/whitelist/add: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/whitelist/delete:
+    post: { summary: 'Workspace-scoped POST /api/whitelist/delete: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/bans/add:
+    post: { summary: 'Workspace-scoped POST /api/bans/add: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/bans/remove:
+    post: { summary: 'Workspace-scoped POST /api/bans/remove: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/sessions/ban:
+    post: { summary: 'Workspace-scoped POST /api/sessions/ban: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/sessions/unban:
+    post: { summary: 'Workspace-scoped POST /api/sessions/unban: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/update:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/update: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/delete:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/delete: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/toggle:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/toggle: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/reorder:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/reorder: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/rules/rollback:
+    post: { summary: 'Workspace-scoped POST /api/v1/rules/rollback: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cache/purge:
+    post: { summary: 'Workspace-scoped POST /api/v1/cache/purge: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/notify/test:
+    post: { summary: 'Workspace-scoped POST /api/v1/notify/test: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/routes/options:
+    post: { summary: 'Change options inside a route (not its target): methods, limits, error pages, microcache, compression, maintenance. Needs: editor or above.', x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/routes/options:
+    post: { summary: 'Workspace-scoped POST /api/v1/routes/options: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/routes/upstreams:
+    post: { summary: 'Workspace-scoped POST /api/v1/routes/upstreams: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/routes/canary:
+    post: { summary: 'Workspace-scoped POST /api/v1/routes/canary: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/config/validate:
+    post: { summary: 'Workspace-scoped POST /api/v1/config/validate: the same request and answer, for workspace {id}. Needs: editor or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: editor, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/audit:
+    get: { summary: 'Workspace-scoped GET /api/audit: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/config/export:
+    get: { summary: 'Workspace-scoped GET /api/v1/config/export: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/config/apply:
+    post: { summary: 'Workspace-scoped POST /api/v1/config/apply: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/tokens:
+    get: { summary: 'Workspace-scoped GET /api/v1/tokens: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+    post: { summary: 'Workspace-scoped POST /api/v1/tokens: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/tokens/revoke:
+    post: { summary: 'Workspace-scoped POST /api/v1/tokens/revoke: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cloudflare/bans/sync:
+    post: { summary: 'Workspace-scoped POST /api/v1/cloudflare/bans/sync: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/cloudflare/dns/sync:
+    post: { summary: 'Workspace-scoped POST /api/v1/cloudflare/dns/sync: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/certs/delete:
+    post: { summary: 'Workspace-scoped POST /api/v1/certs/delete: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/webhooks:
+    get: { summary: 'Workspace-scoped GET /api/v1/webhooks: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/secrets:
+    post: { summary: 'Set, rotate or remove one secret of the workspace ({ name, value }); the value is never returned. Needs: workspace owner.', x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/secrets:
+    post: { summary: 'Workspace-scoped POST /api/v1/secrets: the same request and answer, for workspace {id}. Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/vhosts/add:
+    post: { summary: 'Workspace-scoped POST /api/vhosts/add: the same request and answer, for workspace {id}. Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/workspaces/{id}/vhosts/delete:
+    post: { summary: 'Workspace-scoped POST /api/vhosts/delete: the same request and answer, for workspace {id}. Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/me:
+    get: { summary: 'The signed-in user and the workspaces they may open (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/me/sessions:
+    get: { summary: 'Open sessions of the signed-in user (no tokens) (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/me/logout-all:
+    post: { summary: 'End every session of the signed-in user (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces:
+    get: { summary: 'Workspaces the caller may open (the platform owner: all) (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+    post: { summary: 'Create a workspace ({ name, quotas, portAllowlist }) (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}:
+    get: { summary: 'One workspace: name, status, quotas, the caller role (multi-user mode; 404 while it is off). Needs: viewer or above.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: viewer, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/update:
+    post: { summary: 'Rename, suspend or resume a workspace; set quotas and the port allowlist (multi-user mode; 404 while it is off). Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/delete:
+    post: { summary: 'Delete an empty workspace; with { passphrase } the answer carries a final encrypted export (multi-user mode; 404 while it is off). Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/export:
+    post: { summary: 'Encrypted export of the workspace ({ passphrase }, at least 12 characters) (multi-user mode; 404 while it is off). Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/import:
+    post: { summary: 'Restore settings, secrets, bans and rules from an export ({ export, passphrase }); routes are returned, not applied (multi-user mode; 404 while it is off). Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/members:
+    get: { summary: 'Members and roles (multi-user mode; 404 while it is off). Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/members/set:
+    post: { summary: 'Add a member or change a role ({ username, role }) (multi-user mode; 404 while it is off). Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/members/remove:
+    post: { summary: 'Remove a member ({ username }) (multi-user mode; 404 while it is off). Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/workspaces/{id}/admin-access:
+    get: { summary: 'Append-only record of platform-owner access to this workspace (multi-user mode; 404 while it is off). Needs: workspace owner.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: manage, x-role: owner, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/users:
+    get: { summary: 'User accounts with their memberships (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+    post: { summary: 'Create an account ({ username, password, workspaceId, role }); the password is hashed and never returned (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/users/check:
+    get: { summary: 'Is this user name free and valid (?username=) (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/users/status:
+    post: { summary: 'Disable or enable an account ({ id, status }) (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/users/reset-password:
+    post: { summary: 'Set a new one-time password ({ id, password }); ends the user sessions (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/users/delete:
+    post: { summary: 'Delete an account ({ id }) (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/platform/audit:
+    get: { summary: 'Platform audit log and the admin access entries of every workspace (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+x-routes:
+  - { method: GET, path: '/api/setup', level: public, role: none, scope: none }
+  - { method: POST, path: '/api/setup', level: public, role: none, scope: none }
+  - { method: GET, path: '/api/session', level: public, role: none, scope: none }
+  - { method: POST, path: '/api/login', level: public, role: none, scope: none }
+  - { method: POST, path: '/api/logout', level: account, role: none, scope: none }
+  - { method: POST, path: '/api/password', level: account, role: none, scope: none }
+  - { method: POST, path: '/api/2fa/setup', level: account, role: none, scope: none }
+  - { method: POST, path: '/api/2fa/enable', level: account, role: none, scope: none }
+  - { method: POST, path: '/api/2fa/disable', level: account, role: none, scope: none }
+  - { method: GET, path: '/api/status', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/status' }
+  - { method: GET, path: '/api/metrics', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/metrics' }
+  - { method: GET, path: '/api/metrics/history', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/metrics/history' }
+  - { method: GET, path: '/api/decisions', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/decisions' }
+  - { method: GET, path: '/api/decision', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/decision' }
+  - { method: POST, path: '/api/decisions/test', level: workspace, role: viewer, scope: 'admin', scoped: '/api/v1/workspaces/{id}/decisions/test' }
+  - { method: GET, path: '/api/config', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/config' }
+  - { method: GET, path: '/api/whitelist', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/whitelist' }
+  - { method: GET, path: '/api/blacklist', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/blacklist' }
+  - { method: GET, path: '/api/bans', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/bans' }
+  - { method: GET, path: '/api/v1/attack', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/attack' }
+  - { method: GET, path: '/api/v1/score', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/score' }
+  - { method: GET, path: '/api/v1/score/top', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/score/top' }
+  - { method: GET, path: '/api/v1/rules', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/rules' }
+  - { method: GET, path: '/api/v1/rules/versions', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/rules/versions' }
+  - { method: GET, path: '/api/v1/rules/version', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/rules/version' }
+  - { method: POST, path: '/api/v1/rules/test', level: workspace, role: viewer, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/test' }
+  - { method: POST, path: '/api/v1/rules/dry-run', level: workspace, role: viewer, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/dry-run' }
+  - { method: GET, path: '/api/posture', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/posture' }
+  - { method: GET, path: '/api/summary', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/summary' }
+  - { method: GET, path: '/api/events', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/events' }
+  - { method: GET, path: '/api/vhosts', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/vhosts' }
+  - { method: GET, path: '/api/v1/routes', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/routes' }
+  - { method: GET, path: '/api/v1/cache', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/cache' }
+  - { method: GET, path: '/api/v1/cloudflare/bans', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/cloudflare/bans' }
+  - { method: GET, path: '/api/v1/cloudflare/dns', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/cloudflare/dns' }
+  - { method: GET, path: '/api/v1/notify', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/notify' }
+  - { method: GET, path: '/api/v1/certs', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/certs' }
+  - { method: GET, path: '/api/access-logs', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/access-logs' }
+  - { method: GET, path: '/api/sessions', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/sessions' }
+  - { method: GET, path: '/api/sessions/logs', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/sessions/logs' }
+  - { method: GET, path: '/api/sessions/list', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/sessions/list' }
+  - { method: GET, path: '/api/v1/metrics/prometheus', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/metrics/prometheus' }
+  - { method: GET, path: '/api/v1/error-pages', level: workspace, role: viewer, scope: 'read', scoped: '/api/v1/workspaces/{id}/error-pages' }
+  - { method: POST, path: '/api/config', level: workspace, role: editor, scope: 'config:write', scoped: '/api/v1/workspaces/{id}/config' }
+  - { method: POST, path: '/api/whitelist/add', level: workspace, role: editor, scope: 'admin', scoped: '/api/v1/workspaces/{id}/whitelist/add' }
+  - { method: POST, path: '/api/whitelist/delete', level: workspace, role: editor, scope: 'admin', scoped: '/api/v1/workspaces/{id}/whitelist/delete' }
+  - { method: POST, path: '/api/bans/add', level: workspace, role: editor, scope: 'bans:write', scoped: '/api/v1/workspaces/{id}/bans/add' }
+  - { method: POST, path: '/api/bans/remove', level: workspace, role: editor, scope: 'bans:write', scoped: '/api/v1/workspaces/{id}/bans/remove' }
+  - { method: POST, path: '/api/sessions/ban', level: workspace, role: editor, scope: 'bans:write', scoped: '/api/v1/workspaces/{id}/sessions/ban' }
+  - { method: POST, path: '/api/sessions/unban', level: workspace, role: editor, scope: 'bans:write', scoped: '/api/v1/workspaces/{id}/sessions/unban' }
+  - { method: POST, path: '/api/v1/rules', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules' }
+  - { method: POST, path: '/api/v1/rules/update', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/update' }
+  - { method: POST, path: '/api/v1/rules/delete', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/delete' }
+  - { method: POST, path: '/api/v1/rules/toggle', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/toggle' }
+  - { method: POST, path: '/api/v1/rules/reorder', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/reorder' }
+  - { method: POST, path: '/api/v1/rules/rollback', level: workspace, role: editor, scope: 'rules:write', scoped: '/api/v1/workspaces/{id}/rules/rollback' }
+  - { method: POST, path: '/api/v1/cache/purge', level: workspace, role: editor, scope: 'cache:write', scoped: '/api/v1/workspaces/{id}/cache/purge' }
+  - { method: POST, path: '/api/v1/notify/test', level: workspace, role: editor, scope: 'admin', scoped: '/api/v1/workspaces/{id}/notify/test' }
+  - { method: POST, path: '/api/v1/routes/options', level: workspace, role: editor, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/routes/options' }
+  - { method: POST, path: '/api/v1/routes/upstreams', level: workspace, role: editor, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/routes/upstreams' }
+  - { method: POST, path: '/api/v1/routes/canary', level: workspace, role: editor, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/routes/canary' }
+  - { method: POST, path: '/api/v1/config/validate', level: workspace, role: editor, scope: 'config:write', scoped: '/api/v1/workspaces/{id}/config/validate' }
+  - { method: POST, path: '/api/v1/error-pages', level: workspace, role: editor, scope: 'admin', scoped: '/api/v1/workspaces/{id}/error-pages' }
+  - { method: GET, path: '/api/audit', level: workspace, role: owner, scope: 'read', scoped: '/api/v1/workspaces/{id}/audit' }
+  - { method: GET, path: '/api/v1/config/export', level: workspace, role: owner, scope: 'read', scoped: '/api/v1/workspaces/{id}/config/export' }
+  - { method: POST, path: '/api/v1/config/apply', level: workspace, role: owner, scope: 'config:write', scoped: '/api/v1/workspaces/{id}/config/apply' }
+  - { method: GET, path: '/api/v1/tokens', level: workspace, role: owner, scope: none, scoped: '/api/v1/workspaces/{id}/tokens' }
+  - { method: POST, path: '/api/v1/tokens', level: workspace, role: owner, scope: none, scoped: '/api/v1/workspaces/{id}/tokens' }
+  - { method: POST, path: '/api/v1/tokens/revoke', level: workspace, role: owner, scope: none, scoped: '/api/v1/workspaces/{id}/tokens/revoke' }
+  - { method: POST, path: '/api/v1/cloudflare/bans/sync', level: workspace, role: owner, scope: 'admin', scoped: '/api/v1/workspaces/{id}/cloudflare/bans/sync' }
+  - { method: POST, path: '/api/v1/cloudflare/dns/sync', level: workspace, role: owner, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/cloudflare/dns/sync' }
+  - { method: POST, path: '/api/v1/certs', level: workspace, role: owner, scope: 'admin', scoped: '/api/v1/workspaces/{id}/certs' }
+  - { method: POST, path: '/api/v1/certs/delete', level: workspace, role: owner, scope: 'admin', scoped: '/api/v1/workspaces/{id}/certs/delete' }
+  - { method: GET, path: '/api/v1/webhooks', level: workspace, role: owner, scope: 'read', scoped: '/api/v1/workspaces/{id}/webhooks' }
+  - { method: POST, path: '/api/v1/secrets', level: workspace, role: owner, scope: 'admin', scoped: '/api/v1/workspaces/{id}/secrets' }
+  - { method: POST, path: '/api/vhosts/add', level: workspace, role: platform, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/vhosts/add' }
+  - { method: POST, path: '/api/vhosts/delete', level: workspace, role: platform, scope: 'routes:write', scoped: '/api/v1/workspaces/{id}/vhosts/delete' }
+  - { method: POST, path: '/api/reload', level: platform, role: platform, scope: 'config:write' }
+  - { method: POST, path: '/api/v1/attack', level: platform, role: platform, scope: 'attack:write' }
+  - { method: POST, path: '/api/v1/score/reset', level: platform, role: platform, scope: 'admin' }
+  - { method: GET, path: '/api/v1/atr', level: platform, role: platform, scope: 'read' }
+  - { method: GET, path: '/api/v1/plugins', level: platform, role: platform, scope: 'read' }
+  - { method: GET, path: '/api/v1/workers', level: platform, role: platform, scope: 'read' }
+  - { method: POST, path: '/api/v1/workers/restart', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/v1/certs/origin-pull-ca', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/v1/certs/acme', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/dpsession/key', level: platform, role: platform, scope: none }
+  - { method: GET, path: '/api/logs', level: platform, role: platform, scope: 'read' }
+  - { method: GET, path: '/api/v1/me', level: manage, role: account, scope: none }
+  - { method: GET, path: '/api/v1/me/sessions', level: manage, role: account, scope: none }
+  - { method: POST, path: '/api/v1/me/logout-all', level: manage, role: account, scope: none }
+  - { method: GET, path: '/api/v1/workspaces', level: manage, role: account, scope: none }
+  - { method: POST, path: '/api/v1/workspaces', level: manage, role: platform, scope: none }
+  - { method: GET, path: '/api/v1/workspaces/{id}', level: manage, role: viewer, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/update', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/delete', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/export', level: manage, role: owner, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/import', level: manage, role: platform, scope: none }
+  - { method: GET, path: '/api/v1/workspaces/{id}/members', level: manage, role: owner, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/members/set', level: manage, role: owner, scope: none }
+  - { method: POST, path: '/api/v1/workspaces/{id}/members/remove', level: manage, role: owner, scope: none }
+  - { method: GET, path: '/api/v1/workspaces/{id}/admin-access', level: manage, role: owner, scope: none }
+  - { method: GET, path: '/api/v1/users', level: manage, role: platform, scope: none }
+  - { method: GET, path: '/api/v1/users/check', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/users', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/users/status', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/users/reset-password', level: manage, role: platform, scope: none }
+  - { method: POST, path: '/api/v1/users/delete', level: manage, role: platform, scope: none }
+  - { method: GET, path: '/api/v1/platform/audit', level: manage, role: platform, scope: none }

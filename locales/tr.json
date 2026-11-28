@@ -12,6 +12,46 @@
         "whatIfInvalid": "Geçerli bir IP, alan adı ve / ile başlayan bir yol girin.",
         "unauthorized": "Oturum açmanız gerekiyor.",
         "forbidden": "Bu işlem için yetkiniz yok.",
+        "password_same": "Yeni şifre eskisiyle aynı olamaz.",
+        "port_outsideAllowlist": "Uyarı: {{port}} portu bu Çalışma Alanına ayrılan port listesinde değil.",
+        "port_usedElsewhere": "Uyarı: {{port}} portunu başka bir Çalışma Alanının rotası da kullanıyor.",
+        "errorPages_platform": "Varsayılan Çalışma Alanı platformun hata sayfalarını kullanır.",
+        "errorPages_code": "Bu durum kodu için özel hata sayfası tanımlanamaz.",
+        "errorPages_content": "Hata sayfası geçersiz: en çok 48 KB, yalnızca durağan HTML; betik, form ve dış bağlantı içeremez.",
+        "statusPage_host": "Durum sayfası alan adı, bu Çalışma Alanına atanmış bir alan adının alt alan adı olmalı ve başka yerde kullanılmamalı.",
+        "statusPage_routes": "Durum sayfasında yalnızca bu Çalışma Alanının rotaları listelenebilir.",
+        "upstreamsForbidden": "Rotanın hedef sunucusunu yalnızca Platform Yöneticisi değiştirebilir.",
+        "routeOptionsInvalid": "Rota ayarları geçersiz.",
+        "domainTaken": "{{domain}} başka bir Çalışma Alanına atanmış.",
+        "workspace_quota": "Çalışma Alanının kotası doldu.",
+        "workspace_notFound": "Çalışma Alanı bulunamadı.",
+        "workspace_suspended": "Bu Çalışma Alanı askıya alındı; yalnızca görüntülenebilir.",
+        "workspace_hasRoutes": "Rotası olan bir Çalışma Alanı silinemez. Önce rotaları kaldırın ya da taşıyın.",
+        "workspace_default": "Varsayılan Çalışma Alanı silinemez, askıya alınamaz ve üye eklenemez.",
+        "workspace_name": "Çalışma Alanı adı geçersiz (1-60 karakter).",
+        "workspace_quotas": "Kota değeri geçersiz: {{field}}",
+        "workspace_ports": "Port listesi geçersiz. Örnek: 3000 ya da 3000-3099.",
+        "workspace_status": "Durum geçersiz.",
+        "workspace_limit": "Çalışma Alanı sayısı sınırına ulaşıldı.",
+        "user_notFound": "Kullanıcı bulunamadı.",
+        "user_username_invalid": "Kullanıcı Adı geçersiz. Küçük harf, rakam, nokta, alt çizgi ve tire; 3-32 karakter.",
+        "user_username_reserved": "Bu Kullanıcı Adı ayrılmış, başka bir ad seçin.",
+        "user_username_taken": "Bu Kullanıcı Adı kullanılıyor.",
+        "user_owner_protected": "Platform Yöneticisi silinemez, devre dışı bırakılamaz ve yetkisi düşürülemez.",
+        "user_password": "Şifre geçersiz.",
+        "user_status": "Durum geçersiz.",
+        "user_limit": "Kullanıcı sayısı sınırına ulaşıldı.",
+        "membership_role": "Rol geçersiz. Sahip, Düzenleyici ya da İzleyici olmalı.",
+        "membership_notFound": "Bu kullanıcı Çalışma Alanının üyesi değil.",
+        "workspace_default_members": "Varsayılan Çalışma Alanına üye eklenemez.",
+        "secret_invalid": "Gizli değer geçersiz.",
+        "scoreNotFound": "Bu istemci bu Çalışma Alanında görülmedi.",
+        "certs_foreign": "Sertifikadaki alan adlarının tümü bu Çalışma Alanına atanmış olmalı.",
+        "tokens_role": "API anahtarının rolü geçersiz.",
+        "ascode_routesForbidden": "Rota eklemek, silmek ya da hedefini değiştirmek için Platform Yöneticisi gerekir.",
+        "export_invalid": "Dışa aktarma dosyası açılamadı: parola yanlış ya da dosya bozuk.",
+        "export_passphrase": "Dışa aktarma parolası en az 12 karakter olmalı.",
+        "password_changeRequired": "Devam etmeden önce şifrenizi değiştirmelisiniz.",
         "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",
         "maintenance": "Bakım modu etkin.",
         "validation": "Geçersiz değer: {{field}}",
@@ -61,6 +101,7 @@
         "setup_route": "Rota geçersiz (alan adı ya da port)."
     },
     "auth": {
+        "invalidCredentials": "Kullanıcı adı ya da şifre hatalı.",
         "invalidPassword": "Hatalı şifre.",
         "invalidTotp": "Doğrulama kodu hatalı.",
         "totpRequired": "İki adımlı doğrulama kodu gerekli.",
@@ -101,6 +142,10 @@
                 "title": "Hedef sunucu yeniden çevrimiçi",
                 "body": "{{domain}} için hedef sunucu tekrar yanıt veriyor."
             },
+            "admin_access": {
+                "title": "Platform Yöneticisi kayıtlarınıza erişti",
+                "body": "Platform Yöneticisi bu Çalışma Alanının kayıtlarını görüntüledi. Tüm erişimler Yönetici Erişimleri sayfasında listelenir."
+            },
             "attack_elevated": {
                 "title": "Trafik olağan dışı yükseldi",
                 "body": "Saldırı belirtileri izleniyor; henüz önlem alınmadı."
@@ -137,7 +182,10 @@
             "peakBlockRatio": "En yüksek engelleme oranı",
             "create": "Eklenecek",
             "delete": "Silinecek",
-            "daysLeft": "Kalan gün"
+            "daysLeft": "Kalan gün",
+            "actor": "Erişen",
+            "resource": "Erişilen kaynak",
+            "filter": "Süzgeç"
         },
         "attackStates": {
             "normal": "Normal",
@@ -151,7 +199,7 @@
         }
     },
     "cli": {
-        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  upstream add|remove|drain <alan-adı> <host:port>  Hedef sunucu ekler, çıkarır ya da boşaltır\n  attack on|off|auto|status       Saldırı Modunu elle aç/kapat ya da durumunu göster\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
+        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  upstream add|remove|drain <alan-adı> <host:port>  Hedef sunucu ekler, çıkarır ya da boşaltır\n  attack on|off|auto|status       Saldırı Modunu elle aç/kapat ya da durumunu göster\n  multiuser enable|disable|status   Çoklu Kullanıcı Modunu açar, kapatır ya da durumunu gösterir\n  workspace create <ad> | list | delete <kimlik>   Çalışma Alanlarını yönetir\n  user create <kullanıcı-adı> [--workspace KİMLİK] [--role ROL]   Kullanıcı oluşturur (Geçici Şifre bir kez gösterilir)\n  user disable|enable|reset-password <kullanıcı-adı>\n  (add, remove, ban, unban: --workspace KİMLİK ile bir Çalışma Alanında çalışır)\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
         "unknownCommand": "Bilinmeyen komut: {{cmd}}",
         "passwordPrompt": "Yeni panel şifresi: ",
         "passwordConfirm": "Şifreyi tekrar girin: ",
@@ -179,13 +227,32 @@
             "converted": "dönüştürüldü",
             "copied": "kopyalandı",
             "missing": "bulunamadı, atlandı",
-            "dropped": "kullanılmıyor, taşınmadı"
+            "dropped": "kullanılmıyor, taşınmadı",
+            "created": "oluşturuldu",
+            "present": "zaten var, dokunulmadı"
         },
         "migrateWarn": {
             "routeInvalid": "Geçersiz rota atlandı: {{domain}}",
             "atrRemoved": "Öncelikli yönlendirme (ATR) v3'te kaldırıldı; şu ayarlar yok sayıldı: {{keys}}"
         },
         "migrateDry": "Deneme çalıştırması: hiçbir dosya değiştirilmedi.",
+        "workspaceUsage": "Kullanım: dasiiproxy workspace create <ad> | list | delete <kimlik|kısa-ad>",
+        "workspaceLine": "{{id}}  {{slug}}  {{name}}  ({{status}}, {{routes}} rota, {{members}} üye)",
+        "workspaceActive": "etkin",
+        "workspaceSuspended": "askıda",
+        "workspaceCreated": "Çalışma Alanı oluşturuldu: {{name}}\nKimlik: {{id}}\nKısa ad: {{slug}}",
+        "workspaceDeleted": "Çalışma Alanı silindi: {{name}}",
+        "userUsage": "Kullanım: dasiiproxy user create <kullanıcı-adı> [--workspace KİMLİK] [--role owner|editor|viewer] | disable|enable|reset-password <kullanıcı-adı>",
+        "userCreated": "Kullanıcı oluşturuldu: {{username}}\nGeçici Şifre: {{password}}\nBu şifre bir daha gösterilmeyecek. Kullanıcı ilk girişte kendi şifresini belirler.",
+        "userReset": "{{username}} için yeni Geçici Şifre: {{password}}\nBu şifre bir daha gösterilmeyecek. Kullanıcı ilk girişte kendi şifresini belirler.",
+        "userDisabled": "Kullanıcı devre dışı bırakıldı: {{username}}",
+        "userEnabled": "Kullanıcı yeniden etkinleştirildi: {{username}}",
+        "multiUserUsage": "Kullanım: dasiiproxy multiuser enable|disable|status",
+        "multiUserEnabled": "Çoklu Kullanıcı Modu açıldı.",
+        "multiUserDisabled": "Çoklu Kullanıcı Modu kapatıldı. Rotalar çalışmaya devam eder, hiçbir veri silinmez; yalnızca diğer kullanıcıların girişi ve çalışma alanı yönetimi askıya alınır.",
+        "multiUserStatus": "Çoklu Kullanıcı Modu: {{state}}\nÇalışma alanı sayısı: {{workspaces}}\nKullanıcı sayısı: {{users}}",
+        "stateOn": "açık",
+        "stateOff": "kapalı",
         "migrateDone": "Taşıma tamamlandı.\nYedek: {{backup}}\nRapor: {{report}}",
         "attackStatus": "Saldırı Modu: {{state}}{{override}}\nSon değişiklik: {{since}}",
         "attackOverride": " (elle: {{mode}})",
@@ -248,7 +315,12 @@
             "settings": "Ayarlar",
             "audit": "Denetim Günlüğü",
             "rules": "Kural Motoru",
-            "certs": "Sertifikalar"
+            "certs": "Sertifikalar",
+            "members": "Üyeler",
+            "access": "Yönetici Erişimleri",
+            "workspaces": "Çalışma Alanları",
+            "users": "Kullanıcılar",
+            "platformaudit": "Platform Denetimi"
         },
         "nav": {
             "label": "Ana menü"
@@ -289,7 +361,8 @@
             "ctrlK": "Ctrl K",
             "daysHours": "{{d}} gün {{h}} saat",
             "hoursMinutes": "{{h}} saat {{m}} dakika",
-            "minutes": "{{m}} dakika"
+            "minutes": "{{m}} dakika",
+            "cancelled": "Vazgeçildi."
         },
         "login": {
             "title": "Panele giriş",
@@ -297,7 +370,8 @@
             "password": "Şifre",
             "totp": "Doğrulama kodu (6 haneli)",
             "submit": "Giriş yap",
-            "noPassword": "Henüz panel şifresi yok. Sunucuda şunu çalıştırın: node bin/dasiiproxy.js set-password"
+            "noPassword": "Henüz panel şifresi yok. Sunucuda şunu çalıştırın: node bin/dasiiproxy.js set-password",
+            "username": "Kullanıcı Adı"
         },
         "overview": {
             "greeting": "Tekrar hoş geldin,",
@@ -463,6 +537,26 @@
             "accessLogRetention": {
                 "title": "Erişim kayıtları için saklama süresi var",
                 "fix": "Ayarlar → Kayıtlar bölümünden bir saklama süresi girin."
+            },
+            "wsMembersTwoFactor": {
+                "title": "Tüm üyelerde iki adımlı doğrulama açık",
+                "fix": "Üyelerden Ayarlar sayfasında iki adımlı doğrulamayı açmalarını isteyin."
+            },
+            "wsCertificatesValid": {
+                "title": "Sertifikalar geçerli",
+                "fix": "Süresi dolan ya da 14 günden az kalan sertifikayı yenileyin."
+            },
+            "wsCloudflareToken": {
+                "title": "Cloudflare anahtarı tanımlı",
+                "fix": "Entegrasyonlar sayfasında bu Çalışma Alanının Cloudflare API anahtarını girin."
+            },
+            "wsRateLimit": {
+                "title": "Hız Sınırı makul",
+                "fix": "İstemci başına dakikada 600 istekten düşük bir sınır belirleyin."
+            },
+            "wsAccessLogs": {
+                "title": "Erişim kayıtları tutuluyor",
+                "fix": "Ayarlar sayfasında erişim kayıtlarını açın."
             }
         },
         "sessions": {
@@ -565,6 +659,7 @@
             "cloudflare": "Cloudflare kontrolü",
             "host": "Alan adı",
             "rateLimit": "Hız Sınırı",
+            "workspace": "Çalışma Alanı",
             "maintenance": "Bakım Modu",
             "route": "Rota",
             "honeypot": "Tuzak yol",
@@ -588,6 +683,9 @@
             "origin_notCloudflare": "İstek Cloudflare üzerinden gelmedi; doğrudan erişim kapalı.",
             "host_invalid": "Host başlığı geçersiz ya da IP ile doğrudan erişim denendi.",
             "rateLimit": "Hız Sınırı aşıldı.",
+            "workspace_suspended": "Bu Çalışma Alanı askıya alındı.",
+            "workspace_busy": "Çalışma Alanının istek kotası doldu.",
+            "workspace_connections": "Çalışma Alanının eşzamanlı bağlantı kotası doldu.",
             "maintenance_global": "Tüm siteler Bakım Modunda.",
             "host_unknown": "Bu alan adı için rota yok.",
             "honeypot": "İstek bir tuzak yola geldi (bot taraması).",
@@ -613,6 +711,9 @@
             "origin_notCloudflare": "Cloudflare dışı",
             "host_invalid": "Geçersiz host",
             "rateLimit": "Hız Sınırı",
+            "workspace_suspended": "Askıda",
+            "workspace_busy": "Kota",
+            "workspace_connections": "Kota",
             "maintenance_global": "Bakım",
             "host_unknown": "Bilinmeyen alan adı",
             "honeypot": "Tuzak yol",
@@ -916,7 +1017,23 @@
             "tokens_created": "API anahtarı oluşturuldu",
             "tokens_revoked": "API anahtarı iptal edildi",
             "config_applied": "Yapılandırma belgesi uygulandı",
-            "setup_completed": "İlk kurulum tamamlandı"
+            "setup_completed": "İlk kurulum tamamlandı",
+            "admin_access": "Yönetici erişimi",
+            "auth_logoutAll": "Tüm oturumlar kapatıldı",
+            "workspace_created": "Çalışma Alanı oluşturuldu",
+            "workspace_updated": "Çalışma Alanı güncellendi",
+            "workspace_deleted": "Çalışma Alanı silindi",
+            "workspace_exported": "Çalışma Alanı dışa aktarıldı",
+            "workspace_imported": "Çalışma Alanına içe aktarıldı",
+            "member_set": "Üye eklendi ya da rolü değişti",
+            "member_removed": "Üye çıkarıldı",
+            "user_created": "Kullanıcı oluşturuldu",
+            "user_status": "Kullanıcı durumu değişti",
+            "user_passwordReset": "Kullanıcı şifresi sıfırlandı",
+            "user_deleted": "Kullanıcı silindi",
+            "secret_updated": "Gizli değer güncellendi",
+            "errorPage_updated": "Hata sayfası güncellendi",
+            "vhost_options": "Rota ayarları değişti"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1030,6 +1147,7 @@
             "rule_value_scalar": "Tek bir değer girin",
             "rule_number": "Sayı izin verilen aralığın dışında",
             "rule_scope": "Alan adı listesi geçersiz",
+            "rule_scope_foreign": "Kural yalnızca bu Çalışma Alanına atanmış alan adlarını kapsayabilir",
             "rule_mode": "Mod geçersiz",
             "rule_action_type": "Eylem geçersiz",
             "rule_action_status": "Durum kodu bu eylem için geçersiz",
@@ -1369,7 +1487,9 @@
             "expires": "Bitiş: {{when}}",
             "noExpiry": "Süresiz",
             "lastUsed": "Son kullanım: {{when}}",
-            "neverUsed": "Hiç kullanılmadı"
+            "neverUsed": "Hiç kullanılmadı",
+            "role": "Rol",
+            "roleHint": "Anahtar, izinleri ne olursa olsun bu rolün yapabildiğinden fazlasını yapamaz."
         },
         "ascode": {
             "title": "Kod olarak yapılandırma",
@@ -1421,6 +1541,165 @@
             "pageTitle": "Başlık",
             "routes": "Gösterilecek rotalar",
             "routesHint": "Virgülle ayırın; ad vermek için alan=Ad yazın (ör. shop.ornek.com=Mağaza)."
+        },
+        "ws": {
+            "label": "Çalışma Alanı",
+            "switch": "Çalışma Alanı seç",
+            "adminMode": "Yönetici modu: bu erişim kaydediliyor ve Çalışma Alanının sahibine gösteriliyor",
+            "suspendedName": "{{name}} (askıda)",
+            "none": "Henüz bir Çalışma Alanına üye değilsiniz. Platform Yöneticisinden sizi bir Çalışma Alanına eklemesini isteyin.",
+            "roles": {
+                "viewer": "İzleyici",
+                "editor": "Düzenleyici",
+                "owner": "Sahip",
+                "platform": "Platform Yöneticisi"
+            }
+        },
+        "force": {
+            "title": "Şifreni Değiştir",
+            "body": "Size verilen Geçici Şifre yalnızca ilk giriş içindir. Devam etmek için kendi şifrenizi belirleyin.",
+            "submit": "Şifreyi kaydet ve devam et"
+        },
+        "users": {
+            "subtitle": "Hesaplar yalnızca Kullanıcı Adı ve Şifre ile çalışır. E-posta ya da davet bağlantısı yoktur.",
+            "add": "Kullanıcı Ekle",
+            "addTitle": "Kullanıcı Ekle",
+            "username": "Kullanıcı Adı",
+            "nameRules": "Küçük harf, rakam, nokta, alt çizgi ve tire; 3-32 karakter.",
+            "nameFree": "Bu Kullanıcı Adı kullanılabilir.",
+            "workspace": "Çalışma Alanı",
+            "noWorkspace": "Çalışma Alanı yok",
+            "allWorkspaces": "Tüm Çalışma Alanları",
+            "role": "Rol",
+            "tempPassword": "Geçici Şifre",
+            "reveal": "Göster",
+            "hide": "Gizle",
+            "copy": "Şifreyi Kopyala",
+            "regenerate": "Yeniden Üret",
+            "shownOnce": "Şifre bir daha gösterilmeyecek. Kullanıcıya güvenli bir yoldan iletin; ilk girişte kendi şifresini belirlemesi istenir.",
+            "savedConfirm": "Şifreyi kopyaladım ve güvenli bir yere kaydettim.",
+            "create": "Kullanıcıyı oluştur",
+            "created": "{{username}} oluşturuldu.",
+            "createdBody": "{{username}} hesabı oluşturuldu. Aşağıdaki Geçici Şifreyi kullanıcıya iletin.",
+            "reset": "Şifreyi sıfırla",
+            "resetLabel": "{{username}} için şifreyi sıfırla",
+            "resetTitle": "{{username}} için yeni Geçici Şifre",
+            "resetBody": "Kullanıcının şimdiki şifresi geçersiz olur ve açık oturumları kapanır. İlk girişte yeni bir şifre belirlemesi istenir.",
+            "resetConfirm": "Şifreyi sıfırla",
+            "resetDone": "{{username}} için şifre sıfırlandı.",
+            "disable": "Devre dışı bırak",
+            "enable": "Etkinleştir",
+            "disableLabel": "{{username}} hesabını devre dışı bırak",
+            "enableLabel": "{{username}} hesabını etkinleştir",
+            "deleteLabel": "{{username}} hesabını sil",
+            "deleteTitle": "{{username}} silinsin mi?",
+            "deleteBody": "Hesap ve tüm Çalışma Alanı üyelikleri silinir. Bu işlem geri alınamaz.",
+            "active": "Etkin",
+            "disabled": "Devre dışı",
+            "twoFactor": "İki adımlı",
+            "mustChange": "Şifre değişimi bekleniyor",
+            "col": {
+                "username": "Kullanıcı Adı",
+                "status": "Durum",
+                "workspaces": "Çalışma Alanları",
+                "actions": "İşlem"
+            }
+        },
+        "members": {
+            "subtitle": "Bu Çalışma Alanına kimlerin, hangi rolle erişebildiği.",
+            "addTitle": "Üye ekle",
+            "addDesc": "Hesabı Platform Yöneticisi oluşturur; burada var olan bir Kullanıcı Adını bu Çalışma Alanına eklersiniz.",
+            "addHint": "Var olan bir Kullanıcı Adı",
+            "add": "Üye ekle",
+            "listTitle": "Üyeler",
+            "empty": "Bu Çalışma Alanında henüz üye yok.",
+            "roleOf": "{{username}} için rol",
+            "removeLabel": "{{username}} üyeliğini kaldır",
+            "removeTitle": "{{username}} bu Çalışma Alanından çıkarılsın mı?",
+            "removeBody": "Kullanıcı bu Çalışma Alanını artık göremez. Hesabı silinmez.",
+            "col": {
+                "username": "Kullanıcı Adı",
+                "role": "Rol",
+                "status": "Durum",
+                "actions": "İşlem"
+            }
+        },
+        "access": {
+            "subtitle": "Platform Yöneticisinin bu Çalışma Alanının verilerine her erişimi burada listelenir. Kayıtlar değiştirilemez ve silinemez.",
+            "empty": "Henüz yönetici erişimi yok.",
+            "col": {
+                "time": "Zaman",
+                "actor": "Erişen",
+                "what": "İstek",
+                "filter": "Süzgeç",
+                "ip": "IP",
+                "workspace": "Çalışma Alanı"
+            }
+        },
+        "workspaces": {
+            "subtitle": "Her Çalışma Alanının rotaları, kuralları, kayıtları ve gizli değerleri diğerlerinden ayrıdır.",
+            "createTitle": "Çalışma Alanı oluştur",
+            "createDesc": "Oluşturduktan sonra Çalışma Alanını açıp rotalarını atayın, ardından Kullanıcılar sayfasından üyelerini ekleyin.",
+            "listTitle": "Çalışma Alanları",
+            "name": "Ad",
+            "namePlaceholder": "Örn. Ayşe'nin siteleri",
+            "create": "Oluştur",
+            "created": "Çalışma Alanı oluşturuldu.",
+            "open": "Aç",
+            "editLabel": "{{name}} için kota ve ayarlar",
+            "editTitle": "{{name}}: kota ve ayarlar",
+            "suspend": "Askıya al",
+            "resume": "Yeniden etkinleştir",
+            "suspendTitle": "{{name}} askıya alınsın mı?",
+            "suspendBody": "Bu Çalışma Alanının siteleri ziyaretçilere 503 döner; üyeleri yalnızca görüntüleyebilir. Veriler silinmez.",
+            "suspended": "Askıda",
+            "active": "Etkin",
+            "counts": "{{routes}} rota · {{members}} üye",
+            "deleteLabel": "{{name}} Çalışma Alanını sil",
+            "deleteTitle": "{{name}} silinsin mi?",
+            "deleteBody": "Yalnızca rotası kalmamış bir Çalışma Alanı silinebilir. Kuralları, yasakları, kayıtları ve gizli değerleri kalıcı olarak silinir.",
+            "quotaHint": "0, bu Çalışma Alanı için ayrı bir sınır olmadığı anlamına gelir (platform sınırı geçerlidir).",
+            "ports": "İzin verilen portlar",
+            "portsHint": "Virgülle ayırın, aralık yazabilirsiniz: 3000-3099, 8080. Liste dışı bir port yalnızca uyarı verir.",
+            "quota": {
+                "maxRoutes": "En çok rota",
+                "maxRules": "En çok kural",
+                "logRetentionDays": "Kayıt saklama (gün)",
+                "maxConnections": "Eşzamanlı bağlantı",
+                "cacheMB": "Önbellek (MB)",
+                "requestsPerSecond": "İstek/sn bütçesi",
+                "rateLimitMax": "Hız Sınırı tavanı"
+            }
+        },
+        "platformAudit": {
+            "subtitle": "Platform düzeyindeki işlemler ve tüm Çalışma Alanlarına yönetici erişimleri.",
+            "accessTitle": "Yönetici Erişimleri",
+            "auditTitle": "Platform işlemleri"
+        },
+        "multiuser": {
+            "title": "Çoklu Kullanıcı Modu",
+            "desc": "Bu kurulumu birden çok kişi ayrı Çalışma Alanlarında kullanabilir. Varsayılan olarak kapalıdır.",
+            "point1": "Açıldığında giriş sayfası Kullanıcı Adı da ister; sizin Kullanıcı Adınız “admin”, şifreniz aynı kalır.",
+            "point2": "Çalışma Alanları, Kullanıcılar ve Platform Denetimi sayfaları görünür; her kullanıcı yalnızca kendi Çalışma Alanını görür.",
+            "point3": "Kapatıldığında hiçbir veri silinmez ve trafik kesilmez: tüm rotalar çalışmaya devam eder, yalnızca diğer kullanıcıların girişi askıya alınır.",
+            "toggle": "Çoklu Kullanıcı Modu",
+            "onHint": "Açık. Diğer kullanıcılar kendi Çalışma Alanlarına giriş yapabilir.",
+            "offHint": "Kapalı. Panel tek kullanıcılı çalışır.",
+            "offTitle": "Çoklu Kullanıcı Modu kapatılsın mı?",
+            "offBody": "Rotalar çalışmaya devam eder ve hiçbir veri silinmez. Diğer kullanıcıların girişi ve açık oturumları askıya alınır; modu yeniden açtığınızda hesaplar ve Çalışma Alanları olduğu gibi geri gelir.",
+            "offConfirm": "Kapat"
+        },
+        "wsSettings": {
+            "title": "Çalışma Alanı ayarları",
+            "desc": "Yalnızca bu Çalışma Alanını etkiler.",
+            "accessLogs": "Erişim kayıtlarını tut",
+            "accessLogsHint": "Kapalıyken bu Çalışma Alanının istekleri dosyaya yazılmaz.",
+            "errorPages": "Özel hata sayfalarını kullan",
+            "errorPagesHint": "Yüklediğiniz hata sayfaları ziyaretçilere gösterilir; sayfası olmayan kodlarda platformun sayfası kullanılır.",
+            "notifyAccess": "Yönetici erişimini bildir",
+            "notifyAccessHint": "Platform Yöneticisi kayıtlarınızı görüntülediğinde bildirim kanallarınıza haber verilir.",
+            "attackCf": "Saldırıda Cloudflare “Under Attack” düzeyi",
+            "attackCfHint": "Saldırı Modu başladığında kendi Cloudflare bölgenizin güvenlik düzeyi yükseltilir, bitince eski düzeye döner."
         }
     },
     "setup": {

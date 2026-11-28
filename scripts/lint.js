@@ -6,8 +6,11 @@
 //   - every .js file parses (node --check)
 //   - no HTML string sinks (innerHTML, insertAdjacentHTML, eval, ...)
 //   - no Turkish text in code: user-visible strings live in locales/tr.json
+//     (the visitor-facing error pages are English on purpose and hard-coded
+//     in scripts/build-error-pages.js, so they need no exception here)
 //   - CLI output and API errors go through t(), not string literals
 //   - no CSS text-transform (breaks Turkish dotted/dotless i)
+//   - no path into the workspaces directory outside the repository layer
 //   - JSON files parse; no trailing whitespace or CRLF in sources
 
 const fs = require('fs');
@@ -58,6 +61,14 @@ const RULES = [
         re: /new HttpError\(\s*\d+\s*,\s*'[^']*'\s*,\s*['"`]/,
     },
     {
+        // Workspace files are reached through src/workspaces/repository.js
+        // only (it demands a workspace context); nobody else builds a path
+        // into the workspaces directory.
+        name: 'workspace directory path outside the repository layer',
+        applies: (f) => (f.startsWith('src/') || f.startsWith('bin/') || f === 'server.js' || f === 'setup.js') && f.endsWith('.js') && f !== 'src/workspaces/repository.js',
+        re: /['"`]workspaces['"`]\s*[,)\]]|WORKSPACES_DIR|['"`]workspaces[\\/]/,
+    },
+    {
         name: 'CSS text-transform breaks Turkish text',
         applies: (f) => f.endsWith('.css') || f.endsWith('.html'),
         re: /text-transform\s*:\s*(upper|lower)case/i,
@@ -66,7 +77,7 @@ const RULES = [
 
 for (const file of files) {
     const abs = path.join(ROOT, file);
-    const isSource = /\.(js|css|html|json|md|sh|yml|yaml)$/.test(file);
+    const isSource = /\.(js|mjs|css|html|json|md|sh|yml|yaml)$/.test(file);
     if (!isSource) continue;
     const text = fs.readFileSync(abs, 'utf8');
 
@@ -77,15 +88,15 @@ for (const file of files) {
             report(file, 1, `invalid JSON: ${e.message}`);
         }
     }
-    if (file.endsWith('.js')) {
+    if (file.endsWith('.js') || file.endsWith('.mjs')) {
         const r = spawnSync(process.execPath, ['--check', abs], { encoding: 'utf8' });
         if (r.status !== 0) report(file, 1, `syntax error: ${(r.stderr || '').trim().split('\n').slice(-1)[0]}`);
     }
-    if (/\.(js|css|html)$/.test(file) && text.includes('\r\n')) report(file, 1, 'CRLF line endings');
+    if (/\.(js|mjs|css|html)$/.test(file) && text.includes('\r\n')) report(file, 1, 'CRLF line endings');
 
     const lines = text.split('\n');
     lines.forEach((line, i) => {
-        if (/\.(js|css|html)$/.test(file) && /[ \t]+$/.test(line)) report(file, i + 1, 'trailing whitespace');
+        if (/\.(js|mjs|css|html)$/.test(file) && /[ \t]+$/.test(line)) report(file, i + 1, 'trailing whitespace');
         if (line.includes(ALLOW)) return;
         for (const rule of RULES) {
             if (rule.applies(file) && rule.re.test(line)) report(file, i + 1, rule.name);
