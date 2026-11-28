@@ -6,7 +6,7 @@
 
 const { normalizeHost } = require('../config/vhosts');
 
-const ALLOWED_METHODS = new Set(['GET', 'POST', 'HEAD', 'OPTIONS']);
+const DEFAULT_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
 const WAF_PATTERN = /(\.\.\/|\.env|union\s+select|<script>|javascript:|base64_decode|etc\/passwd)/i;
 const AI_BOT_PATTERN =
     /(claude|searchbot|gptbot|chatgpt|anthropic|bytespider|diffbot|applebot|amazonbot|perplexity|meta-externalfetcher|meta-externalagent|oai-searchbot|bingbot|googlebot|google-cloudvertexbot|googleother|duckassistbot|petalbot|tiktokspider|ccbot)/i;
@@ -15,6 +15,18 @@ const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reas
 
 function createPipeline(deps) {
     const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock } = deps;
+
+    let methodsKey = null;
+    let methodsSet = new Set(DEFAULT_METHODS);
+    function globalMethods(config) {
+        const list = Array.isArray(config.allowedMethods) ? config.allowedMethods : DEFAULT_METHODS;
+        const key = list.join(',');
+        if (key !== methodsKey) {
+            methodsKey = key;
+            methodsSet = new Set(list);
+        }
+        return methodsSet;
+    }
 
     function evaluate(req) {
         const config = getConfig();
@@ -56,10 +68,14 @@ function createPipeline(deps) {
         }
         if (WAF_PATTERN.test(decoded)) return done(reject(403, 'waf.blocked'));
 
-        if (!ALLOWED_METHODS.has(req.method)) return done(reject(403, 'method.notAllowed'));
+        // Methods and the minimum User-Agent length are per route, falling back
+        // to the global settings (B11). 405 tells clients which methods work.
+        const methods = ctx.route.methods || globalMethods(config);
+        if (!methods.has(req.method)) return done(reject(405, 'method.notAllowed', { allow: [...methods].join(', ') }));
 
-        const ua = req.headers['user-agent'];
-        if (!ua || ua.length < 5) return done(reject(403, 'ua.missing'));
+        const ua = req.headers['user-agent'] || '';
+        const minUa = ctx.route.options.minUserAgentLength ?? config.minUserAgentLength ?? 5;
+        if (ua.length < minUa) return done(reject(403, 'ua.missing'));
 
         if (config.blockAIBots && AI_BOT_PATTERN.test(ua)) {
             return done(reject(403, 'bot.ai', { textKey: 'proxy.aiBlocked' }));
@@ -73,4 +89,4 @@ function createPipeline(deps) {
     return { evaluate };
 }
 
-module.exports = { createPipeline, ALLOWED_METHODS };
+module.exports = { createPipeline, DEFAULT_METHODS };

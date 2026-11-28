@@ -15,9 +15,6 @@
     "test": "node --test --test-concurrency=1 --test-timeout=20000 \"test/**/*.test.js\"",
     "bench": "node bench/run.js"
   },
-  "dependencies": {
-    "http-proxy": "^1.18.1"
-  },
   "bin": {
     "dasiiproxy": "bin/dasiiproxy.js"
   }

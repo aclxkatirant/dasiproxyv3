@@ -32,3 +32,25 @@ Findings from the baseline:
   session per request (cheap here only because the fingerprint repeats).
 - In the first run without a whitelist, the load generator got auto-banned after 600 requests,
   which shows the permanent auto-ban on a shared IP (B7).
+
+## After Phase 0 + forwarder rewrite (commit "feat(proxy): replace http-proxy ...")
+
+Same machine and settings as the baseline.
+
+| Scenario | rps | p50 | p95 | p99 | ELD p99 | RSS | errors | vs baseline rps |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| a pass-through small | 3 064 | 15.5 | 19.8 | 29.6 | 17.6 | 91 | 0 | x2.6 |
+| a-direct (no proxy) | 12 235 | 4.0 | 4.7 | 5.9 | 11.6 | 65 | 0 | |
+| b 100 KB response | 1 801 | 26.4 | 35.6 | 45.3 | 24.1 | 155 | 0 | x1.9 |
+| b-direct (no proxy) | 5 336 | 9.5 | 13.4 | 16.0 | 13.6 | 62 | 0 | |
+| c POST 10 KB | 2 300 | 20.8 | 26.6 | 38.7 | 19.3 | 126 | 0 | x2.0 |
+| e attack mix (all blocked) | 8 345 | 5.8 | 7.3 | 9.8 | 17.2 | 67 | 0 | x0.8 |
+| f session churn | 3 040 | 15.7 | 19.1 | 28.8 | 17.3 | 127 | 0 | x20.8 |
+
+- Keep-alive agents per upstream removed most of the pass-through cost (P5, P6).
+- Session churn no longer stalls the event loop: sessions are created only for allowed
+  requests and written with a debounced async atomic write (B5, P1, P2).
+- The attack mix is ~19 % slower: every request now gets a random request id and the
+  Cloudflare check runs first. To profile in Phase 8 (cheap rejection, P11).
+- Pass-through is still ~4x slower than direct; candidates for Phase 8 profiling:
+  per-request settings/list key building in the IP resolver, header copying, logging.

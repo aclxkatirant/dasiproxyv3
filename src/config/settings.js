@@ -47,6 +47,10 @@ const DEFAULTS = {
     dashboardHost: '127.0.0.1',
     dashboardPort: 8081,
     dashboardCookieSecure: 'auto',
+    allowedMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    minUserAgentLength: 5,
+    maxBodyBytes: 100 * 1024 * 1024,
+    maxWebSocketsPerIp: 50,
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -148,6 +152,13 @@ const WRITABLE = {
     trustedProxies: list(cidrItem, 1000),
     cloudflareTunnelProxies: list(cidrItem, 1000),
     cloudflareIpRefresh: bool,
+    allowedMethods: list((field, v) => {
+        if (typeof v !== 'string' || !/^[A-Z]{3,10}$/.test(v)) throw new ValidationError(field);
+        return v;
+    }, 20),
+    minUserAgentLength: int(0, 64),
+    maxBodyBytes: int(0, 10 * 1024 ** 3),
+    maxWebSocketsPerIp: int(1, 100000),
     // secrets writable from the UI (the dpsession key only via rotation)
     cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
     discordWebhook,

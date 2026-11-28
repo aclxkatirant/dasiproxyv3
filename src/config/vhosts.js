@@ -30,6 +30,31 @@ function normalizeHost(raw) {
     return host;
 }
 
+const METHOD = /^[A-Z]{3,10}$/;
+
+// Per-route options (B2, B11, B15, B16). Unknown keys are rejected.
+const OPTION_RULES = {
+    methods: (v) => Array.isArray(v) && v.length > 0 && v.length <= 20 && v.every((m) => typeof m === 'string' && METHOD.test(m)),
+    minUserAgentLength: (v) => Number.isInteger(v) && v >= 0 && v <= 64,
+    errorPages: (v) => v === 'replace' || v === 'passthrough',
+    frameOptions: (v) => v === 'DENY' || v === 'SAMEORIGIN' || v === 'off',
+    timeoutMs: (v) => Number.isInteger(v) && v >= 1000 && v <= 3600000,
+    wsIdleMs: (v) => Number.isInteger(v) && v >= 1000 && v <= 86400000,
+    maxBodyBytes: (v) => Number.isInteger(v) && v >= 0 && v <= 10 * 1024 ** 3,
+};
+
+// Returns cleaned options or null if any key/value is invalid.
+function parseOptions(raw) {
+    if (raw === undefined) return {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const out = {};
+    for (const [k, v] of Object.entries(raw)) {
+        if (!Object.prototype.hasOwnProperty.call(OPTION_RULES, k) || !OPTION_RULES[k](v)) return null;
+        out[k] = k === 'methods' ? Array.from(new Set(v)) : v;
+    }
+    return out;
+}
+
 // Integer 1-65535 (number or numeric string) or the literal "maintenance".
 function parsePort(value) {
     if (value === MAINTENANCE) return MAINTENANCE;
@@ -42,10 +67,23 @@ function parsePort(value) {
 function createVhostStore({ file, log }) {
     let routes = new Map();
 
-    function toRoute(port) {
-        if (port === MAINTENANCE) return { maintenance: true, port: MAINTENANCE };
+    function toRoute(port, options = {}) {
+        const methods = options.methods ? new Set(options.methods) : null;
+        if (port === MAINTENANCE) return { maintenance: true, port: MAINTENANCE, options, methods };
         // Pre-built target so the hot path does no URL string building.
-        return { maintenance: false, port, target: { protocol: 'http:', host: '127.0.0.1', port } };
+        return { maintenance: false, port, options, methods, target: { host: '127.0.0.1', port } };
+    }
+
+    // v2 format "3000" / "maintenance", or { "port": 3000, ...options }.
+    function parseEntry(value) {
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const { port: rawPort, ...rest } = value;
+            const port = parsePort(rawPort);
+            const options = parseOptions(rest);
+            return port === null || options === null ? null : { port, options };
+        }
+        const port = parsePort(value);
+        return port === null ? null : { port, options: {} };
     }
 
     function load() {
@@ -68,22 +106,25 @@ function createVhostStore({ file, log }) {
         const next = new Map();
         for (const [domain, value] of Object.entries(raw)) {
             const host = normalizeHost(domain);
-            const port = parsePort(value);
-            if (!host || port === null) {
+            const entry = parseEntry(value);
+            if (!host || !entry) {
                 log.warn('[VHOSTS] skipping invalid entry:', JSON.stringify(domain), '->', JSON.stringify(value));
                 continue;
             }
-            next.set(host, toRoute(port));
+            next.set(host, toRoute(entry.port, entry.options));
         }
         routes = next;
         log.info('[VHOSTS] loaded', routes.size, 'domain(s)');
         return true;
     }
 
-    // Same on-disk format as v2: { "site.com": "3000" }.
+    // Same on-disk format as v2 ({ "site.com": "3000" }) unless a route has
+    // options, then { "site.com": { "port": 3000, ... } }.
     function toJSON() {
         const out = {};
-        for (const [host, r] of routes) out[host] = String(r.port);
+        for (const [host, r] of routes) {
+            out[host] = Object.keys(r.options).length ? { port: r.port, ...r.options } : String(r.port);
+        }
         return out;
     }
 
@@ -91,13 +132,15 @@ function createVhostStore({ file, log }) {
         return writeJsonAtomic(file, toJSON());
     }
 
-    // Returns { ok: true, host } or { ok: false, error: 'domain' | 'port' }.
-    function set(domain, value) {
+    // Returns { ok: true, host } or { ok: false, error: 'domain' | 'port' | 'options' }.
+    function set(domain, value, rawOptions) {
         const host = normalizeHost(domain);
         if (!host) return { ok: false, error: 'domain' };
         const port = parsePort(value);
         if (port === null) return { ok: false, error: 'port' };
-        routes.set(host, toRoute(port));
+        const options = parseOptions(rawOptions);
+        if (options === null) return { ok: false, error: 'options' };
+        routes.set(host, toRoute(port, options));
         return { ok: true, host };
     }
 
@@ -117,4 +160,4 @@ function createVhostStore({ file, log }) {
     };
 }
 
-module.exports = { normalizeHost, parsePort, createVhostStore, MAINTENANCE };
+module.exports = { normalizeHost, parsePort, parseOptions, createVhostStore, MAINTENANCE };

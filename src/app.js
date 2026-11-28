@@ -9,12 +9,12 @@ const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const httpProxy = require('http-proxy');
 const { createLogger } = require('./logging/logger');
 const { createIpResolver, canonicalIp } = require('./security/ip');
 const { createVhostStore } = require('./config/vhosts');
 const { createSettings } = require('./config/settings');
 const { createPipeline } = require('./proxy/pipeline');
+const { createForwarder } = require('./proxy/forward');
 const { createDebouncedWriter } = require('./util/atomic-write');
 const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 const { createAuth } = require('./admin/auth');
@@ -24,7 +24,7 @@ const { t } = require('./i18n');
 const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
-const ERROR_CODES = [400, 401, 403, 404, 429, 500, 502, 503, 504, 505];
+const ERROR_CODES = [400, 401, 403, 404, 405, 413, 429, 500, 502, 503, 504, 505];
 const MAX_FINGERPRINT_PART = 512;
 
 function readJson(file, fallback) {
@@ -52,7 +52,6 @@ function createApp(options = {}) {
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
 
     const hotDomainDetect = cfg().hotDomainDetect;
-    const enableAccessLogs = cfg().enableAccessLogs;
 
     const logsDir = path.join(dataDir, 'logs');
     if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir);
@@ -66,26 +65,48 @@ function createApp(options = {}) {
         });
     }
 
+    // Error pages are loaded once. Templates may use {{requestId}}, {{host}}
+    // and {{time}}; values are HTML-escaped.
     const staticPagesCache = {};
     for (const code of ERROR_CODES) {
         try {
             staticPagesCache[code] = fs.readFileSync(path.join(assetsDir, 'staticPages', `${code}.html`), 'utf8');
         } catch {
-            staticPagesCache[code] = `Error ${code}`;
+            staticPagesCache[code] = null;
         }
     }
-    function errorPage(code) {
-        if (cfg().preferDefaultStaticPages === false) return undefined;
-        return staticPagesCache[code];
+    const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+    function renderErrorPage(code, ctx) {
+        const page = staticPagesCache[code];
+        if (!page) return code + ' ' + (http.STATUS_CODES[code] || '') + '\nRequest ID: ' + ctx.requestId + '\n';
+        const vars = { requestId: ctx.requestId, host: ctx.host || '', time: new Date().toISOString() };
+        return page.replace(/\{\{(requestId|host|time)\}\}/g, (m, k) => escapeHtml(vars[k]));
     }
 
-    const proxy = httpProxy.createProxyServer({
-        proxyTimeout: 30000,
-        timeout: 30000,
-        changeOrigin: true,
-        xfwd: true,
-        selfHandleResponse: true,
-    });
+    // Upstream error responses are replaced with dasiiproxy pages only when
+    // that is the route's mode and the body is HTML or empty, so JSON API
+    // errors pass through untouched (B2).
+    function shouldReplace(status, headers, route) {
+        if (status < 400 || !staticPagesCache[status]) return false;
+        const mode = route.options.errorPages || (cfg().preferDefaultStaticPages === false ? 'passthrough' : 'replace');
+        if (mode !== 'replace') return false;
+        const type = String(headers['content-type'] || '').toLowerCase();
+        return type.startsWith('text/html') || headers['content-length'] === '0';
+    }
+
+    // Generic error body; never includes internal details such as ports.
+    function sendError(res, status, ctx, extraHeaders = {}) {
+        if (res.headersSent) return res.destroy();
+        const headers = { 'Cache-Control': 'no-store', 'X-Request-Id': ctx.requestId, ...extraHeaders };
+        if (status === 429) headers['Retry-After'] = '60';
+        if (status === 503) headers['Retry-After'] = '300';
+        if (cfg().preferDefaultStaticPages === false || !staticPagesCache[status]) {
+            res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+            return res.end(status + ' ' + http.STATUS_CODES[status] + '\nRequest ID: ' + ctx.requestId + '\n');
+        }
+        res.writeHead(status, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
+        res.end(renderErrorPage(status, ctx));
+    }
 
     const discordAlertCooldown = new Map();
     function notifyDiscordWebhook(domain, errMessage) {
@@ -115,30 +136,14 @@ function createApp(options = {}) {
         webhookReq.end(JSON.stringify(embed));
     }
 
-    proxy.on('error', (err, req, res) => {
-        const host = (req.headers.host || '').split(':')[0] || '-';
-        log.error('[PROXY ERROR]', host, err.message);
-        notifyDiscordWebhook(host, err.code || 'upstream error');
-        // For WebSocket upgrades `res` is the client socket, not a response.
-        if (typeof res.writeHead !== 'function') {
-            if (!res.destroyed) res.destroy();
-            return;
-        }
-        if (!res.headersSent) {
-            res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-        }
-        res.end(errorPage(502) || 'Bad Gateway');
-    });
-
-    proxy.on('proxyRes', (proxyRes, req, res) => {
-        const page = errorPage(proxyRes.statusCode);
-        if (page) {
-            proxyRes.resume(); // drain the upstream body so the socket is freed
-            res.writeHead(proxyRes.statusCode, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(page);
-        }
-        res.writeHead(proxyRes.statusCode, proxyRes.headers);
-        proxyRes.pipe(res);
+    const forwarder = createForwarder({
+        log,
+        shouldReplace,
+        errorResponse: (res, status, ctx) => sendError(res, status, ctx),
+        onUpstreamError(err, ctx, status) {
+            log.error('[UPSTREAM ERROR]', ctx.host, status, err.code || err.message, ctx.requestId);
+            notifyDiscordWebhook(ctx.host, err.code || 'upstream error');
+        },
     });
 
     // ---- Blacklist ----
@@ -304,15 +309,28 @@ function createApp(options = {}) {
     });
 
     function sendRejection(res, decision) {
-        const headers = { 'Cache-Control': 'no-store' };
-        if (decision.status === 429) headers['Retry-After'] = '60';
-        if (decision.status === 503) headers['Retry-After'] = '300';
+        const ctx = decision.ctx;
         if (decision.textKey) {
-            res.writeHead(decision.status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+            res.writeHead(decision.status, {
+                'Cache-Control': 'no-store',
+                'X-Request-Id': ctx.requestId,
+                'Content-Type': 'text/plain; charset=utf-8',
+            });
             return res.end(t(decision.textKey));
         }
-        res.writeHead(decision.status, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
-        return res.end(errorPage(decision.status) || http.STATUS_CODES[decision.status]);
+        return sendError(res, decision.status, ctx, decision.allow ? { Allow: decision.allow } : {});
+    }
+
+    function securityHeaders(route) {
+        const h = {
+            'X-Content-Type-Options': 'nosniff',
+            'Referrer-Policy': 'no-referrer',
+            'Permissions-Policy': 'geolocation=(), camera=()',
+        };
+        // Upstream values win; per-route frameOptions replaces the v2 global DENY.
+        const frame = route.options.frameOptions || 'DENY';
+        if (frame !== 'off') h['x-frame-options'] = frame;
+        return h;
     }
 
     const proxyServer = http.createServer((req, res) => {
@@ -324,7 +342,10 @@ function createApp(options = {}) {
         });
 
         const decision = pipeline.evaluate(req);
-        const { ip, host, route } = decision.ctx;
+        const ctx = decision.ctx;
+        ctx.requestId = crypto.randomUUID();
+        res.setHeader('X-Request-Id', ctx.requestId);
+        const { ip, host, route } = ctx;
 
         // The dpsession API lives on its own domain, which need not be a vhost.
         // It only runs after the IP, blacklist, origin and rate-limit checks.
@@ -333,19 +354,29 @@ function createApp(options = {}) {
         }
         if (decision.action === 'reject') return sendRejection(res, decision);
 
+        const maxBody = route.options.maxBodyBytes ?? cfg().maxBodyBytes;
+        const declared = Number(req.headers['content-length'] || 0);
+        if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
+
         recordVisit(host);
         const dpSessionId = getDpSession(ip, req);
-        if (enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
+        if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
-        res.setHeader('X-Frame-Options', 'DENY');
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('Referrer-Policy', 'no-referrer');
-        res.setHeader('Permissions-Policy', 'geolocation=(), camera=()');
-        proxy.web(req, res, { target: route.target });
+        ctx.responseHeaders = securityHeaders(route);
+        ctx.maxBodyBytes = maxBody;
+        forwarder.web(req, res, route, ctx);
     });
 
+    // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
+    // usual reuse so the origin does not drop sockets Cloudflare still uses.
     proxyServer.keepAliveTimeout = 75000;
     proxyServer.headersTimeout = 80000;
+    proxyServer.requestTimeout = 300000;
+    proxyServer.maxHeadersCount = 200;
+    proxyServer.on('clientError', (err, socket) => {
+        if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+        else socket.destroy();
+    });
 
     // Upgraded (WebSocket) sockets are not covered by closeAllConnections(),
     // so track every client socket to be able to shut down cleanly.
@@ -355,15 +386,25 @@ function createApp(options = {}) {
         socket.on('close', () => clientSockets.delete(socket));
     });
 
+    // Per-IP cap on open WebSocket connections (B16).
+    const wsPerIp = new Map();
     proxyServer.on('upgrade', (req, socket, head) => {
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
-        if (decision.action === 'reject') {
-            const status = decision.status;
-            socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-            return;
-        }
-        proxy.ws(req, socket, head, { target: decision.ctx.route.target });
+        decision.ctx.requestId = crypto.randomUUID();
+        const reject = (status) =>
+            socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+        if (decision.action === 'reject') return reject(decision.status);
+        const ip = decision.ctx.ip;
+        const open = wsPerIp.get(ip) || 0;
+        if (open >= (cfg().maxWebSocketsPerIp || 50)) return reject(429);
+        wsPerIp.set(ip, open + 1);
+        socket.once('close', () => {
+            const n = (wsPerIp.get(ip) || 1) - 1;
+            if (n <= 0) wsPerIp.delete(ip);
+            else wsPerIp.set(ip, n);
+        });
+        forwarder.ws(req, socket, head, decision.ctx.route, decision.ctx);
     });
 
     // ---- Dashboard ----
@@ -477,7 +518,7 @@ function createApp(options = {}) {
     async function close() {
         for (const timer of timers) clearInterval(timer);
         for (const w of watchers) w.close();
-        proxy.close();
+        forwarder.close();
         const stop = (s) =>
             new Promise((resolve) => {
                 if (!s.listening) return resolve();
