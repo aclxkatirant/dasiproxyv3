@@ -101,10 +101,14 @@ test('honeypot: no ban for browser sub-requests; a route can turn it off', async
     try {
         const planted = await request(ctx.ports.proxy, {
             path: '/wp-login.php',
-            headers: cfHeaders('a.test', { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'image' }),
+            headers: cfHeaders('a.test', { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors' }),
         });
         assert.equal(planted.status, 403);
         assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 200); // not banned
+        // Repeated "sub-requests" are strikes: the third one bans.
+        const sub = { 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'image', 'sec-fetch-mode': 'no-cors', 'cf-connecting-ip': '203.0.113.31' };
+        for (let i = 0; i < 3; i++) await request(ctx.ports.proxy, { path: '/wp-login.php', headers: cfHeaders('a.test', sub) });
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test', { 'cf-connecting-ip': '203.0.113.31' }) })).status, 403);
         assert.equal((await request(ctx.ports.proxy, { path: '/wp-login.php', headers: cfHeaders('wp.test') })).status, 200);
     } finally {
         await ctx.close();

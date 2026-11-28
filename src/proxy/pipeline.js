@@ -31,6 +31,19 @@ const DEFAULT_HONEYPOTS = [
 
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
+// A browser loading a sub-resource, e.g. <img src=".../wp-login.php">
+// planted on another site to get its visitors banned. Such hits only count
+// as strikes; the headers are client-set, so they never fully exempt.
+const SUBRESOURCE_DEST = new Set(['image', 'script', 'style', 'iframe', 'frame', 'audio', 'video', 'font', 'embed', 'object']);
+function isBrowserSubrequest(req) {
+    const site = req.headers['sec-fetch-site'];
+    return (
+        (site === 'cross-site' || site === 'same-site') &&
+        SUBRESOURCE_DEST.has(req.headers['sec-fetch-dest']) &&
+        req.headers['sec-fetch-mode'] === 'no-cors'
+    );
+}
+
 // Lower-case path without query, for honeypot matching.
 function pathOf(url) {
     const q = url.indexOf('?');
@@ -124,15 +137,10 @@ function createPipeline(deps) {
         }
         step('route', 'pass', ctx.route.maintenance ? 'maintenance' : String(ctx.route.port));
 
-        const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false && !routeIsDashboard;
+        const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false;
         if (!whitelisted && honeypotOn && honeypots(config).has(pathOf(req.url))) {
-            // A browser sub-request (e.g. <img src=".../wp-login.php"> planted
-            // on another site) gets the 403 but no ban, so nobody can get
-            // visitors banned. Scanners do not send Sec-Fetch headers.
-            const fetchSite = req.headers['sec-fetch-site'];
-            const browserSubrequest = fetchSite !== undefined && fetchSite !== 'none';
             step('honeypot', 'match', pathOf(req.url));
-            if (onHoneypot && !dryRun && !browserSubrequest) onHoneypot(ip, ctx, req);
+            if (onHoneypot && !dryRun) onHoneypot(ip, { subrequest: isBrowserSubrequest(req) });
             return done(reject(403, 'honeypot'));
         }
         step('honeypot', honeypotOn ? 'pass' : 'skip');
