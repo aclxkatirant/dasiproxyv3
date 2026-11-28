@@ -17,6 +17,7 @@ const { createVhostStore } = require('./config/vhosts');
 const { createPipeline } = require('./proxy/pipeline');
 const { createDebouncedWriter, writeJsonAtomic } = require('./util/atomic-write');
 const { t } = require('./i18n');
+const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const ERROR_CODES = [400, 401, 403, 404, 429, 500, 502, 503, 504, 505];
@@ -303,37 +304,27 @@ function createApp(options = {}) {
 
     const stats = { totalRequests: 0, aiBotBlocks: 0, totalResponseTime: 0, completedRequests: 0 };
 
-    function handleDpSessionApi(req, res, host) {
-        const urlParams = new URL(req.url, `http://${host}`).searchParams;
-        const banUUID = urlParams.get('ban');
-        const unbanUUID = urlParams.get('unban');
-        const auth = urlParams.get('auth');
-
-        if (auth !== config.dpSessionApiKey) {
-            res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-            return res.end(t('dpsession.authMismatch'));
-        }
-        const target = banUUID || unbanUUID;
-        if (!target) {
-            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-            return res.end(t('dpsession.missingParam'));
-        }
-        const changed = [];
-        for (const [fingerprint, sid] of dpSessions.entries()) {
-            if (sid !== target) continue;
-            const ip = fingerprint.split('|')[0];
-            if (banUUID && !blacklist.has(ip)) {
-                blacklist.add(ip);
-                changed.push(ip);
-            } else if (!banUUID && blacklist.has(ip)) {
-                blacklist.delete(ip);
-                changed.push(ip);
-            }
-        }
-        if (changed.length > 0) saveBlacklist();
-        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        return res.end(t(banUUID ? 'dpsession.banned' : 'dpsession.unbanned', { sid: target, ips: changed.join(', ') }));
-    }
+    const dpSessionApi = createDpSessionApi({
+        getConfig: () => config,
+        log,
+        findIpsForSession(sid) {
+            const ips = new Set();
+            for (const [fingerprint, id] of dpSessions) if (id === sid) ips.add(fingerprint.split('|')[0]);
+            return Array.from(ips);
+        },
+        ban(ips) {
+            const changed = ips.filter((ip) => !blacklist.has(ip));
+            for (const ip of changed) blacklist.add(ip);
+            if (changed.length) saveBlacklist();
+            return changed;
+        },
+        unban(ips) {
+            const changed = ips.filter((ip) => blacklist.has(ip));
+            for (const ip of changed) blacklist.delete(ip);
+            if (changed.length) saveBlacklist();
+            return changed;
+        },
+    });
 
     // ---- Proxy server ----
     const pipeline = createPipeline({
@@ -361,10 +352,6 @@ function createApp(options = {}) {
         return res.end(errorPage(decision.status) || http.STATUS_CODES[decision.status]);
     }
 
-    function isDpSessionApi(req, host) {
-        return config.enableDpSessionApi && host && host === config.dpSessionApiDomain && req.url.startsWith('/dpsession/api/');
-    }
-
     const proxyServer = http.createServer((req, res) => {
         stats.totalRequests++;
         const reqStartTime = Date.now();
@@ -377,9 +364,11 @@ function createApp(options = {}) {
         const { ip, host, route } = decision.ctx;
 
         // The dpsession API lives on its own domain, which need not be a vhost.
-        if (decision.reason === 'host.unknown' && isDpSessionApi(req, host)) return handleDpSessionApi(req, res, host);
+        // It only runs after the IP, blacklist, origin and rate-limit checks.
+        if ((decision.action === 'proxy' || decision.reason === 'host.unknown') && dpSessionApi.matches(req, host)) {
+            return dpSessionApi.handle(req, res, ip);
+        }
         if (decision.action === 'reject') return sendRejection(res, decision);
-        if (isDpSessionApi(req, host)) return handleDpSessionApi(req, res, host);
 
         recordVisit(host);
         const dpSessionId = getDpSession(ip, req);
@@ -586,6 +575,13 @@ function createApp(options = {}) {
                 vhosts.save();
                 json(200, { success: true, vhosts: vhosts.toJSON() });
             });
+        }
+        if (req.url === '/api/dpsession/key' && req.method === 'POST') {
+            // Rotates the key; the plaintext is returned exactly once.
+            const key = generateApiKey();
+            config.dpSessionApiKey = key;
+            persistConfig();
+            return json(200, { success: true, key });
         }
         if (req.url === '/api/logs' && req.method === 'GET') return json(200, log.recent());
         if (req.url === '/api/access-logs' && req.method === 'GET') {
