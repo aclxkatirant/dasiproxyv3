@@ -327,6 +327,15 @@ function attackStatus(dataDir) {
     return st && typeof st === 'object' ? st : null;
 }
 
+// Moves sessions and statistics between storage backends and records the
+// choice in config.json. The server must be stopped.
+function migrateStorageCmd(dataDir, to) {
+    const { migrateStorage } = require('../storage');
+    const r = migrateStorage({ dataDir, to });
+    settingsFor(dataDir).update({ storage: to });
+    return r;
+}
+
 // Config as code on the data directory (src/config/ascode.js).
 function ascodeStores(dataDir) {
     const { createRuleStore } = require('../rules/store');
@@ -370,4 +379,4 @@ function configApply(dataDir, file, { dryRun = false } = {}) {
     return { ...r, ...done };
 }
 
-module.exports = { configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };
+module.exports = { migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

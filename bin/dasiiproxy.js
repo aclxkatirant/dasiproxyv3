@@ -12,6 +12,7 @@
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 //   dasiiproxy attack on|off|auto|status
+//   dasiiproxy migrate-storage --to sqlite|json   (stop the server first)
 //   dasiiproxy config export [--out FILE] | validate FILE | diff FILE | apply FILE [--dry-run]
 //   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
@@ -32,7 +33,7 @@ function flag(args, name) {
     }
     return undefined;
 }
-const VALUE_FLAGS = /^--(minutes|reason|out|from|weight)$/;
+const VALUE_FLAGS = /^--(minutes|reason|out|from|weight|to)$/;
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.test(args[i - 1])));
 const yesNo = (v) => t(v ? 'cli.yes' : 'cli.no');
 
@@ -173,6 +174,17 @@ async function main(argv) {
         out(t(`cli.upstreamDone.${sub === 'drain' && args.includes('--undrain') ? 'undrain' : sub}`, { domain, target }));
         out(t('cli.reloadHint'));
         return 0;
+    }
+    if (cmd === 'migrate-storage') {
+        const to = flag(args, 'to');
+        try {
+            const r = cmds.migrateStorageCmd(dataDir, to);
+            out(t('cli.storageMigrated', { to: r.to, docs: r.copied.join(', ') || '-' }));
+            return 0;
+        } catch (e) {
+            out(t(e.code === 'storage.sqliteUnavailable' ? 'cli.storageNoSqlite' : 'cli.storageUsage'));
+            return 1;
+        }
     }
     if (cmd === 'config') {
         const [sub, file] = positional(args);

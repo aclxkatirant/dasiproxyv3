@@ -24,6 +24,7 @@ const { createTokenStore } = require('./admin/tokens');
 const { createWebhooks } = require('./integrations/webhooks');
 const { createPluginHost } = require('./plugins/loader');
 const { createStatusPage } = require('./status/page');
+const { createStorage } = require('./storage');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -367,15 +368,16 @@ function createApp(options = {}) {
     }
 
     // ---- dpsession: fingerprint -> session UUID ----
-    const dpSessionsPath = path.join(dataDir, 'dpsessions.json');
+    // Sessions and statistics go through the storage adapter (json or sqlite).
+    const storage = createStorage({ dataDir, kind: cfg().storage, log });
     let dpSessions = new Map();
     {
-        const { value, error } = readJson(dpSessionsPath, {});
+        const { value, error } = storage.read('dpsessions');
         if (error) log.error('[dpSession ERROR] dpsessions.json could not be read:', error.message);
         else dpSessions = new Map(Object.entries(value || {}));
         log.info('[dpSession] loaded', dpSessions.size, 'session(s)');
     }
-    const sessionsWriter = follower ? NO_WRITER : createDebouncedWriter(dpSessionsPath, () => JSON.stringify(Object.fromEntries(dpSessions)), {
+    const sessionsWriter = follower ? NO_WRITER : storage.writer('dpsessions', () => JSON.stringify(Object.fromEntries(dpSessions)), {
         delayMs: 2000,
         onError: (e) => log.error('[dpSession ERROR] save failed:', e.message),
     });
@@ -421,9 +423,8 @@ function createApp(options = {}) {
 
     // ---- Metrics (live, rolling window, history) ----
     const metrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
-    const metricsPath = path.join(dataDir, 'stats.json');
-    metrics.restore(readJson(metricsPath, null).value);
-    const metricsWriter = follower ? NO_WRITER : createDebouncedWriter(metricsPath, () => JSON.stringify(metrics), {
+    metrics.restore(storage.read('stats').value || null);
+    const metricsWriter = follower ? NO_WRITER : storage.writer('stats', () => JSON.stringify(metrics), {
         delayMs: 1000,
         onError: (e) => log.error('[STATS] save failed:', e.message),
     });
@@ -1223,6 +1224,7 @@ function createApp(options = {}) {
         await stopped;
         metricsWriter.schedule();
         await Promise.all(writers.map((w) => w.flush()));
+        storage.close();
         metrics.close();
     }
 

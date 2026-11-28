@@ -69,6 +69,7 @@ const DEFAULTS = {
     compression: { enabled: false },
     atr: { enabled: false },
     workers: 1, // read at startup (server.js); a change needs a restart
+    storage: 'json',
     https: { enabled: false },
     cloudflareBanSync: { enabled: false, mode: 'dry-run' },
     plugins: { enabled: false, list: [] },
@@ -311,6 +312,11 @@ const WRITABLE = {
     attackMode: attackModeObj,
     microcacheMaxEntries: int(100, 1000000),
     workers: int(1, 64),
+    // Storage backend for sessions and statistics (read at startup).
+    storage: (field, v) => {
+        if (v !== 'json' && v !== 'sqlite') throw new ValidationError(field);
+        return v;
+    },
     // HTTPS listener (src/tls/manager.js); read at startup except certificates.
     https: (field, v) => {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);

@@ -226,7 +226,10 @@
             "removed": "silinecek",
             "changed": "değişecek"
         },
-        "configApplied": "Uygulandı. Önceki dosyalar: {{backup}}"
+        "configApplied": "Uygulandı. Önceki dosyalar: {{backup}}",
+        "storageMigrated": "Depolama {{to}} olarak ayarlandı; taşınan belgeler: {{docs}}. Sunucuyu yeniden başlatın.",
+        "storageNoSqlite": "Bu Node sürümünde node:sqlite yok; JSON depolama kullanılmaya devam ediyor.",
+        "storageUsage": "Kullanım: dasiiproxy migrate-storage --to sqlite|json (önce sunucuyu durdurun)"
     },
     "password": {
         "tooShort": "en az 12 karakter olmalı",
