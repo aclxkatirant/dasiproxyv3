@@ -1,0 +1,60 @@
+{
+    "errors": {
+        "invalidJson": "Geçersiz JSON gövdesi.",
+        "bodyTooLarge": "İstek gövdesi çok büyük.",
+        "unsupportedContentType": "Yalnızca application/json kabul edilir.",
+        "notFound": "Bulunamadı.",
+        "unauthorized": "Oturum açmanız gerekiyor.",
+        "forbidden": "Bu işlem için yetkiniz yok.",
+        "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",
+        "maintenance": "Bakım modu etkin.",
+        "validation": "Geçersiz değer: {{field}}",
+        "ipRequired": "IP adresi gerekli.",
+        "ipInvalid": "Geçersiz IP adresi: {{ip}}",
+        "domainRequired": "Alan adı ve port gerekli.",
+        "domainInvalid": "Geçersiz alan adı: {{domain}}",
+        "portInvalid": "Port 1-65535 arasında bir sayı ya da \"maintenance\" olmalı.",
+        "domainNotFound": "Alan adı bulunamadı."
+    },
+    "auth": {
+        "invalidPassword": "Hatalı şifre.",
+        "invalidTotp": "Doğrulama kodu hatalı.",
+        "totpRequired": "İki adımlı doğrulama kodu gerekli.",
+        "tooManyAttempts": "Çok fazla hatalı deneme. {{minutes}} dakika sonra tekrar deneyin.",
+        "passwordNotSet": "Panel şifresi ayarlanmamış. Sunucuda \"node bin/dasiiproxy.js set-password\" komutunu çalıştırın.",
+        "loggedOut": "Çıkış yapıldı."
+    },
+    "dpsession": {
+        "authMismatch": "Geçersiz yetki anahtarı.",
+        "missingParam": "Geçersiz istek: \"ban\" ya da \"unban\" parametresi gerekli.",
+        "banned": "Oturum {{sid}} yasaklandı. Yasaklanan IP'ler: {{ips}}",
+        "unbanned": "Oturum {{sid}} yasağı kaldırıldı. İzin verilen IP'ler: {{ips}}",
+        "rateLimited": "Çok fazla istek. Lütfen daha sonra tekrar deneyin."
+    },
+    "proxy": {
+        "aiBlocked": "Bu sitede yapay zekâ botlarının erişimi dasiiproxy ile engellendi."
+    },
+    "notify": {
+        "alertTitle": "dasiiproxy uyarısı",
+        "domain": "Alan adı",
+        "time": "Zaman",
+        "error": "Hata",
+        "footer": "dasiiproxy - otomatik uyarı sistemi",
+        "upstreamDown": "Hedef sunucuya ulaşılamıyor."
+    },
+    "cli": {
+        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  set-password    Panel şifresini ayarlar\n  gen-key         Yeni bir dpsession API anahtarı üretir\n  --help          Bu yardımı gösterir",
+        "unknownCommand": "Bilinmeyen komut: {{cmd}}",
+        "passwordPrompt": "Yeni panel şifresi: ",
+        "passwordConfirm": "Şifreyi tekrar girin: ",
+        "passwordMismatch": "Şifreler eşleşmiyor.",
+        "passwordWeak": "Şifre zayıf: {{reason}}",
+        "passwordSaved": "Panel şifresi kaydedildi.",
+        "keyGenerated": "Yeni dpsession API anahtarı (yalnızca bir kez gösterilir):\n{{key}}"
+    },
+    "password": {
+        "tooShort": "en az 12 karakter olmalı",
+        "tooCommon": "çok yaygın bir şifre",
+        "lowVariety": "harf, rakam ve sembol karışımı kullanın"
+    }
+}
