@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { generateApiKey, isStrongKey, safeEqual } = require('../src/sessions/api');
-const { startApp, startUpstream, request, cfHeaders } = require('./helpers');
+const { startApp, request, cfHeaders, admin } = require('./helpers');
 
 const SID = '11111111-2222-4333-8444-555555555555';
 const KEY = generateApiKey();
@@ -102,11 +102,7 @@ describe('dpsession API guards', () => {
     test('the dashboard can rotate the key and gets it back once', async () => {
         const ctx = await appWith({ dpSessionApiKey: KEY });
         try {
-            const res = await request(ctx.ports.dashboard, {
-                method: 'POST',
-                path: '/api/dpsession/key',
-                headers: { 'x-dashboard-password': 'test-password-123' },
-            });
+            const res = await admin(ctx, 'POST', '/api/dpsession/key');
             assert.equal(res.status, 200);
             assert.equal(isStrongKey(res.json.key), true);
             assert.notEqual(res.json.key, KEY);

@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { normalizeHost, parsePort, createVhostStore } = require('../src/config/vhosts');
 const { createLogger } = require('../src/logging/logger');
-const { startApp, startUpstream, request, cfHeaders, makeDataDir } = require('./helpers');
+const { startApp, startUpstream, request, cfHeaders, makeDataDir, admin } = require('./helpers');
 
 describe('normalizeHost', () => {
     test('lower-cases, strips port and trailing dot', () => {
@@ -78,7 +78,6 @@ describe('proxy routing', () => {
         assert.equal(res.headers['cache-control'], 'no-store');
     });
 
-    const login = { 'x-dashboard-password': 'test-password-123' };
     test('the API rejects an SSRF-style port and an invalid domain', async () => {
         for (const body of [
             { domain: 'evil.test', port: '80@evil.com' },
@@ -86,17 +85,12 @@ describe('proxy routing', () => {
             { domain: '__proto__', port: '3000' },
             { domain: '127.0.0.1', port: '3000' },
         ]) {
-            const res = await request(ctx.ports.dashboard, { method: 'POST', path: '/api/vhosts/add', headers: login, body });
+            const res = await admin(ctx, 'POST', '/api/vhosts/add', body);
             assert.equal(res.status, 400, JSON.stringify(body));
         }
     });
     test('the API stores a valid route normalized and it is routable at once', async () => {
-        const res = await request(ctx.ports.dashboard, {
-            method: 'POST',
-            path: '/api/vhosts/add',
-            headers: login,
-            body: { domain: 'New.Test', port: upstream.port },
-        });
+        const res = await admin(ctx, 'POST', '/api/vhosts/add', { domain: 'New.Test', port: upstream.port });
         assert.equal(res.status, 200);
         assert.equal(res.json.vhosts['new.test'], String(upstream.port));
         const proxied = await request(ctx.ports.proxy, { headers: cfHeaders('new.test') });

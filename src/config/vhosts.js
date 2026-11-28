@@ -53,6 +53,11 @@ function createVhostStore({ file, log }) {
         try {
             raw = JSON.parse(fs.readFileSync(file, 'utf8'));
         } catch (e) {
+            if (e.code === 'ENOENT') {
+                routes = new Map();
+                save();
+                return true;
+            }
             log.error('[VHOSTS ERROR] vhosts.json could not be read:', e.message);
             return false;
         }

@@ -111,10 +111,25 @@ function request(port, { method = 'GET', path: p = '/', headers = {}, body } = {
 }
 
 const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) Test';
+const TEST_PASSWORD = 'test-password-123';
+
+// Logs in to the dashboard; returns headers for authenticated calls.
+async function login(ctx, password = TEST_PASSWORD) {
+    const res = await request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password } });
+    if (res.status !== 200) throw new Error(`login failed: ${res.status} ${res.text}`);
+    const cookie = String(res.headers['set-cookie'][0]).split(';')[0];
+    return { cookie, 'x-csrf-token': res.json.csrfToken };
+}
+
+// Authenticated dashboard request (logs in once per ctx).
+async function admin(ctx, method, p, body) {
+    if (!ctx.authHeaders) ctx.authHeaders = await login(ctx);
+    return request(ctx.ports.dashboard, { method, path: p, headers: ctx.authHeaders, body });
+}
 
 // Headers of a normal browser request arriving through Cloudflare.
 function cfHeaders(host, extra = {}) {
     return { host, 'cf-ray': 'test', 'cf-connecting-ip': '198.51.100.20', 'user-agent': BROWSER_UA, ...extra };
 }
 
-module.exports = { makeDataDir, startUpstream, startApp, request, cfHeaders, BASE_CONFIG, BROWSER_UA };
+module.exports = { makeDataDir, startUpstream, startApp, request, cfHeaders, login, admin, BASE_CONFIG, BROWSER_UA, TEST_PASSWORD };

@@ -1,0 +1,428 @@
+'use strict';
+
+// Dashboard HTTP server: static UI plus the admin JSON API.
+// Every /api route except session/login needs a valid session cookie, and
+// every state-changing route also needs the session's CSRF token.
+
+const http = require('http');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { t } = require('../i18n');
+const { canonicalIp } = require('../security/ip');
+const { ValidationError } = require('../config/settings');
+const { hashPassword, verifyPassword, passwordProblem } = require('./password');
+const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
+
+const MAX_BODY = 64 * 1024;
+const LOOPBACK = new Set(['127.0.0.1', '::1']);
+
+const STATIC_FILES = {
+    '/': { file: 'dashboard.html', type: 'text/html; charset=utf-8' },
+    '/assets/dashboard.css': { file: 'public/dashboard.css', type: 'text/css; charset=utf-8' },
+    '/assets/dashboard.js': { file: 'public/dashboard.js', type: 'text/javascript; charset=utf-8' },
+    '/assets/tr.json': { file: 'locales/tr.json', type: 'application/json; charset=utf-8' },
+};
+
+// Dashboard page policy: only same-origin scripts; styles/fonts from the two
+// CDNs the current UI uses (self-hosted in Phase 6).
+const CSP = [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+    "font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com",
+    "img-src 'self' data:",
+    "connect-src 'self'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+].join('; ');
+
+class HttpError extends Error {
+    constructor(status, code, message) {
+        super(message || code);
+        this.status = status;
+        this.code = code;
+    }
+}
+
+function readBody(req) {
+    return new Promise((resolve, reject) => {
+        const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        let size = 0;
+        let tooLarge = false;
+        const chunks = [];
+        req.on('data', (c) => {
+            if (tooLarge) return; // keep draining, stop buffering
+            size += c.length;
+            if (size > MAX_BODY) {
+                tooLarge = true;
+                chunks.length = 0;
+                reject(new HttpError(413, 'body.tooLarge', t('errors.bodyTooLarge')));
+                return;
+            }
+            chunks.push(c);
+        });
+        req.on('end', () => {
+            if (tooLarge) return;
+            if (size === 0) return resolve({});
+            if (type !== 'application/json') {
+                return reject(new HttpError(415, 'body.contentType', t('errors.unsupportedContentType')));
+            }
+            try {
+                const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not an object');
+                resolve(data);
+            } catch {
+                reject(new HttpError(400, 'body.invalidJson', t('errors.invalidJson')));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
+function createDashboardServer(deps) {
+    const { settings, auth, lists, vhosts, dpSessions, log, stats, logsDir, assetsDir, ipResolver } = deps;
+    const cfg = () => settings.get();
+    let warnedInsecure = false;
+
+    function clientIp(req) {
+        return ipResolver.resolve(req).ip || 'unknown';
+    }
+
+    function secureCookie(req) {
+        const mode = cfg().dashboardCookieSecure;
+        if (mode === true || mode === false) return mode;
+        if (req.socket.encrypted) return true;
+        const peer = canonicalIp(req.socket.remoteAddress);
+        const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+        if (proto === 'https' && LOOPBACK.has(peer)) return true;
+        if (!LOOPBACK.has(peer) && !warnedInsecure) {
+            warnedInsecure = true;
+            log.warn('[DASHBOARD] login over plain HTTP from a remote address; use HTTPS or an SSH tunnel');
+        }
+        return false;
+    }
+
+    function send(res, status, body, headers = {}) {
+        res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+        res.end(JSON.stringify(body));
+    }
+
+    function fail(res, err) {
+        if (err instanceof HttpError) {
+            // Close the connection after an oversized body instead of reading it all.
+            const extra = err.status === 413 ? { Connection: 'close' } : {};
+            return send(res, err.status, { error: err.message, code: err.code }, extra);
+        }
+        if (err instanceof ValidationError) {
+            return send(res, 400, { error: t('errors.validation', { field: err.field }), code: 'validation', field: err.field });
+        }
+        log.error('[DASHBOARD ERROR]', err && err.stack ? err.stack : err);
+        return send(res, 500, { error: 'Internal error', code: 'internal' });
+    }
+
+    function todayLogFile() {
+        return path.join(logsDir, `access-${new Date().toISOString().slice(0, 10)}.log`);
+    }
+
+    // Reads at most the last `bytes` of a file (no whole-file reads).
+    async function tail(file, bytes = 256 * 1024) {
+        let fh;
+        try {
+            fh = await fs.promises.open(file, 'r');
+        } catch {
+            return [];
+        }
+        try {
+            const { size } = await fh.stat();
+            const start = Math.max(0, size - bytes);
+            const buf = Buffer.alloc(size - start);
+            await fh.read(buf, 0, buf.length, start);
+            const lines = buf.toString('utf8').split('\n');
+            if (start > 0) lines.shift(); // first line is probably partial
+            return lines.filter((l) => l.trim() !== '');
+        } finally {
+            await fh.close();
+        }
+    }
+
+    function serveStatic(req, res, entry) {
+        fs.readFile(path.join(assetsDir, entry.file), (err, content) => {
+            if (err) {
+                res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                return res.end('not found');
+            }
+            const headers = { 'Content-Type': entry.type, 'Cache-Control': 'no-store' };
+            if (entry.type.startsWith('text/html')) headers['Content-Security-Policy'] = CSP;
+            res.writeHead(200, headers);
+            res.end(req.method === 'HEAD' ? undefined : content);
+        });
+    }
+
+    // ---- route handlers: (ctx) => result object or throw HttpError ----
+    const publicRoutes = {
+        'GET /api/session': ({ session }) => ({
+            authenticated: Boolean(session),
+            csrfToken: session ? session.csrf : null,
+            passwordSet: Boolean(cfg().dashboardPasswordHash),
+            totpEnabled: Boolean(cfg().totpSecret),
+        }),
+
+        'POST /api/login': async ({ req, res, ip }) => {
+            const wait = auth.lockedFor(ip);
+            if (wait > 0) {
+                const minutes = Math.ceil(wait / 60000);
+                throw new HttpError(429, 'auth.locked', t('auth.tooManyAttempts', { minutes }));
+            }
+            const body = await readBody(req);
+            const hash = cfg().dashboardPasswordHash;
+            if (!hash) throw new HttpError(409, 'auth.passwordNotSet', t('auth.passwordNotSet'));
+            const okPassword = await verifyPassword(String(body.password || ''), hash);
+            if (!okPassword) {
+                auth.recordFailure(ip);
+                log.warn('[LOGIN] failed from', ip);
+                throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
+            }
+            if (cfg().totpSecret) {
+                if (!body.totp) throw new HttpError(401, 'auth.totpRequired', t('auth.totpRequired'));
+                if (verifyTotp(cfg().totpSecret, String(body.totp)) === null) {
+                    auth.recordFailure(ip);
+                    throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
+                }
+            }
+            auth.recordSuccess(ip);
+            const { token, session } = auth.createSession();
+            res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
+            log.info('[LOGIN] success from', ip);
+            return { success: true, csrfToken: session.csrf };
+        },
+    };
+
+    const routes = {
+        'POST /api/logout': ({ req, res, session }) => {
+            auth.destroySession(session);
+            res.setHeader('Set-Cookie', auth.clearCookieHeader({ secure: secureCookie(req) }));
+            return { success: true };
+        },
+
+        'POST /api/password': async ({ req, res, session }) => {
+            const body = await readBody(req);
+            const ok = await verifyPassword(String(body.currentPassword || ''), cfg().dashboardPasswordHash);
+            if (!ok) throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
+            const problem = passwordProblem(body.newPassword);
+            if (problem) throw new HttpError(400, 'password.weak', t('cli.passwordWeak', { reason: t(problem) }));
+            settings.setSecret('dashboardPasswordHash', await hashPassword(body.newPassword));
+            // Changing the password ends every other session.
+            auth.destroyAll();
+            const { token, session: fresh } = auth.createSession();
+            res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
+            void session;
+            return { success: true, csrfToken: fresh.csrf };
+        },
+
+        'POST /api/2fa/setup': ({ session }) => {
+            session.pendingTotp = generateSecret();
+            return { secret: session.pendingTotp, otpauthUrl: otpauthUrl(session.pendingTotp) };
+        },
+        'POST /api/2fa/enable': async ({ req, session }) => {
+            const body = await readBody(req);
+            if (!session.pendingTotp || verifyTotp(session.pendingTotp, String(body.code || '')) === null) {
+                throw new HttpError(400, 'auth.invalidTotp', t('auth.invalidTotp'));
+            }
+            settings.setSecret('totpSecret', session.pendingTotp);
+            delete session.pendingTotp;
+            return { success: true };
+        },
+        'POST /api/2fa/disable': async ({ req }) => {
+            const body = await readBody(req);
+            const ok = await verifyPassword(String(body.password || ''), cfg().dashboardPasswordHash);
+            if (!ok) throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
+            if (cfg().totpSecret && verifyTotp(cfg().totpSecret, String(body.code || '')) === null) {
+                throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
+            }
+            settings.setSecret('totpSecret', null);
+            return { success: true };
+        },
+
+        'GET /api/status': () => ({
+            version: deps.version,
+            uptime: Math.floor(process.uptime()),
+            totalMemory: os.totalmem(),
+            freeMemory: os.freemem(),
+            loadAvg: os.loadavg(),
+            cpus: os.cpus().length,
+            connections: dpSessions.size(),
+            totalRequests: stats.totalRequests,
+            aiBotBlocks: stats.aiBotBlocks,
+            avgResponseTime: stats.completedRequests ? Math.floor(stats.totalResponseTime / stats.completedRequests) : 0,
+            maintenanceMode: Boolean(cfg().maintenanceMode),
+            whitelistCount: cfg().ipWhitelist.length,
+        }),
+
+        'GET /api/config': () => settings.publicView(),
+        'POST /api/config': async ({ req }) => {
+            const body = await readBody(req);
+            const changed = settings.update(body);
+            log.info('[CONFIG] updated via dashboard:', changed.join(', '));
+            return { success: true, config: settings.publicView() };
+        },
+
+        'GET /api/whitelist': () => cfg().ipWhitelist,
+        'POST /api/whitelist/add': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            settings.update({ ipWhitelist: [...cfg().ipWhitelist, ip] });
+            return { success: true, whitelist: cfg().ipWhitelist };
+        },
+        'POST /api/whitelist/delete': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            settings.update({ ipWhitelist: cfg().ipWhitelist.filter((x) => x !== ip) });
+            return { success: true, whitelist: cfg().ipWhitelist };
+        },
+
+        'GET /api/blacklist': () => lists.blacklistArray(),
+
+        'GET /api/vhosts': () => vhosts.toJSON(),
+        'POST /api/vhosts/add': async ({ req }) => {
+            const body = await readBody(req);
+            if (!body.domain || body.port === undefined) throw new HttpError(400, 'vhost.required', t('errors.domainRequired'));
+            const result = vhosts.set(body.domain, body.port);
+            if (!result.ok) {
+                if (result.error === 'port') throw new HttpError(400, 'vhost.port', t('errors.portInvalid'));
+                throw new HttpError(400, 'vhost.domain', t('errors.domainInvalid', { domain: String(body.domain) }));
+            }
+            vhosts.save();
+            if (deps.onVhostAdded) deps.onVhostAdded(result.host);
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
+        'POST /api/vhosts/delete': async ({ req }) => {
+            const body = await readBody(req);
+            if (!vhosts.remove(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            vhosts.save();
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
+
+        'POST /api/dpsession/key': () => {
+            // Rotates the key; the plaintext is returned exactly once.
+            const key = deps.generateApiKey();
+            settings.setSecret('dpSessionApiKey', key);
+            log.info('[dpSession API] key rotated');
+            return { success: true, key };
+        },
+
+        'GET /api/logs': () => log.recent(),
+        'GET /api/access-logs': async () => (await tail(todayLogFile(), 64 * 1024)).slice(-80),
+        'GET /api/sessions': () => dpSessions.toObject(),
+        'GET /api/sessions/logs': async ({ url }) => {
+            const sid = url.searchParams.get('sid') || '';
+            if (!/^[0-9a-f-]{36}$/i.test(sid)) return [];
+            const marker = `[SESSION: ${sid}]`;
+            return (await tail(todayLogFile())).filter((l) => l.includes(marker)).slice(-50);
+        },
+        'GET /api/sessions/list': ({ url }) => {
+            const page = Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1);
+            const search = (url.searchParams.get('search') || '').toLowerCase().slice(0, 200);
+            const results = [];
+            for (const [fingerprint, sid] of dpSessions.entries()) {
+                if (!search || fingerprint.toLowerCase().includes(search) || sid.includes(search)) {
+                    const ip = fingerprint.split('|')[0];
+                    results.push({ fingerprint, sid, ip, isBanned: lists.isBlacklisted(ip) });
+                }
+            }
+            return {
+                items: results.slice((page - 1) * 20, page * 20),
+                total: results.length,
+                page,
+                totalPages: Math.ceil(results.length / 20) || 1,
+            };
+        },
+        'POST /api/sessions/ban': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            lists.ban(ip);
+            return { success: true };
+        },
+        'POST /api/sessions/unban': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            lists.unban(ip);
+            return { success: true };
+        },
+    };
+
+    function originAllowed(req) {
+        const origin = req.headers.origin;
+        if (!origin) return true; // same-origin fetches from older browsers, CLI tools
+        try {
+            return new URL(origin).host === req.headers.host;
+        } catch {
+            return false;
+        }
+    }
+
+    async function handle(req, res) {
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Frame-Options', 'DENY');
+        res.setHeader('Referrer-Policy', 'no-referrer');
+
+        let url;
+        try {
+            url = new URL(req.url, 'http://dashboard.invalid');
+        } catch {
+            return send(res, 400, { error: 'Bad request', code: 'url.invalid' });
+        }
+        const pathname = url.pathname;
+
+        if (!pathname.startsWith('/api/')) {
+            const entry = STATIC_FILES[pathname];
+            if (entry && (req.method === 'GET' || req.method === 'HEAD')) return serveStatic(req, res, entry);
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+            return res.end('not found');
+        }
+
+        const ip = clientIp(req);
+        const session = auth.getSession(req);
+        const key = `${req.method} ${pathname}`;
+        const ctx = { req, res, url, ip, session };
+
+        try {
+            if (req.method !== 'GET' && req.method !== 'HEAD' && !originAllowed(req)) {
+                throw new HttpError(403, 'origin', t('errors.forbidden'));
+            }
+
+            const config = cfg();
+            if (config.maintenanceMode && !config.ipWhitelist.includes(ip) && !session && key !== 'POST /api/login' && key !== 'GET /api/session') {
+                throw new HttpError(503, 'maintenance', t('errors.maintenance'));
+            }
+
+            let handler = publicRoutes[key];
+            if (!handler) {
+                handler = routes[key];
+                if (!handler) {
+                    const known = [...Object.keys(routes), ...Object.keys(publicRoutes)].some((k) => k.endsWith(` ${pathname}`));
+                    throw new HttpError(known ? 405 : 404, known ? 'method' : 'notFound', t('errors.notFound'));
+                }
+                if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
+                if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
+                    throw new HttpError(403, 'csrf', t('errors.csrf'));
+                }
+            }
+            const result = await handler(ctx);
+            if (!res.headersSent) send(res, 200, result);
+        } catch (err) {
+            if (!res.headersSent) fail(res, err);
+        }
+    }
+
+    const server = http.createServer((req, res) => {
+        handle(req, res).catch((err) => fail(res, err));
+    });
+    server.requestTimeout = 30000;
+    server.headersTimeout = 20000;
+    server.maxHeadersCount = 100;
+    return server;
+}
+
+module.exports = { createDashboardServer, HttpError, CSP };

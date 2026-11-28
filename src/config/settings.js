@@ -1,0 +1,304 @@
+'use strict';
+
+// Configuration store.
+// - config.json holds non-secret settings (safe to show and back up).
+// - secrets.json (mode 0600) holds secrets; environment variables override
+//   it and are never written back.
+// - The admin API can only write allow-listed keys, each validated.
+// - Secrets are never returned by the API, only { set, source }.
+
+const fs = require('fs');
+const path = require('path');
+const net = require('net');
+const { writeJsonAtomic } = require('../util/atomic-write');
+const { canonicalIp, parseCidr } = require('../security/ip');
+const { normalizeHost } = require('./vhosts');
+
+const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook'];
+const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
+
+const ENV_SECRETS = {
+    dpSessionApiKey: 'DASIIPROXY_DPSESSION_API_KEY',
+    cfApiToken: 'DASIIPROXY_CF_API_TOKEN',
+    discordWebhook: 'DASIIPROXY_DISCORD_WEBHOOK',
+};
+
+const DEFAULTS = {
+    hotDomainDetect: true,
+    enableAccessLogs: true,
+    enablePriorityByTraffic: false,
+    priorityEvaluateIntervalDays: 30,
+    priorityTopCount: 10,
+    highTrafficThresholdRequestsPerWindow: 1000,
+    rateLimit: { limit: 120, window: 60000 },
+    enableDpSessionApi: false,
+    dpSessionApiDomain: '',
+    blockAIBots: false,
+    preferDefaultStaticPages: true,
+    maintenanceMode: false,
+    ipWhitelist: [],
+    serverPublicIp: '',
+    enableCloudflare: false,
+    cfZoneId: '',
+    requireCloudflare: true,
+    trustedProxies: [],
+    cloudflareTunnelProxies: [],
+    cloudflareIpRefresh: true,
+    dashboardHost: '127.0.0.1',
+    dashboardPort: 8081,
+    dashboardCookieSecure: 'auto',
+};
+
+// ---- validators: return the cleaned value or throw a field error ----
+class ValidationError extends Error {
+    constructor(field) {
+        super(`invalid value for ${field}`);
+        this.field = field;
+    }
+}
+
+const bool = (field, v) => {
+    if (typeof v !== 'boolean') throw new ValidationError(field);
+    return v;
+};
+const int = (min, max) => (field, v) => {
+    if (!Number.isInteger(v) || v < min || v > max) throw new ValidationError(field);
+    return v;
+};
+const pattern = (re) => (field, v) => {
+    if (typeof v !== 'string') throw new ValidationError(field);
+    const s = v.trim();
+    if (s !== '' && !re.test(s)) throw new ValidationError(field);
+    return s;
+};
+const hostOrEmpty = (field, v) => {
+    if (typeof v !== 'string') throw new ValidationError(field);
+    if (v.trim() === '') return '';
+    const h = normalizeHost(v);
+    if (!h) throw new ValidationError(field);
+    return h;
+};
+const ipv4OrEmpty = (field, v) => {
+    if (typeof v !== 'string') throw new ValidationError(field);
+    if (v.trim() === '') return '';
+    const ip = canonicalIp(v);
+    if (!ip || net.isIP(ip) !== 4) throw new ValidationError(field);
+    return ip;
+};
+const list = (itemFn, max = 10000) => (field, v) => {
+    if (!Array.isArray(v) || v.length > max) throw new ValidationError(field);
+    return Array.from(new Set(v.map((item) => itemFn(field, item))));
+};
+const ipItem = (field, v) => {
+    const ip = canonicalIp(v);
+    if (!ip) throw new ValidationError(field);
+    return ip;
+};
+const cidrItem = (field, v) => {
+    const c = parseCidr(v);
+    if (!c) throw new ValidationError(field);
+    return `${c.ip}/${c.prefix}`;
+};
+const rateLimitObj = (field, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+    const keys = Object.keys(v);
+    if (keys.some((k) => k !== 'limit' && k !== 'window')) throw new ValidationError(field);
+    return {
+        limit: int(1, 1000000)(`${field}.limit`, v.limit),
+        window: int(1000, 3600000)(`${field}.window`, v.window),
+    };
+};
+// Discord webhook: https only, discord.com/discordapp.com, /api/webhooks/ path.
+const discordWebhook = (field, v) => {
+    if (typeof v !== 'string') throw new ValidationError(field);
+    const s = v.trim();
+    if (s === '') return '';
+    let u;
+    try {
+        u = new URL(s);
+    } catch {
+        throw new ValidationError(field);
+    }
+    const hostOk = ['discord.com', 'discordapp.com', 'canary.discord.com', 'ptb.discord.com'].includes(u.hostname);
+    if (u.protocol !== 'https:' || !hostOk || u.port || u.username || !u.pathname.startsWith('/api/webhooks/')) {
+        throw new ValidationError(field);
+    }
+    return u.toString();
+};
+
+// Keys the admin API may change. Anything else is rejected.
+const WRITABLE = {
+    hotDomainDetect: bool,
+    enableAccessLogs: bool,
+    enablePriorityByTraffic: bool,
+    priorityEvaluateIntervalDays: int(1, 365),
+    priorityTopCount: int(1, 1000),
+    highTrafficThresholdRequestsPerWindow: int(1, 1e9),
+    rateLimit: rateLimitObj,
+    enableDpSessionApi: bool,
+    dpSessionApiDomain: hostOrEmpty,
+    blockAIBots: bool,
+    preferDefaultStaticPages: bool,
+    maintenanceMode: bool,
+    ipWhitelist: list(ipItem),
+    serverPublicIp: ipv4OrEmpty,
+    enableCloudflare: bool,
+    cfZoneId: pattern(/^[a-f0-9]{32}$/),
+    requireCloudflare: bool,
+    trustedProxies: list(cidrItem, 1000),
+    cloudflareTunnelProxies: list(cidrItem, 1000),
+    cloudflareIpRefresh: bool,
+    // secrets writable from the UI (the dpsession key only via rotation)
+    cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
+    discordWebhook,
+};
+
+function readJsonFile(file, fallback) {
+    try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+        if (e.code === 'ENOENT') return fallback;
+        throw e;
+    }
+}
+
+function createSettings({ dataDir, env = process.env, log, hashLegacyPassword }) {
+    const configPath = path.join(dataDir, 'config.json');
+    const secretsPath = path.join(dataDir, 'secrets.json');
+    let fileConfig = {};
+    let secrets = {};
+    let envSecrets = {};
+    let effective = {};
+
+    function rebuild() {
+        effective = { ...DEFAULTS, ...fileConfig, ...secrets, ...envSecrets };
+        effective.ipWhitelist = (Array.isArray(effective.ipWhitelist) ? effective.ipWhitelist : [])
+            .map(canonicalIp)
+            .filter(Boolean);
+        if (typeof effective.maintenanceMode !== 'boolean') effective.maintenanceMode = false;
+    }
+
+    function readEnv() {
+        envSecrets = {};
+        for (const [key, name] of Object.entries(ENV_SECRETS)) {
+            if (typeof env[name] === 'string' && env[name] !== '') envSecrets[key] = env[name];
+        }
+    }
+
+    function saveSecrets() {
+        writeJsonAtomic(secretsPath, secrets, { mode: 0o600 });
+    }
+    function saveConfig() {
+        writeJsonAtomic(configPath, fileConfig);
+    }
+
+    // Moves secrets found in config.json into secrets.json; hashes a v2
+    // plaintext dashboard password. Returns true if files were rewritten.
+    function migrate() {
+        let changed = false;
+        for (const key of SECRET_KEYS) {
+            if (key in fileConfig) {
+                if (fileConfig[key] && !secrets[key]) secrets[key] = fileConfig[key];
+                delete fileConfig[key];
+                changed = true;
+            }
+        }
+        for (const key of LEGACY_SECRET_KEYS) {
+            if (key in fileConfig) {
+                const plain = fileConfig[key];
+                if (plain && !secrets.dashboardPasswordHash && hashLegacyPassword) {
+                    secrets.dashboardPasswordHash = hashLegacyPassword(plain);
+                    if (log) log.info('[CONFIG] plaintext dashboard password migrated to a scrypt hash');
+                }
+                delete fileConfig[key];
+                changed = true;
+            }
+        }
+        if ('version' in fileConfig) {
+            delete fileConfig.version; // the version comes from package.json
+            changed = true;
+        }
+        if (changed) {
+            saveSecrets();
+            saveConfig();
+        }
+        return changed;
+    }
+
+    function load() {
+        fileConfig = readJsonFile(configPath, {});
+        if (!fileConfig || typeof fileConfig !== 'object' || Array.isArray(fileConfig)) {
+            throw new Error('config.json must contain a JSON object');
+        }
+        secrets = readJsonFile(secretsPath, {}) || {};
+        readEnv();
+        migrate();
+        rebuild();
+        // Tighten permissions on an existing secrets file (POSIX only).
+        if (process.platform !== 'win32' && fs.existsSync(secretsPath)) {
+            const mode = fs.statSync(secretsPath).mode & 0o777;
+            if (mode !== 0o600) fs.chmodSync(secretsPath, 0o600);
+        }
+    }
+
+    // Validates every key first, then applies all of them (all or nothing).
+    // Throws ValidationError naming the first bad field.
+    function update(patch) {
+        if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new ValidationError('body');
+        const cleaned = {};
+        for (const [key, value] of Object.entries(patch)) {
+            if (!Object.prototype.hasOwnProperty.call(WRITABLE, key)) throw new ValidationError(key);
+            if (key in envSecrets) throw new ValidationError(key); // managed by the environment
+            cleaned[key] = WRITABLE[key](key, value);
+        }
+        let secretsChanged = false;
+        let configChanged = false;
+        for (const [key, value] of Object.entries(cleaned)) {
+            if (SECRET_KEYS.includes(key)) {
+                if (value === '') delete secrets[key];
+                else secrets[key] = value;
+                secretsChanged = true;
+            } else {
+                fileConfig[key] = value;
+                configChanged = true;
+            }
+        }
+        if (secretsChanged) saveSecrets();
+        if (configChanged) saveConfig();
+        rebuild();
+        return Object.keys(cleaned);
+    }
+
+    function setSecret(key, value) {
+        if (!SECRET_KEYS.includes(key)) throw new Error(`not a secret: ${key}`);
+        if (value === undefined || value === null || value === '') delete secrets[key];
+        else secrets[key] = value;
+        saveSecrets();
+        rebuild();
+    }
+
+    // What the dashboard may see: settings plus { set, source } per secret.
+    function publicView() {
+        const out = {};
+        for (const [k, v] of Object.entries(effective)) {
+            if (!SECRET_KEYS.includes(k) && !LEGACY_SECRET_KEYS.includes(k)) out[k] = v;
+        }
+        out.secrets = {};
+        for (const key of SECRET_KEYS) {
+            const source = key in envSecrets ? 'env' : key in secrets ? 'file' : null;
+            out.secrets[key] = { set: Boolean(source), source };
+        }
+        return out;
+    }
+
+    return {
+        load,
+        update,
+        setSecret,
+        publicView,
+        get: () => effective,
+        paths: { configPath, secretsPath },
+    };
+}
+
+module.exports = { createSettings, ValidationError, SECRET_KEYS, WRITABLE, DEFAULTS };
