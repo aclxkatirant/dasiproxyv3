@@ -161,10 +161,16 @@ test('app: Under Attack is set on activation and the previous level always resto
         appOptions: { cloudflareBaseUrl: z.baseUrl, attackSampling: false },
     });
     const settle = () => new Promise((r) => setTimeout(r, 150));
+    // Polls until the condition holds (slow CI runners), at most 5 s.
+    const until = async (fn) => {
+        for (let i = 0; i < 100 && !fn(); i++) await new Promise((r) => setTimeout(r, 50));
+    };
+    const restoreSaved = () => JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'attack-state.json'), 'utf8')).cloudflareRestore;
     try {
         await admin(ctx, 'POST', '/api/v1/attack', { mode: 'on' });
-        await settle();
+        await until(() => z.st.level === 'under_attack');
         assert.equal(z.st.level, 'under_attack');
+        await until(() => restoreSaved() === 'medium');
         const saved = JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'attack-state.json'), 'utf8'));
         assert.equal(saved.cloudflareRestore, 'medium');
         // The restore fails once: the level to restore is kept.
@@ -178,7 +184,7 @@ test('app: Under Attack is set on activation and the previous level always resto
         await admin(ctx, 'POST', '/api/v1/attack', { mode: 'on' });
         await settle();
         await admin(ctx, 'POST', '/api/v1/attack', { mode: 'off' });
-        await settle();
+        await until(() => z.st.level === 'medium' && restoreSaved() === null);
         // ...and ending it restores the original one.
         assert.equal(z.st.level, 'medium');
         assert.equal(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'attack-state.json'), 'utf8')).cloudflareRestore, null);
