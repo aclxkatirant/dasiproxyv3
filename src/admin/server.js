@@ -80,7 +80,8 @@ function createDashboardServer(deps) {
     let warnedInsecure = false;
     const registry = deps.registry;
     const accounts = deps.accounts;
-    const multiUserOn = () => Boolean(registry && accounts && cfg().multiUser && cfg().multiUser.enabled === true);
+    if (!registry || !accounts) throw new Error('the dashboard server needs the workspace registry and accounts');
+    const multiUserOn = () => Boolean(cfg().multiUser && cfg().multiUser.enabled === true);
 
     // Password hash and TOTP secret of the signed-in user. The platform
     // owner's live in secrets.json, as in single-user mode.
@@ -299,27 +300,18 @@ function createDashboardServer(deps) {
             // With the mode on, a login without a user name is the owner's and
             // is counted under the owner's name like any other, so the
             // per-user lock cannot be sidestepped by leaving the name out.
-            const username = typeof body.username === 'string' && body.username.trim() !== '' ? body.username : on ? accounts.ownerName() : null;
-            const named = Boolean(accounts) && username !== null;
-            let who = { userId: OWNER_USER, totpSecret: cfg().totpSecret || null, mustChangePassword: false };
-            if (named) {
-                // A user name other than the owner's is only accepted while
-                // multi-user mode is on. Every failure gets the same answer
-                // and costs the same work.
-                // Only a direct local connection (SSH tunnel, console) gets past
-                // a per-user lock; a resolved or whitelisted address does not.
-                const r = await accounts.verify(username, String(body.password || ''), { exempt: directLoopback(req) });
-                if (!r.ok || (!on && r.userId !== OWNER_USER)) {
-                    log.warn('[LOGIN] failed from', ip);
-                    throw new HttpError(401, badCode, t(badCode));
-                }
-                who = r;
-            } else {
-                const okPassword = await verifyPassword(String(body.password || ''), hash);
-                if (!okPassword) {
-                    log.warn('[LOGIN] failed from', ip);
-                    throw new HttpError(401, badCode, t(badCode));
-                }
+            // Every login takes the same path: no name means the owner's name.
+            // A name other than the owner's is only accepted while multi-user
+            // mode is on. Every failure gets the same answer and costs the
+            // same work. The per-user counter runs only in multi-user mode
+            // (single-user mode keeps the v3.1 installation-wide counter),
+            // and only a direct local connection (SSH tunnel, console) gets
+            // past a per-user lock.
+            const username = typeof body.username === 'string' && body.username.trim() !== '' ? body.username : accounts.ownerName();
+            const who = await accounts.verify(username, String(body.password || ''), { exempt: directLoopback(req), track: on });
+            if (!who.ok || (!on && who.userId !== OWNER_USER)) {
+                log.warn('[LOGIN] failed from', ip);
+                throw new HttpError(401, badCode, t(badCode));
             }
             if (who.totpSecret) {
                 // A missing code after a correct password is not a guess.
@@ -334,7 +326,7 @@ function createDashboardServer(deps) {
             }
             auth.releaseAttempt(ticket);
             auth.recordSuccess(ip);
-            if (named) accounts.success(username);
+            if (on) accounts.success(username);
             const mustChange = who.userId !== OWNER_USER && who.mustChangePassword === true && cfg().multiUser.forcePasswordChange !== false;
             const { token, session } = auth.createSession({ userId: who.userId, mustChangePassword: mustChange });
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));

@@ -73,7 +73,7 @@ function workspaceAscode(rt, deps) {
         if (doc.settings !== undefined) {
             if (!doc.settings || typeof doc.settings !== 'object' || Array.isArray(doc.settings)) errors.push({ path: 'settings', code: 'ascode.settings' });
             else {
-                clean.settings = {};
+                const out = new Map();
                 for (const k of Object.keys(doc.settings)) {
                     if (k === 'secrets') continue;
                     if (!Object.prototype.hasOwnProperty.call(WS_VALIDATORS, k)) {
@@ -81,11 +81,12 @@ function workspaceAscode(rt, deps) {
                         continue;
                     }
                     try {
-                        clean.settings[k] = WS_VALIDATORS[k](k, doc.settings[k]);
+                        out.set(k, WS_VALIDATORS[k](k, doc.settings[k]));
                     } catch (e) {
                         errors.push({ path: `settings.${e instanceof ValidationError ? e.field : k}`, code: 'ascode.setting.invalid' });
                     }
                 }
+                clean.settings = Object.fromEntries(out);
             }
         }
         if (doc.vhosts !== undefined) {

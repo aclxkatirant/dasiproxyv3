@@ -54,9 +54,11 @@ function createAccounts({ registry, getConfig, verifyPassword, hashPasswordSync,
     // { ok: false }. Never says why it failed. exempt: the caller connected
     // directly from the machine itself (the way back in when somebody keeps
     // an account locked from outside).
-    async function verify(rawUsername, password, { exempt = false } = {}) {
+    // track: false neither counts failures nor honours a per-user lock
+    // (single-user mode, where the v3.1 counters apply instead).
+    async function verify(rawUsername, password, { exempt = false, track = true } = {}) {
         const username = normalizeUsername(rawUsername);
-        const locked = !exempt && lockedFor(rawUsername) > 0;
+        const locked = track && !exempt && lockedFor(rawUsername) > 0;
         let hash = dummyHash();
         let found = null;
         if (username && username === ownerName()) {
@@ -76,7 +78,7 @@ function createAccounts({ registry, getConfig, verifyPassword, hashPasswordSync,
         // Always one verification, whatever was found.
         const okPassword = await verifyPassword(typeof password === 'string' ? password : '', hash);
         if (!found || !okPassword || locked) {
-            fail(rawUsername);
+            if (track) fail(rawUsername);
             return { ok: false };
         }
         return { ok: true, ...found };
