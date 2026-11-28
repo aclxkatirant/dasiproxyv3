@@ -43,7 +43,7 @@ test('healthz, readyz, metrics and the metrics API', async () => {
     const ctx = await startApp({ vhosts: { 'a.test': String(up.port) } });
     try {
         await request(ctx.ports.proxy, { headers: cfHeaders('a.test') });
-        await request(ctx.ports.proxy, { path: '/.env', headers: cfHeaders('a.test') });
+        await request(ctx.ports.proxy, { path: '/app/.env', headers: cfHeaders('a.test') });
         const health = await request(ctx.ports.dashboard, { path: '/healthz' });
         assert.equal(health.status, 200);
         assert.equal((await request(ctx.ports.dashboard, { path: '/readyz' })).status, 200);

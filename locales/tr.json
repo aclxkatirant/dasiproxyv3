@@ -5,6 +5,8 @@
         "unsupportedContentType": "Yalnızca application/json kabul edilir.",
         "notFound": "Bulunamadı.",
         "badRequest": "Geçersiz istek.",
+        "decisionNotFound": "Bu istek kimliği için kayıt yok. Kayıtlar yalnızca son birkaç bin istek için tutulur.",
+        "whatIfInvalid": "Geçerli bir IP, alan adı ve / ile başlayan bir yol girin.",
         "unauthorized": "Oturum açmanız gerekiyor.",
         "forbidden": "Bu işlem için yetkiniz yok.",
         "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",

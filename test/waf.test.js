@@ -38,7 +38,7 @@ test('wafMode monitor lets requests through; off disables checks', async () => {
     for (const [mode, expected] of [['block', 403], ['monitor', 200], ['off', 200]]) {
         const ctx = await startApp({ config: { wafMode: mode }, vhosts: { 'a.test': String(up.port) } });
         try {
-            const res = await request(ctx.ports.proxy, { path: '/.env', headers: cfHeaders('a.test') });
+            const res = await request(ctx.ports.proxy, { path: '/app/.env', headers: cfHeaders('a.test') });
             assert.equal(res.status, expected, mode);
         } finally {
             await ctx.close();

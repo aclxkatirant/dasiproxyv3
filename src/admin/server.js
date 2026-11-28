@@ -282,13 +282,46 @@ function createDashboardServer(deps) {
             connections: m.connections,
             sessions: dpSessions.size(),
             totalRequests: m.totals.requests,
-            aiBotBlocks: m.blockReasons['bot.ai'] || 0,
+            aiBotBlocks: m.blockReasons['bot.blocked'] || 0,
             avgResponseTime: m.window.latencyMs.p50 || 0,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             whitelistCount: cfg().ipWhitelist.length,
             };
         },
         'GET /api/metrics': () => metrics.snapshot(),
+        // "Why was this blocked?": recent decisions and one trace by request ID.
+        'GET /api/decisions': ({ url }) =>
+            deps.decisions.recent({
+                limit: Math.min(200, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 50)),
+                blockedOnly: url.searchParams.get('blocked') === '1',
+                search: (url.searchParams.get('search') || '').slice(0, 200),
+            }),
+        'GET /api/decision': ({ url }) => {
+            const entry = deps.decisions.get(String(url.searchParams.get('id') || '').trim().toLowerCase());
+            if (!entry) throw new HttpError(404, 'decision.notFound', t('errors.decisionNotFound'));
+            return entry;
+        },
+        // What-if: run the current rules on a made-up request. Nothing is
+        // counted, logged or banned.
+        'POST /api/decisions/test': async ({ req }) => {
+            const body = await readBody(req);
+            const ip = canonicalIp(body.ip);
+            const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
+            const url = str(body.url, 8192) || '/';
+            const host = str(body.host, 253);
+            const method = str(body.method, 16) || 'GET';
+            if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) {
+                throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
+            }
+            const fake = {
+                url,
+                method,
+                headers: { host, 'user-agent': str(body.userAgent, 1024) || '' },
+                socket: { remoteAddress: ip },
+            };
+            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true } });
+            return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
+        },
         'GET /api/metrics/history': ({ url }) => {
             const h = metrics.history(url.searchParams.get('range') || '1h');
             if (!h) throw new HttpError(400, 'range.invalid', t('errors.badRequest'));

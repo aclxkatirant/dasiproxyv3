@@ -14,6 +14,7 @@ const { writeJsonAtomic } = require('../util/atomic-write');
 const { canonicalIp, parseCidr } = require('../security/ip');
 const { normalizeHost } = require('./vhosts');
 const { normalizeTarget } = require('../security/bans');
+const { CATEGORIES: BOT_CATEGORIES } = require('../security/bots');
 
 const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
@@ -37,6 +38,10 @@ const DEFAULTS = {
     preferDefaultStaticPages: true,
     maintenanceMode: false,
     wafMode: 'block',
+    honeypotEnabled: true,
+    honeypotBanMinutes: 60,
+    botPolicy: {}, // per category 'allow' | 'block'; unset AI categories follow blockAIBots
+    verifySearchBots: true,
     ipWhitelist: [],
     serverPublicIp: '',
     enableCloudflare: false,
@@ -154,6 +159,22 @@ const WRITABLE = {
     preferDefaultStaticPages: bool,
     maintenanceMode: bool,
     wafMode: oneOf(['block', 'monitor', 'off']),
+    honeypotEnabled: bool,
+    honeypotBanMinutes: int(0, 7 * 24 * 60),
+    honeypotPaths: list((field, v) => {
+        if (typeof v !== 'string' || !/^\/[!-~]{0,200}$/.test(v)) throw new ValidationError(field);
+        return v;
+    }, 200),
+    botPolicy: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const [k, p] of Object.entries(v)) {
+            if (!BOT_CATEGORIES.includes(k) || (p !== 'allow' && p !== 'block')) throw new ValidationError(`${field}.${k}`);
+            out[k] = p;
+        }
+        return out;
+    },
+    verifySearchBots: bool,
     ipWhitelist: list(ipOrCidrItem),
     rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,

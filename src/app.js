@@ -12,6 +12,8 @@ const crypto = require('crypto');
 const { createLogger } = require('./logging/logger');
 const { createAccessLog } = require('./logging/access-log');
 const { createMetrics } = require('./stats/metrics');
+const { createDecisionLog } = require('./stats/decisions');
+const { createVerifier } = require('./security/bots');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -308,7 +310,17 @@ function createApp(options = {}) {
     });
 
     // ---- Proxy server ----
+    const decisions = createDecisionLog();
+    const botVerifier = options.botVerifier || createVerifier();
     const pipeline = createPipeline({
+        botVerifier,
+        onHoneypot(ip) {
+            const minutes = cfg().honeypotBanMinutes;
+            if (minutes > 0) {
+                const durationMs = minutes * 60 * 1000;
+                if (lists.ban(ip, { source: 'honeypot', reason: 'honeypot', durationMs })) log.warn('[HONEYPOT BAN]', ip, `${minutes} min`);
+            }
+        },
         ipResolver,
         lists,
         vhosts,
@@ -361,6 +373,7 @@ function createApp(options = {}) {
         const ctx = decision.ctx;
         ctx.requestId = crypto.randomUUID();
         res.setHeader('X-Request-Id', ctx.requestId);
+        decisions.record(ctx.requestId, decision, req);
         const { ip, host, route } = ctx;
 
         // The dpsession API lives on its own domain, which need not be a vhost.
@@ -412,6 +425,7 @@ function createApp(options = {}) {
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
         decision.ctx.requestId = crypto.randomUUID();
+        decisions.record(decision.ctx.requestId, decision, req);
         const reject = (status) =>
             socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         if (decision.action === 'reject') return reject(decision.status);
@@ -493,6 +507,8 @@ function createApp(options = {}) {
         dpSessions: sessionsView,
         log,
         metrics,
+        decisions,
+        pipeline,
         logsDir,
         assetsDir,
         ipResolver,
