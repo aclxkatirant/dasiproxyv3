@@ -93,12 +93,35 @@ function createAuth({ now = () => Date.now() } = {}) {
     }
 
     // Returns 0 when login may be attempted, else milliseconds until it may.
-    function lockedFor(ip) {
+    // The account-wide lock never applies to exempt (whitelisted/loopback)
+    // IPs, nor to an IP's first attempt, so a distributed attacker cannot
+    // lock the real admin out; each new IP still gets only one try.
+    function lockedFor(ip, { exempt = false } = {}) {
         const t = now();
         const rec = fails.get(ip);
         const ipWait = rec && rec.lockedUntil > t ? rec.lockedUntil - t : 0;
-        const accWait = account.lockedUntil > t ? account.lockedUntil - t : 0;
+        const accountApplies = !exempt && Boolean(rec);
+        const accWait = accountApplies && account.lockedUntil > t ? account.lockedUntil - t : 0;
         return Math.max(ipWait, accWait);
+    }
+
+    // Counts the attempt before any async work so parallel requests cannot
+    // slip past the limit; releaseAttempt() undoes it after a success.
+    function reserveAttempt(ip) {
+        recordFailure(ip);
+    }
+
+    function releaseAttempt(ip) {
+        fails.delete(ip);
+        account.count = Math.max(0, account.count - 1);
+    }
+
+    // TOTP replay protection: a code's time step can be used only once.
+    let lastTotpCounter = -1;
+    function acceptTotpCounter(counter) {
+        if (counter === null || counter <= lastTotpCounter) return false;
+        lastTotpCounter = counter;
+        return true;
     }
 
     function recordFailure(ip) {
@@ -138,6 +161,9 @@ function createAuth({ now = () => Date.now() } = {}) {
         cookieHeader,
         clearCookieHeader,
         lockedFor,
+        reserveAttempt,
+        releaseAttempt,
+        acceptTotpCounter,
         recordFailure,
         recordSuccess,
         sweep,

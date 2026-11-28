@@ -170,28 +170,33 @@ function createDashboardServer(deps) {
         }),
 
         'POST /api/login': async ({ req, res, ip }) => {
-            const wait = auth.lockedFor(ip);
+            const exempt = LOOPBACK.has(ip) || cfg().ipWhitelist.includes(ip);
+            const wait = auth.lockedFor(ip, { exempt });
             if (wait > 0) {
                 const minutes = Math.ceil(wait / 60000);
                 throw new HttpError(429, 'auth.locked', t('auth.tooManyAttempts', { minutes }));
             }
-            const body = await readBody(req);
             const hash = cfg().dashboardPasswordHash;
             if (!hash) throw new HttpError(409, 'auth.passwordNotSet', t('auth.passwordNotSet'));
+            // Count the attempt now, before any await; undone on success.
+            auth.reserveAttempt(ip);
+            const body = await readBody(req);
             const okPassword = await verifyPassword(String(body.password || ''), hash);
             if (!okPassword) {
-                auth.recordFailure(ip);
                 log.warn('[LOGIN] failed from', ip);
                 throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
             }
             if (cfg().totpSecret) {
-                if (!body.totp) throw new HttpError(401, 'auth.totpRequired', t('auth.totpRequired'));
-                if (verifyTotp(cfg().totpSecret, String(body.totp)) === null) {
-                    auth.recordFailure(ip);
+                // A missing code after a correct password is not a guess.
+                if (!body.totp) {
+                    auth.releaseAttempt(ip);
+                    throw new HttpError(401, 'auth.totpRequired', t('auth.totpRequired'));
+                }
+                if (!auth.acceptTotpCounter(verifyTotp(cfg().totpSecret, String(body.totp)))) {
                     throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
                 }
             }
-            auth.recordSuccess(ip);
+            auth.releaseAttempt(ip);
             const { token, session } = auth.createSession();
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
             log.info('[LOGIN] success from', ip);
@@ -227,7 +232,8 @@ function createDashboardServer(deps) {
         },
         'POST /api/2fa/enable': async ({ req, session }) => {
             const body = await readBody(req);
-            if (!session.pendingTotp || verifyTotp(session.pendingTotp, String(body.code || '')) === null) {
+            const counter = session.pendingTotp ? verifyTotp(session.pendingTotp, String(body.code || '')) : null;
+            if (!auth.acceptTotpCounter(counter)) {
                 throw new HttpError(400, 'auth.invalidTotp', t('auth.invalidTotp'));
             }
             settings.setSecret('totpSecret', session.pendingTotp);
@@ -238,7 +244,7 @@ function createDashboardServer(deps) {
             const body = await readBody(req);
             const ok = await verifyPassword(String(body.password || ''), cfg().dashboardPasswordHash);
             if (!ok) throw new HttpError(401, 'auth.invalidPassword', t('auth.invalidPassword'));
-            if (cfg().totpSecret && verifyTotp(cfg().totpSecret, String(body.code || '')) === null) {
+            if (cfg().totpSecret && !auth.acceptTotpCounter(verifyTotp(cfg().totpSecret, String(body.code || '')))) {
                 throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
             }
             settings.setSecret('totpSecret', null);

@@ -204,6 +204,31 @@ describe('login throttling and 2FA', () => {
         }
     });
 
+    test('parallel wrong guesses cannot exceed the per-IP limit', async () => {
+        const ctx = await startApp();
+        try {
+            const tries = await Promise.all(
+                Array.from({ length: 20 }, () =>
+                    request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password: 'wrong' } })
+                )
+            );
+            const checked = tries.filter((r) => r.status === 401).length;
+            assert.ok(checked <= 5, `${checked} guesses were checked`);
+        } finally {
+            await ctx.close();
+        }
+    });
+
+    test('the account-wide lock does not apply to an exempt IP or a first attempt', () => {
+        const auth = createAuth();
+        for (let i = 0; i < 20; i++) auth.recordFailure(`203.0.113.${i}`);
+        assert.ok(auth.lockedFor('203.0.113.1') > 0); // an attacker IP stays locked
+        assert.equal(auth.lockedFor('198.51.100.5'), 0); // a fresh IP gets one try
+        auth.recordFailure('198.51.100.5');
+        assert.ok(auth.lockedFor('198.51.100.5') > 0);
+        assert.equal(auth.lockedFor('198.51.100.5', { exempt: true }), 0);
+    });
+
     test('once 2FA is on, login needs a valid TOTP code', async () => {
         const ctx = await startApp();
         try {
@@ -215,12 +240,26 @@ describe('login throttling and 2FA', () => {
             const noCode = await request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password: TEST_PASSWORD } });
             assert.equal(noCode.status, 401);
             assert.equal(noCode.json.code, 'auth.totpRequired');
-            const withCode = await request(ctx.ports.dashboard, {
+            // The code used to enable 2FA cannot be replayed; the next step's code works once.
+            const replay = await request(ctx.ports.dashboard, {
                 method: 'POST',
                 path: '/api/login',
                 body: { password: TEST_PASSWORD, totp: totp(secret) },
             });
+            assert.equal(replay.status, 401);
+            const next = totp(secret, Date.now() + 30000);
+            const withCode = await request(ctx.ports.dashboard, {
+                method: 'POST',
+                path: '/api/login',
+                body: { password: TEST_PASSWORD, totp: next },
+            });
             assert.equal(withCode.status, 200);
+            const again = await request(ctx.ports.dashboard, {
+                method: 'POST',
+                path: '/api/login',
+                body: { password: TEST_PASSWORD, totp: next },
+            });
+            assert.equal(again.status, 401);
         } finally {
             await ctx.close();
         }
