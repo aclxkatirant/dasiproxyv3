@@ -1045,8 +1045,10 @@ function createDashboardServer(deps) {
         const ip = clientIp(req);
         const session = auth.getSession(req);
         const key = `${req.method} ${pathname}`;
-        // Bearer API token (only when there is no session cookie).
-        const token = !session && deps.tokens && req.headers.authorization ? deps.tokens.verify(req.headers.authorization) : null;
+        // Bearer API token; verified on every request (cheap), used only when
+        // there is no session.
+        const verified = deps.tokens ? deps.tokens.verify(req.headers.authorization) : null;
+        const token = session ? null : verified;
         const ctx = { req, res, url, ip, session, token };
 
         try {

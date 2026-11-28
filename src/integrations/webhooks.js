@@ -48,7 +48,8 @@ function createWebhooks({ getConfig, log, now = () => Date.now(), send = default
                 return;
             }
             if (tries < RETRY_MS.length) {
-                setTimer(() => attempt(hook, payload, tries + 1), RETRY_MS[tries]);
+                const timer = setTimer(() => attempt(hook, payload, tries + 1), RETRY_MS[tries]);
+                if (timer && typeof timer.unref === 'function') timer.unref();
                 return;
             }
             queued--;

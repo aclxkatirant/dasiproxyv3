@@ -64,7 +64,7 @@ test('token store: hashed at rest, expiry, revoke, input checks', () => {
 });
 
 test('API tokens: scopes enforced, no CSRF needed, secrets need admin, tokens cannot manage tokens, audit names the token', async () => {
-    const ctx = await startApp({ appOptions: { healthChecks: false } });
+    const ctx = await startApp({ appOptions: { healthChecks: false, webhookSend: (u, b, h, done) => done(null, 200) } });
     try {
         const created = await admin(ctx, 'POST', '/api/v1/tokens', { name: 'ci', scopes: ['read', 'bans:write', 'config:write'] });
         assert.equal(created.status, 200, created.text);
