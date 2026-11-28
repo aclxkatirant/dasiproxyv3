@@ -197,3 +197,23 @@ test('app.reload() picks up file edits when hot reload is off', async () => {
         await up.close();
     }
 });
+
+test('cheap rejection for banned clients; full page with request ID for others', async () => {
+    const up = await startUpstream((req, res) => res.end('ok'));
+    const ctx = await startApp({ blacklist: ['198.51.100.20'], vhosts: { 'a.test': String(up.port) } });
+    try {
+        const banned = await request(ctx.ports.proxy, { headers: cfHeaders('a.test') });
+        assert.equal(banned.status, 403);
+        assert.ok(banned.text.length < 200);
+        assert.ok(banned.text.includes(banned.headers['x-request-id']));
+        const waf = await request(ctx.ports.proxy, { path: '/x/../../etc/passwd', headers: cfHeaders('a.test', { 'cf-connecting-ip': '203.0.113.4' }) });
+        assert.equal(waf.status, 403);
+        assert.match(waf.headers['content-type'], /text\/html/);
+        assert.ok(waf.text.includes(waf.headers['x-request-id']));
+        assert.doesNotMatch(waf.text, /\{\{requestId\}\}/);
+        assert.match(waf.headers['content-security-policy'], /default-src 'none'/);
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});

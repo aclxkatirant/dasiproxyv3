@@ -35,6 +35,7 @@ const { version } = require('../package.json');
 const ROOT_DIR = path.join(__dirname, '..');
 const MAX_DP_SESSIONS = 50000;
 const CF_COMMENT = 'Added via dasiiproxy';
+const CHEAP_REJECT = new Set(['blacklist', 'origin.notCloudflare', 'host.invalid', 'honeypot']);
 const ERROR_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ERROR_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
 const MAX_FINGERPRINT_PART = 512;
@@ -73,22 +74,24 @@ function createApp(options = {}) {
         accessLog.write(`[SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}`);
     }
 
-    // Error pages are loaded once. Templates may use {{requestId}}, {{host}}
-    // and {{time}}; values are HTML-escaped.
+    // Error pages are loaded once and pre-split at their placeholders
+    // ({{requestId}}, {{host}}, {{time}}) into ready Buffers (P12), so a
+    // rejection costs a Buffer.concat, not a regex over a 40 KB page.
     const staticPagesCache = {};
     for (const code of ERROR_CODES) {
         try {
-            staticPagesCache[code] = fs.readFileSync(path.join(assetsDir, 'staticPages', `${code}.html`), 'utf8');
+            const html = fs.readFileSync(path.join(assetsDir, 'staticPages', `${code}.html`), 'utf8');
+            staticPagesCache[code] = html.split(/\{\{(requestId|host|time)\}\}/).map((part, i) => (i % 2 ? part : Buffer.from(part)));
         } catch {
             staticPagesCache[code] = null;
         }
     }
     const escapeHtml = (v) => String(v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
     function renderErrorPage(code, ctx) {
-        const page = staticPagesCache[code];
-        if (!page) return code + ' ' + (http.STATUS_CODES[code] || '') + '\nRequest ID: ' + ctx.requestId + '\n';
+        const parts = staticPagesCache[code];
+        if (!parts) return code + ' ' + (http.STATUS_CODES[code] || '') + '\nRequest ID: ' + ctx.requestId + '\n';
         const vars = { requestId: ctx.requestId, host: ctx.host || '', time: new Date().toISOString() };
-        return page.replace(/\{\{(requestId|host|time)\}\}/g, (m, k) => escapeHtml(vars[k]));
+        return Buffer.concat(parts.map((p) => (typeof p === 'string' ? Buffer.from(escapeHtml(vars[p])) : p)));
     }
 
     // Upstream error responses are replaced with dasiiproxy pages only when
@@ -345,6 +348,19 @@ function createApp(options = {}) {
 
     function sendRejection(res, decision) {
         const ctx = decision.ctx;
+        // Cheap rejection (P11): clients already banned, scanners and direct
+        // non-Cloudflare hits get a tiny body instead of the full page; the
+        // request ID is still there to contest a block. The connection stays
+        // open: behind Cloudflare, closing it would only make the edge
+        // reconnect to the origin.
+        if (CHEAP_REJECT.has(decision.reason)) {
+            res.writeHead(decision.status, {
+                'Cache-Control': 'no-store',
+                'X-Request-Id': ctx.requestId,
+                'Content-Type': 'text/plain; charset=utf-8',
+            });
+            return res.end(t('proxy.blockedShort', { requestId: ctx.requestId }) + '\n');
+        }
         if (decision.textKey) {
             res.writeHead(decision.status, {
                 'Cache-Control': 'no-store',

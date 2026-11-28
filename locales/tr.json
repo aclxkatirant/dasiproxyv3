@@ -38,7 +38,8 @@
         "rateLimited": "Çok fazla istek. Lütfen daha sonra tekrar deneyin."
     },
     "proxy": {
-        "aiBlocked": "Bu sitede yapay zekâ botlarının erişimi dasiiproxy ile engellendi."
+        "aiBlocked": "Bu sitede yapay zekâ botlarının erişimi dasiiproxy ile engellendi.",
+        "blockedShort": "Erişim engellendi. İstek kimliği: {{requestId}}"
     },
     "notify": {
         "alertTitle": "dasiiproxy uyarısı",
