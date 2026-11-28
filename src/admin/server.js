@@ -38,6 +38,7 @@ const AUDIT_EVENTS = {
     'POST /api/bans/add': 'ban.created',
     'POST /api/bans/remove': 'ban.removed',
     'POST /api/reload': 'config.reloaded',
+    'POST /api/v1/score/reset': 'score.reset',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -414,6 +415,20 @@ function createDashboardServer(deps) {
             deps.reload();
             return { success: true };
         },
+        // ---- Threat score (dasiiShield) ----
+        'GET /api/v1/score': ({ url }) => {
+            const ip = canonicalIp(url.searchParams.get('ip'));
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            const sid = String(url.searchParams.get('session') || '');
+            return { ip, ...deps.threatScore.explain(ip, /^[0-9a-f-]{36}$/i.test(sid) ? sid : undefined) };
+        },
+        'GET /api/v1/score/top': () => ({ buckets: deps.threatScore.buckets(), top: deps.threatScore.top(20) }),
+        'POST /api/v1/score/reset': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            return { success: true, removed: deps.threatScore.reset(ip) };
+        },
+
         // ---- Rule engine (Kural Motoru) ----
         'GET /api/v1/rules': () => rulesView(),
         'POST /api/v1/rules': async ({ req, ip }) => {
@@ -751,7 +766,7 @@ function createDashboardServer(deps) {
         if (pathname === '/metrics') {
             if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(metrics.prometheus());
+            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : ''));
         }
 
         if (!pathname.startsWith('/api/')) {

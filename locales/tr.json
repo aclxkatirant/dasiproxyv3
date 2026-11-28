@@ -399,7 +399,8 @@
             "manual": "Elle",
             "rateLimit": "Hız Sınırı",
             "honeypot": "Tuzak yol",
-            "dpsession": "dpsession API"
+            "dpsession": "dpsession API",
+            "score": "Tehdit puanı"
         },
         "whitelist": {
             "title": "Beyaz Liste",
@@ -449,7 +450,8 @@
             "userAgent": "User-Agent",
             "bot": "Bot politikası",
             "rule": "Kural",
-            "country": "Ülke kuralı"
+            "country": "Ülke kuralı",
+            "score": "Tehdit puanı"
         },
         "results": {
             "pass": "Geçti",
@@ -478,7 +480,9 @@
             "rule_rateLimit": "Bir kuralın Hız Sınırı aşıldı.",
             "rule_dropped": "Bir kural bağlantıyı yanıt vermeden kapattı.",
             "rule_redirect": "Bir kural isteği başka bir adrese yönlendirdi.",
-            "country_blocked": "İsteğin geldiği ülke engelli ülkeler listesinde."
+            "country_blocked": "İsteğin geldiği ülke engelli ülkeler listesinde.",
+            "score_ban": "Tehdit puanı yasak eşiğini geçti; istemci geçici olarak yasaklandı.",
+            "score_rateLimit": "Tehdit puanı yüksek olduğu için daha sıkı Hız Sınırı uygulandı."
         },
         "reasonsShort": {
             "ip_invalid": "Geçersiz IP",
@@ -501,7 +505,9 @@
             "rule_rateLimit": "Kural hız sınırı",
             "rule_dropped": "Kural: kapatıldı",
             "rule_redirect": "Kural: yönlendirme",
-            "country_blocked": "Ülke"
+            "country_blocked": "Ülke",
+            "score_ban": "Puan: yasak",
+            "score_rateLimit": "Puan: hız sınırı"
         },
         "rules": {
             "subtitle": "Kendi kurallarınızı yazın, sıralayın ve önce Deneme modunda izleyin.",
@@ -766,7 +772,8 @@
             "rule_deleted": "Kural silindi",
             "rule_toggled": "Kural açıldı ya da kapatıldı",
             "rule_reordered": "Kural sırası değişti",
-            "rule_rolledBack": "Kural sürümü geri alındı"
+            "rule_rolledBack": "Kural sürümü geri alındı",
+            "score_reset": "Tehdit puanı sıfırlandı"
         },
         "palette": {
             "title": "Komut paleti",
@@ -892,6 +899,49 @@
             "rule_action_message": "Mesaj geçersiz",
             "rule_set_tooMany": "Kural sayısı sınırına ulaşıldı",
             "rule_order": "Sıralama listesi eksik ya da hatalı"
+        },
+        "score": {
+            "title": "Tehdit puanı",
+            "figure": "DASIISHIELD",
+            "open": "{{ip}} için tehdit puanını göster",
+            "button": "Puan",
+            "disabled": "Tehdit puanlama kapalı. Güvenlik sayfasından açabilirsiniz.",
+            "value": "{{score}} / 100",
+            "halfLife": "Yarılanma süresi (dakika)",
+            "noSignals": "Bu istemci için kayıtlı sinyal yok.",
+            "signalsTitle": "Puanı oluşturan sinyaller",
+            "signalLine": "{{count}} kez",
+            "reset": "Puanı sıfırla",
+            "resetDone": "Puan sıfırlandı.",
+            "col": {
+                "signal": "Sinyal",
+                "value": "Katkı",
+                "count": "Sayı"
+            },
+            "settingsTitle": "Tehdit puanlama (dasiiShield)",
+            "settingsDesc": "Her istemciye davranışına göre bir puan verir; puan zamanla azalır. Kurallarda score alanıyla kullanılabilir.",
+            "enable": "Tehdit puanlamayı aç",
+            "enableHint": "Açıkken sinyaller toplanır; kendi başına hiçbir şeyi engellemez.",
+            "policyEnable": "Varsayılan politikayı uygula",
+            "policyHint": "Eşikleri aşan istemcilere önce daha sıkı Hız Sınırı, sonra geçici yasak uygular.",
+            "warn": "Uyarı eşiği",
+            "rateLimit": "Hız Sınırı eşiği",
+            "ban": "Yasak eşiği",
+            "perMinute": "Yüksek puanda dakikada istek sınırı",
+            "signals": {
+                "honeypot": "Tuzak yol isteği",
+                "wafBlock": "WAF engellemesi",
+                "wafMonitor": "WAF eşleşmesi (izleme)",
+                "fakeCrawler": "Sahte arama motoru botu",
+                "ruleBlock": "Kural engellemesi",
+                "rateLimited": "Hız Sınırı aşımı",
+                "rateSpike": "Ani istek artışı",
+                "banMatch": "Yasaklı adresten istek",
+                "uaAnomaly": "Eksik ya da kısa User-Agent",
+                "missingHeaders": "Tarayıcı gibi görünüp standart başlıkları göndermiyor",
+                "error4xx": "4xx hata yanıtı",
+                "error5xx": "5xx hata yanıtı"
+            }
         }
     },
     "setup": {

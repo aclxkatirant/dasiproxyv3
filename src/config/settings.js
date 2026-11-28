@@ -62,6 +62,7 @@ const DEFAULTS = {
     maxWebSocketsPerIp: 50,
     metricsAllowLoopback: true,
     timezone: 'Europe/Istanbul',
+    threatScore: { enabled: false },
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -151,6 +152,54 @@ const discordWebhook = (field, v) => {
     return u.toString();
 };
 
+// threatScore: { enabled, halfLifeMinutes, maxScore, signalCap, spikePer10s,
+//   weights: { signal: 0-100 }, policy: { enabled, warn, rateLimit, rateLimitPerMinute, ban } }
+const SCORE_SIGNALS = ['honeypot', 'wafBlock', 'wafMonitor', 'fakeCrawler', 'ruleBlock', 'rateLimited', 'rateSpike', 'banMatch', 'uaAnomaly', 'missingHeaders', 'error4xx', 'error5xx'];
+const threatScoreObj = (field, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+    const out = {};
+    const num = (k, min, max, isInt) => {
+        if (v[k] === undefined) return;
+        const x = v[k];
+        if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max || (isInt && !Number.isInteger(x))) throw new ValidationError(`${field}.${k}`);
+        out[k] = x;
+    };
+    for (const k of Object.keys(v)) if (!['enabled', 'halfLifeMinutes', 'maxScore', 'signalCap', 'spikePer10s', 'weights', 'policy'].includes(k)) throw new ValidationError(`${field}.${k}`);
+    if (v.enabled !== undefined) out.enabled = bool(`${field}.enabled`, v.enabled);
+    num('halfLifeMinutes', 1, 1440, true);
+    num('maxScore', 10, 1000, true);
+    num('signalCap', 1, 1000, true);
+    num('spikePer10s', 1, 100000, true);
+    if (v.weights !== undefined) {
+        if (!v.weights || typeof v.weights !== 'object' || Array.isArray(v.weights)) throw new ValidationError(`${field}.weights`);
+        out.weights = {};
+        for (const k of Object.keys(v.weights)) if (!SCORE_SIGNALS.includes(k)) throw new ValidationError(`${field}.weights`);
+        for (const k of SCORE_SIGNALS) {
+            if (v.weights[k] === undefined) continue;
+            const x = v.weights[k];
+            if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 100) throw new ValidationError(`${field}.weights.${k}`);
+            out.weights[k] = x;
+        }
+    }
+    if (v.policy !== undefined) {
+        const p = v.policy;
+        if (!p || typeof p !== 'object' || Array.isArray(p)) throw new ValidationError(`${field}.policy`);
+        out.policy = {};
+        for (const k of Object.keys(p)) if (!['enabled', 'warn', 'rateLimit', 'rateLimitPerMinute', 'ban'].includes(k)) throw new ValidationError(`${field}.policy`);
+        if (p.enabled !== undefined) out.policy.enabled = bool(`${field}.policy.enabled`, p.enabled);
+        for (const k of ['warn', 'rateLimit', 'ban', 'rateLimitPerMinute']) {
+            if (p[k] === undefined) continue;
+            if (!Number.isInteger(p[k]) || p[k] < 1 || p[k] > 100000) throw new ValidationError(`${field}.policy.${k}`);
+            out.policy[k] = p[k];
+        }
+        const w = out.policy.warn;
+        const r = out.policy.rateLimit;
+        const b = out.policy.ban;
+        if (w !== undefined && r !== undefined && b !== undefined && !(w <= r && r <= b)) throw new ValidationError(`${field}.policy`);
+    }
+    return out;
+};
+
 // Keys the admin API may change. Anything else is rejected.
 const WRITABLE = {
     hotDomainDetect: bool,
@@ -210,6 +259,7 @@ const WRITABLE = {
     // secrets writable from the UI (the dpsession key only via rotation)
     cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
     metricsToken: pattern(/^[A-Za-z0-9_-]{32,200}$/),
+    threatScore: threatScoreObj,
     timezone: (field, v) => {
         if (typeof v !== 'string' || v.length > 64) throw new ValidationError(field);
         try {

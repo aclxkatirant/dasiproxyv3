@@ -30,6 +30,14 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   mode and on/off switches, hit counters, editor with guided form and JSON
   view, test and dry run before saving, version history with diff and
   rollback; the "Neden engellendi?" drawer links to the deciding rule.
+- Adaptive threat scoring ("dasiiShield", off by default): per-client
+  (IPv6 per /64) and per-session scores from weighted signals (honeypot,
+  WAF, fake crawlers, rule blocks, rate limits, request spikes, header
+  anomalies, ban matches, error responses) with exponential decay, bounded
+  memory and explanations; the `score` rule field; an optional policy
+  (warn, stricter rate limit, escalating temporary bans); score drawer on
+  Oturumlar and Yasaklar; `dasii_threat_score_*` metrics. See
+  `docs/scoring.md`.
 - Settings `blockedCountries` (country pack, off by default) and
   `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`

@@ -600,6 +600,58 @@
             return false;
         }
     }
+    // Threat score drawer: score, top signals, reset and whitelist.
+    async function openScore(ip, session) {
+        const titleId = 'score-title';
+        const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+        const content = h('div', {}, [skeleton(4)]);
+        const drawer = h('aside', { class: 'drawer', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+            h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.score.figure') }), h('h2', { text: t('ui.score.title'), attrs: { id: titleId } })]), closeBtn]),
+            content,
+        ]);
+        const close = openLayer(drawer, { drawer: true });
+        closeBtn.addEventListener('click', close);
+        try {
+            const q = `/api/v1/score?ip=${encodeURIComponent(ip)}${session ? `&session=${encodeURIComponent(session)}` : ''}`;
+            const e = await api('GET', q);
+            clear(content).append(h('p', { class: 'small muted data', text: ip }));
+            if (!e.enabled) return content.append(h('p', { class: 'small', text: t('ui.score.disabled') }));
+            const kind = e.score >= 75 ? 'alert' : e.score >= 25 ? 'warn' : 'ok';
+            content.append(
+                h('div', { class: 'score', text: num(e.score, 1) }, [h('small', { text: '/100' })]),
+                h('div', { class: `meter meter--${kind}` }, [h('span')]),
+                h('p', { class: 'small muted', text: t('ui.score.halfLife', { m: num(e.halfLifeMinutes) }) }),
+                h('h3', { class: 'small', text: t('ui.score.signalsTitle') })
+            );
+            content.querySelector('.meter > span').style.width = `${Math.min(100, e.score)}%`;
+            if (!e.signals.length) content.append(h('p', { class: 'small muted', text: t('ui.score.noSignals') }));
+            else {
+                const tbody = h('tbody');
+                for (const sg of e.signals) tbody.append(h('tr', {}, [h('td', { text: t(`ui.score.signals.${sg.name}`) }), h('td', { text: num(sg.value, 1) }), h('td', { text: t('ui.score.signalLine', { count: num(sg.count) }) })]));
+                content.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['signal', 'value', 'count'].map((k) => h('th', { text: t(`ui.score.col.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+            }
+            const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.score.reset'), attrs: { type: 'button' } });
+            const allow = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.whitelist'), attrs: { type: 'button' } });
+            reset.addEventListener('click', async () => {
+                try {
+                    await api('POST', '/api/v1/score/reset', { ip });
+                    toast(t('ui.score.resetDone'));
+                    close();
+                } catch (err) {
+                    fail(err);
+                }
+            });
+            allow.addEventListener('click', () => whitelistIp(ip).then((ok) => ok && close()));
+            content.append(h('div', { class: 'form-actions' }, [reset, allow]));
+        } catch (err) {
+            clear(content).append(errorState(err));
+        }
+    }
+    function scoreButton(ip, session) {
+        const b = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.score.button'), attrs: { type: 'button', 'aria-label': t('ui.score.open', { ip }) } });
+        b.addEventListener('click', () => openScore(ip, session));
+        return b;
+    }
     async function whitelistIp(ip) {
         const ok = await confirmDialog({ title: t('ui.whitelist.addTitle', { ip }), body: t('ui.whitelist.addBody', { ip }), confirm: t('ui.whitelist.addConfirm'), danger: false });
         if (!ok) return false;
@@ -906,6 +958,31 @@
             ])
         );
 
+        // Threat scoring (dasiiShield)
+        const ts = { ...(c.threatScore || {}) };
+        const tp = { warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80, ...(ts.policy || {}) };
+        const half = input({ type: 'number', min: 1, max: 1440, value: ts.halfLifeMinutes || 30 });
+        const warnIn = input({ type: 'number', min: 1, value: tp.warn });
+        const rlIn = input({ type: 'number', min: 1, value: tp.rateLimit });
+        const banIn = input({ type: 'number', min: 1, value: tp.ban });
+        const perMin = input({ type: 'number', min: 1, value: tp.rateLimitPerMinute });
+        const scoreForm = h('form', { attrs: { novalidate: true } }, [
+            h('div', { class: 'form-grid' }, [field('ui.score.halfLife', half), field('ui.score.warn', warnIn), field('ui.score.rateLimit', rlIn), field('ui.score.ban', banIn), field('ui.score.perMinute', perMin)]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        const scoreSave = (patch) => saveConfig({ threatScore: { ...(state.config.threatScore || {}), ...patch } });
+        onSubmit(scoreForm, () =>
+            scoreSave({ halfLifeMinutes: Number(half.value), policy: { ...((state.config.threatScore || {}).policy || {}), warn: Number(warnIn.value), rateLimit: Number(rlIn.value), ban: Number(banIn.value), rateLimitPerMinute: Number(perMin.value) } })
+        );
+        root.append(
+            sectionHead(t('ui.score.settingsTitle')),
+            panel(null, 'ui.score.settingsDesc', [
+                toggle({ labelKey: 'ui.score.enable', hintKey: 'ui.score.enableHint', checked: ts.enabled === true, onChange: (v) => scoreSave({ enabled: v }) }),
+                toggle({ labelKey: 'ui.score.policyEnable', hintKey: 'ui.score.policyHint', checked: Boolean(tp.enabled), onChange: (v) => scoreSave({ policy: { ...((state.config.threatScore || {}).policy || {}), enabled: v } }) }),
+                scoreForm,
+            ])
+        );
+
         // Whitelist
         const wlInput = input({ placeholder: t('ui.whitelist.placeholder'), spellcheck: 'false', autocomplete: 'off' });
         const wlList = h('ul', { class: 'list' });
@@ -979,7 +1056,7 @@
                                 h('td', { class: 'data', text: parts[2] || '' }),
                                 h('td', { class: 'data', text: s.sid }),
                                 h('td', {}, [s.isBanned ? chip(t('ui.sessions.banned'), 'alert') : chip(t('ui.sessions.active'), 'ok')]),
-                                h('td', { class: 'actions' }, [btn]),
+                                h('td', { class: 'actions' }, [scoreButton(s.ip, s.sid), btn]),
                             ])
                         );
                     }
@@ -1062,7 +1139,7 @@
                         h('td', {}, [chip(tCode('banSources', b.source), b.source === 'manual' ? 'plain' : 'warn')]),
                         h('td', { text: when(b.createdAt) }),
                         h('td', { text: b.expiresAt ? when(b.expiresAt) : t('ui.bans.permanent') }),
-                        h('td', { class: 'actions' }, [rm]),
+                        h('td', { class: 'actions' }, [b.target.includes('/') ? null : scoreButton(b.target), rm]),
                     ])
                 );
             }

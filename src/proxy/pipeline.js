@@ -22,7 +22,7 @@ const { DEFAULT_METHODS, DEFAULT_HONEYPOTS } = require('../rules/builtin');
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
 function createPipeline(deps) {
-    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample } = deps;
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample, scorePolicy } = deps;
 
     function evaluate(req, opts = {}) {
         const dryRun = Boolean(opts.dryRun);
@@ -90,6 +90,15 @@ function createPipeline(deps) {
         const ruleOpts = { whitelisted, dryRun, matched: opts.matched };
         const decision = opts.ruleSet ? rules.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : rules.evaluate(req, ctx, ruleOpts, step);
         if (decision) return done(decision);
+
+        // Threat score policy (whitelisted clients are exempt).
+        if (scorePolicy && !whitelisted) {
+            const p = scorePolicy(ip, req, !dryRun);
+            if (p) {
+                step('score', p.result, p.detail);
+                if (p.decision) return done(p.decision);
+            }
+        }
 
         if ((ctx.routeOverride || ctx.route).maintenance) {
             step('maintenance', 'match', 'route');

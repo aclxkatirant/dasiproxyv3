@@ -18,6 +18,7 @@ const { createHealth } = require('./proxy/health');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
+const { createThreatScore } = require('./security/score');
 const { createRuleEngine } = require('./rules/engine');
 const { normalizeHost } = require('./config/vhosts');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
@@ -339,6 +340,15 @@ function createApp(options = {}) {
     // ---- Proxy server ----
     const decisions = createDecisionLog();
     const botVerifier = options.botVerifier || createVerifier();
+    // ---- Threat scoring (dasiiShield), off by default ----
+    const threatScore = createThreatScore({ getSettings: cfg });
+    timers.push(setInterval(() => threatScore.sweep(), 60000));
+    // The dpsession id of a request without creating one.
+    function sessionIdFor(ip, req) {
+        const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
+        return dpSessions.get(`${ip}|${ua}|${String(req.headers['accept-language'] || 'unknown').slice(0, 128)}`);
+    }
+
     // ---- Rule engine: built-in packs plus user rules ----
     const ruleStore = createRuleStore({
         file: path.join(dataDir, 'rules.json'),
@@ -353,7 +363,7 @@ function createApp(options = {}) {
         vhosts,
         botVerifier,
         getSessionAge,
-        getScore: options.getScore,
+        getScore: (ip, req) => threatScore.get(ip, sessionIdFor(ip, req)),
         onHoneypot(ip) {
             const minutes = cfg().honeypotBanMinutes;
             if (minutes > 0) {
@@ -362,6 +372,7 @@ function createApp(options = {}) {
             }
         },
         onWafMatch(rule, ctx) {
+            threatScore.signal(ctx.ip, 'wafMonitor');
             log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
         },
         onRuleLog(id, ctx) {
@@ -390,6 +401,17 @@ function createApp(options = {}) {
     const pipeline = createPipeline({
         rules: ruleEngine,
         recordSample,
+        // Default score policy (off unless threatScore.policy.enabled).
+        scorePolicy(ip, req, live) {
+            const p = threatScore.policy(ip, sessionIdFor(ip, req), live);
+            if (!p) return null;
+            if (p.level === 'ban') {
+                if (live && lists.ban(ip, { source: 'score', reason: `score ${Math.round(p.score)}`, durationMs: p.durationMs })) log.warn('[SCORE BAN]', ip, Math.round(p.score));
+                return { result: 'match', detail: `ban:${Math.round(p.score)}`, decision: { action: 'reject', status: 403, reason: 'score.ban' } };
+            }
+            if (p.level === 'rateLimit' && p.limited) return { result: 'match', detail: `rateLimit:${Math.round(p.score)}`, decision: { action: 'reject', status: 429, reason: 'score.rateLimit' } };
+            return { result: p.level === 'warn' ? 'monitor' : 'pass', detail: `${p.level}:${Math.round(p.score)}` };
+        },
         ipResolver,
         lists,
         vhosts,
@@ -398,6 +420,7 @@ function createApp(options = {}) {
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
+            if (ctx.ip && decision.reason !== 'score.ban' && decision.reason !== 'score.rateLimit') threatScore.signalForReason(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
         },
     });
@@ -447,6 +470,7 @@ function createApp(options = {}) {
         let finishedHost = null;
         res.once('close', () => {
             metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
+            if (proxied && res.statusCode >= 400 && threatScore.enabled()) threatScore.signal(decision.ctx.ip, res.statusCode >= 500 ? 'error5xx' : 'error4xx');
             if (proxied && !decision.ctx.upstreamFailed && res.headersSent) health.markSuccess(finishedHost);
         });
 
@@ -479,6 +503,7 @@ function createApp(options = {}) {
         if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
 
         const dpSessionId = getDpSession(ip, req);
+        threatScore.observe(ip, req);
         if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
         ctx.responseHeaders = securityHeaders(route);
@@ -561,6 +586,7 @@ function createApp(options = {}) {
         pipeline,
         ruleStore,
         ruleEngine,
+        threatScore,
         recentSamples,
         health,
         onVhostRemoved: (domain) => cloudflare.deleteRecords(domain),

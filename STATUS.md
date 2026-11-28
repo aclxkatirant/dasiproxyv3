@@ -20,10 +20,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S2 Kural Motoru page: `renderRules` in `public/dashboard.js`, pure helpers
   in `public/rules-form.js` (tested in `test/rules-ui.test.js`)
 
+- S3 threat scoring: `src/security/score.js`, pipeline step `score`,
+  `/api/v1/score*`, drawer + settings in the dashboard, docs/scoring.md
+
 ## Next
 
-- S3: threat scoring (`src/security/score.js`), wire `getScore` into the
-  rule engine (app option exists), signals from pipeline/onBlock.
+- S4: attack mode state machine (`src/security/attack.js`), effects,
+  Cloudflare security level adapter, CLI `attack`, dashboard banner.
 
 ## Notes
 

@@ -40,7 +40,7 @@ components:
       properties:
         target: { type: string, example: 203.0.113.0/24 }
         reason: { type: string }
-        source: { type: string, enum: [manual, rateLimit, honeypot, dpsession] }
+        source: { type: string, enum: [manual, rateLimit, honeypot, dpsession, score] }
         createdAt: { type: integer, description: Unix ms }
         expiresAt: { type: [integer, 'null'], description: Unix ms; null is permanent }
     Rule:
@@ -75,7 +75,7 @@ components:
     TraceStep:
       type: object
       properties:
-        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot, country, rule] }
+        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot, country, rule, score] }
         result: { type: string, enum: [pass, match, skip, monitor] }
         detail: { type: string }
     Decision:
@@ -237,6 +237,20 @@ paths:
   /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
   /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
   /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/v1/score:
+    get:
+      summary: Threat score of a client (and optionally a session) with its top signals
+      parameters: [{ name: ip, in: query, required: true, schema: { type: string } }, { name: session, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{ ip, enabled, score, halfLifeMinutes, signals: [{ name, value, count }] }' }, '400': { description: ip.invalid } }
+  /api/v1/score/top:
+    get:
+      summary: Clients per score bucket and the 20 highest scores
+      responses: { '200': { description: '{ buckets: [{ label, count }], top: [{ client, score }] }' } }
+  /api/v1/score/reset:
+    post:
+      summary: Forget the score of a client
+      requestBody: { content: { application/json: { schema: { type: object, properties: { ip: { type: string } } } } } }
+      responses: { '200': { description: '{ success, removed }' } }
   /api/v1/rules:
     get:
       summary: Rule set (user rules with hit counters, built-in packs, limits)

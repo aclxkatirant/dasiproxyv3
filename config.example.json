@@ -25,5 +25,16 @@
     "dashboardPort": 8081,
     "dashboardCookieSecure": "auto",
     "botRulesEnabled": true,
-    "blockedCountries": []
+    "blockedCountries": [],
+    "threatScore": {
+        "enabled": false,
+        "halfLifeMinutes": 30,
+        "policy": {
+            "enabled": false,
+            "warn": 30,
+            "rateLimit": 50,
+            "rateLimitPerMinute": 20,
+            "ban": 80
+        }
+    }
 }
