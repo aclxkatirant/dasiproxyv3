@@ -465,3 +465,38 @@ test('/metrics: workspace series carry only the workspace id as a label', async 
         await s.close();
     }
 });
+
+test('a workspace whitelist entry lifts only the workspace controls, never the platform gates', async () => {
+    const s = await setup({ config: { multiUser: { enabled: true, globalRateLimit: { limit: 3, window: 60000 } } } });
+    try {
+        const friendly = '198.51.100.90';
+        s.b.settings.update({ ipWhitelist: [friendly], rateLimit: { limit: 1, window: 60000 }, rateLimitBanMultiplier: 0 });
+        s.b.ruleStore.create({ id: 'ws-block', name: 'x', mode: 'enforce', when: { all: [{ field: 'path', op: 'eq', value: '/ws-blocked' }] }, action: { type: 'block', status: 403 } }, 't');
+        await admin(s.ctx, 'POST', '/api/v1/rules', { id: 'platform-block', name: 'x', mode: 'enforce', when: { all: [{ field: 'path', op: 'eq', value: '/platform-blocked' }] }, action: { type: 'block', status: 403 } });
+        // The workspace's own limiter (1 per minute) is lifted for its whitelisted client.
+        assert.equal((await get(s.ctx, 'b.test', '/', friendly)).status, 200);
+        assert.equal((await get(s.ctx, 'b.test', '/', friendly)).status, 200);
+        assert.equal((await get(s.ctx, 'b.test', '/', '198.51.100.92')).status, 200);
+        assert.equal((await get(s.ctx, 'b.test', '/', '198.51.100.92')).status, 429, 'the workspace limit is not active');
+        // Platform rules still apply to it (3rd request of this client).
+        assert.equal((await get(s.ctx, 'b.test', '/platform-blocked', friendly)).status, 403);
+        // So does the platform's global safety limit (3 per minute): the 4th is refused.
+        const fourth = await get(s.ctx, 'b.test', '/', friendly);
+        assert.equal(fourth.status, 429);
+        assert.equal(s.b.decisions.get(fourth.headers['x-request-id']).trace.find((x) => x.check === 'rateLimit').detail, 'global');
+        // Platform rules and the workspace's own rules apply to whitelisted clients as in 3.1.
+        const other = '198.51.100.93';
+        s.b.settings.update({ ipWhitelist: [friendly, other] });
+        assert.equal((await get(s.ctx, 'b.test', '/platform-blocked', other)).status, 403);
+        assert.equal((await get(s.ctx, 'b.test', '/ws-blocked', other)).status, 403);
+        // Built-in packs (honeypot) are the platform's: a workspace whitelist does not switch them off.
+        assert.equal((await get(s.ctx, 'b.test', '/.env', other)).status, 403, 'a workspace whitelist switched the platform packs off');
+        // Global maintenance applies to the workspace-whitelisted client too.
+        await admin(s.ctx, 'POST', '/api/config', { maintenanceMode: true });
+        assert.equal((await get(s.ctx, 'b.test', '/', '198.51.100.91')).status, 503);
+        s.b.settings.update({ ipWhitelist: ['198.51.100.91'] });
+        assert.equal((await get(s.ctx, 'b.test', '/', '198.51.100.91')).status, 503);
+    } finally {
+        await s.close();
+    }
+});

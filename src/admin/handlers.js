@@ -1,0 +1,666 @@
+'use strict';
+
+// Admin API handlers that work on one workspace.
+//
+// createHandlers(b, shared) returns { 'METHOD /api/path': handler } for one
+// bundle `b`: the stores of exactly one workspace (src/admin/bundles.js).
+// A handler can only reach what is in its bundle, so the handlers built for
+// workspace A cannot read or change workspace B. No handler takes a
+// workspace id. Who may call which handler is decided before it runs, from
+// the route table (src/admin/routes.js).
+
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { t } = require('../i18n');
+const { canonicalIp } = require('../security/ip');
+const { normalizeTarget } = require('../security/bans');
+const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
+const { SECRET_KEYS } = require('../config/settings');
+const { scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
+const { redactUrl } = require('../integrations/webhooks');
+const ascode = require('../config/ascode');
+const { HttpError, readBody } = require('./http');
+
+function createHandlers(b, shared) {
+    const { log } = shared;
+    const cfg = () => b.settings.get();
+
+    function todayLogFile() {
+        return path.join(b.logsDir, `access-${new Date().toISOString().slice(0, 10)}.log`);
+    }
+
+    // Reads at most the last `bytes` of a file (no whole-file reads).
+    async function tail(file, bytes = 256 * 1024) {
+        let fh;
+        try {
+            fh = await fs.promises.open(file, 'r');
+        } catch {
+            return [];
+        }
+        try {
+            const { size } = await fh.stat();
+            const start = Math.max(0, size - bytes);
+            const buf = Buffer.alloc(size - start);
+            await fh.read(buf, 0, buf.length, start);
+            const lines = buf.toString('utf8').split('\n');
+            if (start > 0) lines.shift(); // first line is probably partial
+            return lines.filter((l) => l.trim() !== '');
+        } finally {
+            await fh.close();
+        }
+    }
+
+    const routes = {
+        'GET /api/status': () => {
+            const m = b.metrics.snapshot();
+            return {
+            version: b.version,
+            dashboardPort: b.getDashboardPort ? b.getDashboardPort() : null,
+            uptime: Math.floor(process.uptime()),
+            totalMemory: os.totalmem(),
+            freeMemory: os.freemem(),
+            loadAvg: os.loadavg(),
+            cpus: os.cpus().length,
+            connections: m.connections,
+            sessions: b.dpSessions.size(),
+            totalRequests: m.totals.requests,
+            aiBotBlocks: m.blockReasons['bot.blocked'] || 0,
+            avgResponseTime: m.window.latencyMs.p50 || 0,
+            maintenanceMode: Boolean(cfg().maintenanceMode),
+            whitelistCount: cfg().ipWhitelist.length,
+            };
+        },
+        'GET /api/metrics': () => b.metrics.snapshot(),
+        // "Why was this blocked?": recent decisions and one trace by request ID.
+        'GET /api/decisions': ({ url }) =>
+            b.decisions.recent({
+                limit: Math.min(200, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 50)),
+                blockedOnly: url.searchParams.get('blocked') === '1',
+                search: (url.searchParams.get('search') || '').slice(0, 200),
+            }),
+        'GET /api/decision': ({ url }) => {
+            const entry = b.decisions.get(String(url.searchParams.get('id') || '').trim().toLowerCase());
+            if (!entry) throw new HttpError(404, 'decision.notFound', t('errors.decisionNotFound'));
+            return entry;
+        },
+        // What-if: run the current rules on a made-up request. Nothing is
+        // counted, logged or banned.
+        'POST /api/decisions/test': async ({ req }) => {
+            const body = await readBody(req);
+            const ip = canonicalIp(body.ip);
+            const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
+            const url = str(body.url, 8192) || '/';
+            const host = str(body.host, 253);
+            const method = str(body.method, 16) || 'GET';
+            if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) {
+                throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
+            }
+            const fake = {
+                url,
+                method,
+                headers: { host, 'user-agent': str(body.userAgent, 1024) || '' },
+                socket: { remoteAddress: ip },
+            };
+            const d = b.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, workspace: null });
+            return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
+        },
+        'GET /api/metrics/history': ({ url }) => {
+            const h = b.metrics.history(url.searchParams.get('range') || '1h');
+            if (!h) throw new HttpError(400, 'range.invalid', t('errors.badRequest'));
+            return h;
+        },
+
+        'GET /api/config': ({ token }) => (token && !token.scopes.includes('admin') ? redactSettings(b.settings.publicView()) : b.settings.publicView()),
+        'POST /api/config': async ({ req, token }) => {
+            const body = await readBody(req);
+            // Secrets and sensitive settings only with a session or an admin token.
+            if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k) || ADMIN_SETTINGS.has(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+            const changed = b.settings.update(body);
+            log.info('[CONFIG] updated via dashboard:', changed.join(', '));
+            return { success: true, config: b.settings.publicView() };
+        },
+
+        'GET /api/whitelist': () => cfg().ipWhitelist,
+        'POST /api/whitelist/add': async ({ req }) => {
+            const ip = normalizeTarget((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            b.settings.update({ ipWhitelist: [...cfg().ipWhitelist, ip] });
+            return { success: true, whitelist: cfg().ipWhitelist };
+        },
+        'POST /api/whitelist/delete': async ({ req }) => {
+            const ip = normalizeTarget((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            b.settings.update({ ipWhitelist: cfg().ipWhitelist.filter((x) => x !== ip) });
+            return { success: true, whitelist: cfg().ipWhitelist };
+        },
+
+        'GET /api/blacklist': () => b.lists.blacklistArray(),
+        // Bans with reason, source and expiry (IPs and CIDR ranges).
+        'GET /api/bans': () => b.lists.blacklistEntries(),
+        'POST /api/bans/add': async ({ req }) => {
+            const body = await readBody(req);
+            const target = normalizeTarget(body.target);
+            if (!target) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            const minutes = body.durationMinutes === undefined || body.durationMinutes === null ? 0 : Number(body.durationMinutes);
+            if (!Number.isInteger(minutes) || minutes < 0 || minutes > 525600) throw new HttpError(400, 'ban.duration', t('errors.banDuration'));
+            const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 200) : 'manual';
+            b.lists.ban(target, { source: 'manual', reason, durationMs: minutes ? minutes * 60000 : null });
+            return { success: true, bans: b.lists.blacklistEntries() };
+        },
+        'POST /api/bans/remove': async ({ req }) => {
+            const target = normalizeTarget((await readBody(req)).target);
+            if (!target || !b.lists.unban(target)) throw new HttpError(404, 'ban.notFound', t('errors.banNotFound'));
+            return { success: true, bans: b.lists.blacklistEntries() };
+        },
+        'POST /api/reload': () => {
+            b.reload();
+            return { success: true };
+        },
+        // ---- Attack mode (Saldiri Modu) ----
+        'GET /api/v1/attack': () => b.attack.status(),
+        'POST /api/v1/attack': async ({ req, ip }) => {
+            const mode = (await readBody(req)).mode;
+            if (!['on', 'off', 'auto'].includes(mode)) throw new HttpError(400, 'attack.mode', t('errors.attackMode'));
+            return { success: true, ...b.attackControl(mode === 'auto' ? null : mode, `admin@${ip}`) };
+        },
+
+        // ---- Threat score (dasiiShield) ----
+        'GET /api/v1/score': ({ url }) => {
+            const ip = canonicalIp(url.searchParams.get('ip'));
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            const sid = String(url.searchParams.get('session') || '');
+            return { ip, ...b.threatScore.explain(ip, /^[0-9a-f-]{36}$/i.test(sid) ? sid : undefined) };
+        },
+        'GET /api/v1/score/top': () => ({ buckets: b.threatScore.buckets(), top: b.threatScore.top(20) }),
+        'POST /api/v1/score/reset': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            return { success: true, removed: b.threatScore.reset(ip) };
+        },
+
+        // ---- Rule engine (Kural Motoru) ----
+        'GET /api/v1/rules': () => rulesView(),
+        'POST /api/v1/rules': async ({ req, ip }) => {
+            const body = await readBody(req);
+            b.ruleStore.create(body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/update': async ({ req, ip }) => {
+            const body = await readBody(req);
+            b.ruleStore.update(String(body.id), body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/delete': async ({ req, ip }) => {
+            b.ruleStore.remove(String((await readBody(req)).id), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Built-in packs are switched through the settings they stand for.
+        'POST /api/v1/rules/toggle': async ({ req, ip }) => {
+            const body = await readBody(req);
+            const id = String(body.id);
+            if (id.startsWith('builtin:')) {
+                const patch = builtinPatch(id, body);
+                if (!patch) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
+                b.settings.update(patch);
+            } else {
+                const current = b.ruleStore.get().rules.find((r) => r.id === id);
+                if (!current) throw new RuleError('rule.notFound', 'id');
+                const next = { ...current };
+                if (typeof body.enabled === 'boolean') next.enabled = body.enabled;
+                if (body.mode !== undefined) next.mode = body.mode;
+                b.ruleStore.update(id, next, `admin@${ip}`);
+            }
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/reorder': async ({ req, ip }) => {
+            b.ruleStore.reorder((await readBody(req)).order, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'GET /api/v1/rules/versions': () => b.ruleStore.versions(),
+        'GET /api/v1/rules/version': ({ url }) => {
+            const v = b.ruleStore.version(Number(url.searchParams.get('version')));
+            if (!v) throw new RuleError('rule.version.notFound', 'version');
+            return v;
+        },
+        'POST /api/v1/rules/rollback': async ({ req, ip }) => {
+            b.ruleStore.rollback(Number((await readBody(req)).version), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Test one made-up request against the current or a candidate set.
+        'POST /api/v1/rules/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = body.request || {};
+            const ip = canonicalIp(r.ip);
+            const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
+            const host = str(r.host, 253);
+            const url = str(r.url, 8192) || '/';
+            const method = str(r.method, 16) || 'GET';
+            if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
+            const fake = { url, method, headers: cleanHeaders(r.headers, host), socket: { remoteAddress: ip } };
+            const matched = [];
+            const d = b.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched, workspace: null });
+            return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace, matched };
+        },
+        // Replay recent traffic (summaries only) against a candidate set.
+        'POST /api/v1/rules/dry-run': async ({ req }) => {
+            const body = await readBody(req);
+            const limit = Math.min(2000, Math.max(1, Number.isInteger(body.limit) ? body.limit : 2000));
+            const set = candidateSet(body);
+            const final = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const baseline = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const perRule = new Map();
+            let changed = 0;
+            const list = b.recentSamples(limit);
+            for (const s of list) {
+                const fake = { url: s.url, method: s.method, headers: s.headers, socket: {} };
+                const matched = [];
+                const now = b.pipeline.evaluate(fake, { dryRun: true, client: s.client, workspace: null });
+                const then = b.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched, workspace: null });
+                baseline[now.action]++;
+                final[then.action]++;
+                if (now.action !== then.action || now.status !== then.status) changed++;
+                for (const m of matched) {
+                    const e = perRule.get(m.id) || { id: m.id, mode: m.mode, action: m.action, matches: 0 };
+                    e.matches++;
+                    perRule.set(m.id, e);
+                }
+            }
+            return { samples: list.length, final, baseline, changed, rules: [...perRule.values()].sort((a, b) => b.matches - a.matches) };
+        },
+
+        'GET /api/audit': ({ url }) => b.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
+        'GET /api/posture': () => posture(),
+        // Everything the overview needs in one call (P23).
+        'GET /api/summary': () => summary(),
+        // Server-sent events: a summary every few seconds instead of polling.
+        'GET /api/events': (ctx) => {
+            const { req, res } = ctx;
+            if (sseClients.size >= MAX_SSE) throw new HttpError(429, 'events.tooMany', t('errors.tooManyStreams'));
+            res.writeHead(200, {
+                'Content-Type': 'text/event-stream; charset=utf-8',
+                'Cache-Control': 'no-store',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no',
+            });
+            const opened = Date.now();
+            let timer = null;
+            const stop = () => {
+                clearInterval(timer);
+                sseClients.delete(res);
+            };
+            // The session is checked on every push, so logout, password
+            // change or expiry ends the stream; streams also have a max age.
+            const push = () => {
+                if (!ctx.recheck() || Date.now() - opened > SSE_MAX_AGE_MS) {
+                    stop();
+                    return res.end();
+                }
+                res.write(`event: summary\ndata: ${JSON.stringify(live())}\n\n`);
+            };
+            push();
+            timer = setInterval(push, SSE_INTERVAL_MS);
+            sseClients.add(res);
+            req.on('close', stop);
+            res.on('error', stop);
+        },
+
+        'GET /api/vhosts': () => b.vhosts.toJSON(),
+        // Upstreams of every route with their live state (load balancing).
+        'GET /api/v1/routes': () =>
+            Object.fromEntries(
+                b.vhosts
+                    .entries()
+                    .filter(([, r]) => !r.maintenance)
+                    .map(([host, r]) => [host, { balance: r.options.balance || 'round-robin', canary: r.canary ? { label: r.canary.upstream.label, percent: r.canary.percent, stickyBy: r.canary.stickyBy } : null, upstreams: b.balancer.snapshot(r) }])
+            ),
+        // Replace the upstream settings of a route.
+        'POST /api/v1/routes/upstreams': async ({ req }) => {
+            const body = await readBody(req);
+            const current = b.vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            const options = { ...current.options };
+            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress', 'priority', 'maxConcurrent']) {
+                // null removes a key; that is how a switch returns to its default.
+                if (body[k] === null) delete options[k];
+                else if (body[k] !== undefined) options[k] = body[k];
+            }
+            const r = b.vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            b.vhosts.save();
+            return { success: true, vhosts: b.vhosts.toJSON() };
+        },
+        // Microcache statistics and purge (by route, optionally by path prefix).
+        'GET /api/v1/cache': () => b.microcache.stats(),
+        'GET /api/v1/atr': () => b.atr.status(),
+        // Config as code (src/config/ascode.js).
+        'GET /api/v1/config/export': ({ token }) => {
+            const doc = ascode.exportDoc({ settings: b.settings, vhostsFile: b.vhostsFile, ruleStore: b.ruleStore });
+            return token && !token.scopes.includes('admin') ? { ...doc, settings: redactSettings(doc.settings) } : doc;
+        },
+        'POST /api/v1/config/validate': async ({ req }) => {
+            const { errors, ok } = ascode.validateDoc((await readBody(req)).doc, { ruleStore: b.ruleStore });
+            return { ok, errors };
+        },
+        'POST /api/v1/config/apply': async ({ req, token }) => {
+            const body = await readBody(req);
+            if (token) for (const sc of scopesForDoc(body.doc)) if (!b.tokens.allows(token, sc)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+            const check = ascode.validateDoc(body.doc, { ruleStore: b.ruleStore });
+            if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
+            const changes = ascode.diffDoc(ascode.exportDoc({ settings: b.settings, vhostsFile: b.vhostsFile, ruleStore: b.ruleStore }), check.clean);
+            if (body.dryRun === true) return { ok: true, dryRun: true, changes };
+            const done = ascode.apply({ clean: check.clean, settings: b.settings, vhostsFile: b.vhostsFile, ruleStore: b.ruleStore, dataDir: b.dataDir, author: 'api' });
+            if (check.clean.vhosts && b.reloadVhosts) b.reloadVhosts();
+            return { ok: true, changes, backup: path.basename(done.backupDir) };
+        },
+        'GET /api/v1/plugins': () => ({ enabled: Boolean((cfg().plugins || {}).enabled), plugins: b.plugins ? b.plugins.status() : [] }),
+        'GET /api/v1/webhooks': () => (b.webhooks ? b.webhooks.status() : { hooks: [], queued: 0, recent: [] }),
+        // API tokens (dashboard session only; tokens cannot manage tokens).
+        'GET /api/v1/tokens': () => ({ tokens: b.tokens.list(), scopes: require('./tokens').SCOPES }),
+        'POST /api/v1/tokens': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ...b.tokens.create({ name: body.name, scopes: body.scopes, expiresDays: body.expiresDays }) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('tokens.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/tokens/revoke': async ({ req }) => {
+            const body = await readBody(req);
+            if (!b.tokens.revoke(String(body.id || ''))) throw new HttpError(404, 'tokens.notFound', t('errors.tokens_notFound'));
+            return { success: true };
+        },
+        // Cloudflare ban sync: status and plan; sync runs the plan (applies it
+        // only when cloudflareBanSync.mode is "apply" and apply is true).
+        'GET /api/v1/cloudflare/bans': () => b.banSync.status(),
+        'POST /api/v1/cloudflare/bans/sync': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return await b.banSync.run({ apply: body.apply === true });
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('cloudflare.')) throw new HttpError(409, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // DNS state of every route (read-only), and creating missing records.
+        'GET /api/v1/cloudflare/dns': async () => {
+            const domains = [...b.vhosts.entries()].map(([d]) => d).slice(0, 200);
+            const out = [];
+            for (const d of domains) out.push(await b.cloudflare.dnsStatus(d));
+            return { routes: out };
+        },
+        'POST /api/v1/cloudflare/dns/sync': async ({ req }) => {
+            const body = await readBody(req);
+            const domain = String(body.domain || '').toLowerCase();
+            if (!b.vhosts.get(domain)) throw new HttpError(404, 'vhost.notFound', t('errors.vhostNotFound'));
+            return { domain, result: await b.cloudflare.ensureRecords(domain), status: await b.cloudflare.dnsStatus(domain) };
+        },
+        // Notification center.
+        'GET /api/v1/notify': () => b.notifier.status(),
+        'POST /api/v1/notify/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = b.notifier.test(String(body.channel || ''));
+            if (!r.ok) throw new HttpError(400, r.code, t(`errors.${r.code.replace('.', '_')}`));
+            return { success: true };
+        },
+        // Certificates (src/tls). Keys are written to disk and never returned.
+        'GET /api/v1/certs': () => b.tls.status(),
+        'POST /api/v1/certs': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                const info = b.tls.store.put(String(body.name || ''), body.cert, body.key);
+                b.tls.reload();
+                return { success: true, certificate: { name: body.name, ...info } };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/certs/delete': async ({ req }) => {
+            const body = await readBody(req);
+            if (!b.tls.store.remove(String(body.name || ''))) throw new HttpError(404, 'certs.notFound', t('errors.certs_notFound'));
+            b.tls.reload();
+            return { success: true };
+        },
+        'POST /api/v1/certs/origin-pull-ca': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ca: b.tls.putOriginPullCa(body.pem) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // Starts an ACME issuance in the background; status via GET /api/v1/certs.
+        'POST /api/v1/certs/acme': () => {
+            const s = b.tls.acmeStatus();
+            if (!s.enabled || !s.domains.length) throw new HttpError(409, 'acme.disabled', t('errors.acme_disabled'));
+            b.tls.issueNow({ force: true }).catch(() => {});
+            return { success: true, started: true };
+        },
+        // Cluster workers (null list in single-process mode).
+        'GET /api/v1/workers': () => ({ cluster: Boolean(b.workers), workers: b.workers ? b.workers.status() : [] }),
+        'POST /api/v1/workers/restart': () => {
+            if (!b.workers) throw new HttpError(409, 'workers.single', t('errors.workersSingle'));
+            b.workers.rollingRestart();
+            return { success: true };
+        },
+        'POST /api/v1/cache/purge': async ({ req }) => {
+            const body = await readBody(req);
+            const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
+            const prefix = typeof body.prefix === 'string' && body.prefix.startsWith('/') && body.prefix.length <= 512 ? body.prefix : null;
+            if (body.prefix !== undefined && body.prefix !== '' && !prefix) throw new HttpError(400, 'cache.prefix', t('errors.cachePrefix'));
+            return { success: true, removed: b.microcache.purge(host, prefix) };
+        },
+        // Canary: promote makes it the only primary; abort removes it.
+        'POST /api/v1/routes/canary': async ({ req }) => {
+            const body = await readBody(req);
+            const current = b.vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || !current.options.canary) throw new HttpError(404, 'vhost.canary', t('errors.canaryNotFound'));
+            const options = { ...current.options };
+            if (body.action === 'promote') {
+                const backups = (options.upstreams || []).filter((u) => u.backup);
+                options.upstreams = [{ ...options.canary.upstream }, ...backups];
+            } else if (body.action !== 'abort') throw new HttpError(400, 'vhost.canary', t('errors.canaryAction'));
+            delete options.canary;
+            const r = b.vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            b.vhosts.save();
+            return { success: true, vhosts: b.vhosts.toJSON() };
+        },
+        'POST /api/vhosts/add': async ({ req }) => {
+            const body = await readBody(req);
+            if (!body.domain || body.port === undefined) throw new HttpError(400, 'vhost.required', t('errors.domainRequired'));
+            const result = b.vhosts.set(body.domain, body.port);
+            if (!result.ok) {
+                if (result.error === 'port') throw new HttpError(400, 'vhost.port', t('errors.portInvalid'));
+                throw new HttpError(400, 'vhost.domain', t('errors.domainInvalid', { domain: String(body.domain) }));
+            }
+            b.vhosts.save();
+            if (b.onVhostAdded) b.onVhostAdded(result.host);
+            return { success: true, vhosts: b.vhosts.toJSON() };
+        },
+        'POST /api/vhosts/delete': async ({ req }) => {
+            const body = await readBody(req);
+            if (!b.vhosts.remove(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            b.vhosts.save();
+            if (b.onVhostRemoved) b.onVhostRemoved(String(body.domain).toLowerCase());
+            return { success: true, vhosts: b.vhosts.toJSON() };
+        },
+
+        'POST /api/dpsession/key': () => {
+            // Rotates the key; the plaintext is returned exactly once.
+            const key = b.generateApiKey();
+            b.settings.setSecret('dpSessionApiKey', key);
+            log.info('[dpSession API] key rotated');
+            return { success: true, key };
+        },
+
+        'GET /api/logs': () => log.recent(),
+        'GET /api/access-logs': async () => (await tail(todayLogFile(), 64 * 1024)).slice(-80),
+        'GET /api/sessions': () => b.dpSessions.toObject(),
+        'GET /api/sessions/logs': async ({ url }) => {
+            const sid = url.searchParams.get('sid') || '';
+            if (!/^[0-9a-f-]{36}$/i.test(sid)) return [];
+            const marker = `[SESSION: ${sid}]`;
+            return (await tail(todayLogFile())).filter((l) => l.includes(marker)).slice(-50);
+        },
+        'GET /api/sessions/list': ({ url }) => {
+            const page = Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1);
+            const search = (url.searchParams.get('search') || '').toLowerCase().slice(0, 200);
+            const results = [];
+            for (const [fingerprint, sid] of b.dpSessions.entries()) {
+                if (!search || fingerprint.toLowerCase().includes(search) || sid.includes(search)) {
+                    const ip = fingerprint.split('|')[0];
+                    results.push({ fingerprint, sid, ip, isBanned: b.lists.isBlacklisted(ip) });
+                }
+            }
+            return {
+                items: results.slice((page - 1) * 20, page * 20),
+                total: results.length,
+                page,
+                totalPages: Math.ceil(results.length / 20) || 1,
+            };
+        },
+        'POST /api/sessions/ban': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            b.lists.ban(ip);
+            return { success: true };
+        },
+        'POST /api/sessions/unban': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            b.lists.unban(ip);
+            return { success: true };
+        },
+    };
+
+    // ---- rule engine helpers ----
+    function rulesView() {
+        const set = b.ruleStore.get();
+        return {
+            version: set.version,
+            limits: RULE_LIMITS,
+            rules: [...set.rules].sort((a, b) => a.priority - b.priority).map((r) => ({ ...r, hits: b.ruleEngine.hits(r.id) })),
+            builtins: b.ruleEngine
+                .entries()
+                .filter((e) => e.builtin)
+                .map((e) => ({ id: e.id, check: e.check, enabled: e.enabled, mode: e.mode, priority: e.priority, locked: Boolean(e.locked), hits: b.ruleEngine.hits(e.id) })),
+        };
+    }
+    // Settings change that switches a built-in pack, or null when it is fixed.
+    function builtinPatch(id, body) {
+        const on = body.enabled;
+        if (id === 'builtin:honeypot' && typeof on === 'boolean') return { honeypotEnabled: on };
+        if (id === 'builtin:bots' && typeof on === 'boolean') return { botRulesEnabled: on };
+        if (id === 'builtin:waf') {
+            if (on === false) return { wafMode: 'off' };
+            if (body.mode === 'monitor') return { wafMode: 'monitor' };
+            if (body.mode === 'enforce' || on === true) return { wafMode: 'block' };
+        }
+        return null;
+    }
+    // The candidate rule set of a test or dry run; the current one when the
+    // body has no rules.
+    function candidateSet(body) {
+        if (body.rules === undefined) return undefined;
+        const c = b.ruleStore.validate(body.rules, body.builtinPriority || b.ruleStore.get().builtinPriority);
+        return b.ruleEngine.compile(c.rules, c.builtinPriority);
+    }
+    // Headers of a synthetic request: validated names, bounded sizes.
+    function cleanHeaders(raw, host) {
+        const pairs = [['host', host]];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            for (const [k, v] of Object.entries(raw).slice(0, 50)) {
+                const name = String(k).toLowerCase();
+                if (!/^[!#$%&'*+.^_`|~0-9a-z-]{1,64}$/.test(name) || name === 'host' || ['__proto__', 'constructor', 'prototype'].includes(name)) continue;
+                if (typeof v === 'string' && v.length <= 1024) pairs.push([name, v]);
+            }
+        }
+        return Object.assign(Object.create(null), Object.fromEntries(pairs));
+    }
+
+    const MAX_SSE = 10;
+    const SSE_MAX_AGE_MS = 60 * 60 * 1000;
+    const SSE_INTERVAL_MS = b.sseIntervalMs || 3000;
+    const sseClients = new Set();
+
+    // Small, frequently refreshed part of the overview (sent over SSE).
+    function live() {
+        const m = b.metrics.snapshot();
+        return {
+            time: Date.now(),
+            metrics: m,
+            memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() },
+            loadAvg: os.loadavg(),
+            sessions: b.dpSessions.size(),
+            bans: b.lists.blacklistEntries().length,
+            maintenanceMode: Boolean(cfg().maintenanceMode),
+            health: b.health ? b.health.snapshot() : {},
+            workers: b.workers ? b.workers.status() : null,
+            atr: b.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(b.atr.status()) : null,
+            attack: b.attack ? { state: b.attack.status().state, active: b.attack.active(), override: b.attack.status().override, since: b.attack.status().since } : null,
+            recentBlocks: b.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
+                id: d.id,
+                time: d.time,
+                ip: d.ip,
+                host: d.host,
+                path: d.path,
+                reason: d.reason,
+                rule: d.rule,
+            })),
+        };
+    }
+
+    function summary() {
+        return {
+            version: b.version,
+            uptime: Math.floor(process.uptime()),
+            cpus: os.cpus().length,
+            config: b.settings.publicView(),
+            vhosts: b.vhosts.toJSON(),
+            whitelist: cfg().ipWhitelist,
+            posture: posture(),
+            live: live(),
+        };
+    }
+
+    // Security posture checks (v3 feature 18). Each check has a stable id;
+    // the UI maps ids to Turkish text and guidance.
+    function posture() {
+        const c = cfg();
+        const loop = ['127.0.0.1', '::1', 'localhost'].includes(String(c.dashboardHost));
+        const nodeMajor = Number(process.versions.node.split('.')[0]);
+        const isRoot = typeof process.getuid === 'function' ? process.getuid() === 0 : null;
+        const checks = [
+            { id: 'passwordSet', ok: Boolean(c.dashboardPasswordHash), weight: 3 },
+            { id: 'twoFactor', ok: Boolean(c.totpSecret), weight: 2 },
+            { id: 'dashboardLocal', ok: loop, weight: 2 },
+            { id: 'requireCloudflare', ok: c.requireCloudflare !== false, weight: 2 },
+            { id: 'secretsSeparate', ok: !b.settings.secretsInConfigFile(), weight: 2 },
+            { id: 'wafBlocking', ok: c.wafMode === 'block' || c.wafMode === undefined, weight: 1 },
+            { id: 'nonRoot', ok: isRoot === null ? null : !isRoot, weight: 2 },
+            { id: 'nodeSupported', ok: nodeMajor >= 22, weight: 1 },
+            { id: 'accessLogRetention', ok: !c.enableAccessLogs || c.accessLogRetentionDays > 0, weight: 1 },
+        ];
+        const scored = checks.filter((x) => x.ok !== null);
+        const total = scored.reduce((a, x) => a + x.weight, 0);
+        const got = scored.filter((x) => x.ok).reduce((a, x) => a + x.weight, 0);
+        return { score: total ? Math.round((got / total) * 100) : 0, checks };
+    }
+
+    // Webhook and channel URLs can hold secrets in their path: tokens without
+    // admin see only the origin.
+    function redactSettings(s) {
+        const out = { ...s };
+        if (Array.isArray(out.webhooks)) out.webhooks = out.webhooks.map((h) => ({ ...h, url: redactUrl(h.url) }));
+        if (out.notifications && Array.isArray(out.notifications.channels)) out.notifications = { ...out.notifications, channels: out.notifications.channels.map((c) => (c.url ? { ...c, url: redactUrl(c.url) } : c)) };
+        return out;
+    }
+
+    return routes;
+}
+
+module.exports = { createHandlers };

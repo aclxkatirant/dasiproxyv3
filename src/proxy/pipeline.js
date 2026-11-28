@@ -51,7 +51,7 @@ function createPipeline(deps) {
             return done(reject(400, 'ip.invalid'));
         }
         step('ip', 'pass', client.viaCloudflare ? 'cloudflare' : 'direct');
-        let whitelisted = lists.isWhitelisted(ip);
+        const whitelisted = lists.isWhitelisted(ip);
         if (whitelisted) step('whitelist', 'match');
 
         if (!whitelisted && lists.isBlacklisted(ip)) {
@@ -81,14 +81,19 @@ function createPipeline(deps) {
             step('route', 'match');
             return done(reject(404, 'host.unknown'));
         }
+        // A workspace's whitelist lifts only that workspace's own controls
+        // (its bans, its limiter, its rules). The platform's gates (global
+        // limiter, maintenance, quotas, platform rules and built-in packs,
+        // score policy) answer to the platform whitelist alone.
+        let wsWhitelisted = whitelisted;
         if (ws) {
             ctx.ws = ws;
             ctx.workspaceId = ws.id;
             if (!whitelisted && ws.isWhitelisted(ip)) {
-                whitelisted = true;
+                wsWhitelisted = true;
                 step('whitelist', 'match', 'workspace');
             }
-            if (!whitelisted && ws.isBanned(ip)) {
+            if (!wsWhitelisted && ws.isBanned(ip)) {
                 step('blacklist', 'match', 'workspace');
                 return done(reject(403, 'blacklist'));
             }
@@ -101,11 +106,11 @@ function createPipeline(deps) {
                 step('rateLimit', 'match', 'global');
                 return done(reject(429, 'rateLimit'));
             }
-            if (ws.limiter.hit(ip).limited) {
+            if (!wsWhitelisted && ws.limiter.hit(ip).limited) {
                 step('rateLimit', 'match');
                 return done(reject(429, 'rateLimit'));
             }
-            step('rateLimit', 'pass');
+            step('rateLimit', wsWhitelisted ? 'skip' : 'pass');
         } else if (rateLimiter.isLimited(ip)) {
             step('rateLimit', 'match');
             return done(reject(429, 'rateLimit'));
@@ -134,7 +139,7 @@ function createPipeline(deps) {
                 step('workspace', 'match', 'budget');
                 return done(reject(503, 'workspace.busy'));
             }
-            if (!dryRun) ws.recordSample(req, ctx, whitelisted);
+            if (!dryRun) ws.recordSample(req, ctx, wsWhitelisted);
         } else if (recordSample && !dryRun) recordSample(req, ctx, whitelisted);
 
         // Platform rules and built-in packs first, on every host; then the
@@ -142,7 +147,10 @@ function createPipeline(deps) {
         // set of the level it was compiled for.
         const ruleOpts = { whitelisted, dryRun, matched: opts.matched };
         let decision = opts.ruleSet && !ws ? rules.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : rules.evaluate(req, ctx, ruleOpts, step);
-        if (!decision && ws) decision = opts.ruleSet ? ws.ruleEngine.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : ws.ruleEngine.evaluate(req, ctx, ruleOpts, step);
+        if (!decision && ws) {
+            const wsOpts = wsWhitelisted === whitelisted ? ruleOpts : { ...ruleOpts, whitelisted: wsWhitelisted };
+            decision = opts.ruleSet ? ws.ruleEngine.evaluateWith(opts.ruleSet, req, ctx, wsOpts, step) : ws.ruleEngine.evaluate(req, ctx, wsOpts, step);
+        }
         if (decision) return done(decision);
 
         // Threat score policy (whitelisted clients are exempt).
