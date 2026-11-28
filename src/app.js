@@ -17,6 +17,9 @@ const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
+const { createRuleStore } = require('./rules/store');
+const { createRuleEngine } = require('./rules/engine');
+const { normalizeHost } = require('./config/vhosts');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -30,7 +33,7 @@ const { createAuth } = require('./admin/auth');
 const { createAuditLog } = require('./admin/audit');
 const { createDashboardServer } = require('./admin/server');
 const { hashPasswordSync } = require('./admin/password');
-const { t } = require('./i18n');
+const { t, loadLocale } = require('./i18n');
 const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
@@ -211,6 +214,7 @@ function createApp(options = {}) {
         const reloaders = {
             [path.basename(vhostsPath)]: () => vhosts.load(),
             [path.basename(blacklistPath)]: () => banStore.load(),
+            'rules.json': () => ruleStore.load(),
             [path.basename(settings.paths.configPath)]: () => {
                 try {
                     settings.load();
@@ -252,12 +256,25 @@ function createApp(options = {}) {
         onError: (e) => log.error('[dpSession ERROR] save failed:', e.message),
     });
     writers.push(sessionsWriter);
+    // First-seen times for the rule field session.age (memory only; sessions
+    // loaded from disk count from process start).
+    const dpFirstSeen = new Map();
+    const startedAt = Date.now();
+    function getSessionAge(ip, req) {
+        const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
+        const fingerprint = `${ip}|${ua}|${String(req.headers['accept-language'] || 'unknown').slice(0, 128)}`;
+        const seen = dpFirstSeen.get(fingerprint);
+        if (seen) return Math.floor((Date.now() - seen) / 1000);
+        return dpSessions.has(fingerprint) ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+    }
     function getDpSession(ip, req) {
         const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
         const acceptLang = String(req.headers['accept-language'] || 'unknown').slice(0, 128);
         const fingerprint = `${ip}|${ua}|${acceptLang}`;
         const existing = dpSessions.get(fingerprint);
         if (existing) return existing;
+        dpFirstSeen.set(fingerprint, Date.now());
+        if (dpFirstSeen.size > MAX_DP_SESSIONS) dpFirstSeen.delete(dpFirstSeen.keys().next().value);
         if (dpSessions.size >= MAX_DP_SESSIONS) {
             // Drop the oldest 10% (Map keeps insertion order), not everything.
             let n = MAX_DP_SESSIONS / 10;
@@ -322,8 +339,21 @@ function createApp(options = {}) {
     // ---- Proxy server ----
     const decisions = createDecisionLog();
     const botVerifier = options.botVerifier || createVerifier();
-    const pipeline = createPipeline({
+    // ---- Rule engine: built-in packs plus user rules ----
+    const ruleStore = createRuleStore({
+        file: path.join(dataDir, 'rules.json'),
+        historyFile: path.join(dataDir, 'rules-history.json'),
+        log,
+        validateOptions: () => ({ messageKeys: Object.keys(loadLocale('tr').proxy.ruleMessages || {}), normalizeHost }),
+    });
+    ruleStore.load();
+    const ruleEngine = createRuleEngine({
+        getConfig: cfg,
+        getRuleSet: () => ruleStore.get(),
+        vhosts,
         botVerifier,
+        getSessionAge,
+        getScore: options.getScore,
         onHoneypot(ip) {
             const minutes = cfg().honeypotBanMinutes;
             if (minutes > 0) {
@@ -331,6 +361,35 @@ function createApp(options = {}) {
                 if (lists.ban(ip, { source: 'honeypot', reason: 'honeypot', durationMs })) log.warn('[HONEYPOT BAN]', ip, `${minutes} min`);
             }
         },
+        onWafMatch(rule, ctx) {
+            log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
+        },
+        onRuleLog(id, ctx) {
+            logBlock({ reason: `rule.log:${id}` }, ctx);
+        },
+    });
+    timers.push(setInterval(() => ruleEngine.sweep(), 60000));
+
+    // Ring buffer of recent request summaries (no bodies) for rule dry runs.
+    const SAMPLE_MAX = 2000;
+    const samples = new Array(SAMPLE_MAX);
+    let sampleNext = 0;
+    let sampleCount = 0;
+    function recordSample(req, ctx, whitelisted) {
+        samples[sampleNext] = { method: req.method, url: req.url.length > 2048 ? req.url.slice(0, 2048) : req.url, headers: req.headers, client: ctx.client, whitelisted };
+        sampleNext = (sampleNext + 1) % SAMPLE_MAX;
+        if (sampleCount < SAMPLE_MAX) sampleCount++;
+    }
+    // Newest first, at most n.
+    function recentSamples(n) {
+        const out = [];
+        for (let i = 1; i <= Math.min(n, sampleCount); i++) out.push(samples[(sampleNext - i + SAMPLE_MAX) % SAMPLE_MAX]);
+        return out;
+    }
+
+    const pipeline = createPipeline({
+        rules: ruleEngine,
+        recordSample,
         ipResolver,
         lists,
         vhosts,
@@ -340,9 +399,6 @@ function createApp(options = {}) {
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
-        },
-        onWafMatch(rule, ctx) {
-            log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
         },
     });
 
@@ -408,6 +464,15 @@ function createApp(options = {}) {
             return dpSessionApi.handle(req, res, ip);
         }
         if (decision.action === 'reject') return sendRejection(res, decision);
+        // Rule actions: drop closes the socket without an answer; redirect
+        // sends the validated location.
+        if (decision.action === 'drop') return res.socket.destroy();
+        if (decision.action === 'redirect') {
+            res.writeHead(decision.status, { Location: decision.location, 'Cache-Control': 'no-store', 'Content-Length': '0' });
+            return res.end();
+        }
+        const target = ctx.routeOverride || route;
+        const targetHost = ctx.routeOverrideHost || host;
 
         const maxBody = route.options.maxBodyBytes ?? cfg().maxBodyBytes;
         const declared = Number(req.headers['content-length'] || 0);
@@ -419,9 +484,9 @@ function createApp(options = {}) {
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
         // Circuit breaker: a target known to be down fails fast.
-        if (health.isDown(host)) return sendError(res, 502, ctx);
+        if (health.isDown(targetHost)) return sendError(res, 502, ctx);
         proxied = true;
-        forwarder.web(req, res, route, ctx);
+        forwarder.web(req, res, target, ctx);
     });
 
     // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
@@ -457,6 +522,10 @@ function createApp(options = {}) {
         const reject = (status) =>
             socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         if (decision.action === 'reject') return reject(decision.status);
+        if (decision.action === 'drop') return socket.destroy();
+        if (decision.action === 'redirect') {
+            return socket.end(`HTTP/1.1 ${decision.status} ${http.STATUS_CODES[decision.status]}\r\nLocation: ${decision.location}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+        }
         const ip = decision.ctx.ip;
         const open = wsPerIp.get(ip) || 0;
         if (open >= (cfg().maxWebSocketsPerIp || 50)) return reject(429);
@@ -466,8 +535,8 @@ function createApp(options = {}) {
             if (n <= 0) wsPerIp.delete(ip);
             else wsPerIp.set(ip, n);
         });
-        if (health.isDown(decision.ctx.host)) return reject(502);
-        forwarder.ws(req, socket, head, decision.ctx.route, decision.ctx);
+        if (health.isDown(decision.ctx.routeOverrideHost || decision.ctx.host)) return reject(502);
+        forwarder.ws(req, socket, head, decision.ctx.routeOverride || decision.ctx.route, decision.ctx);
     });
 
     // ---- Dashboard ----
@@ -490,6 +559,9 @@ function createApp(options = {}) {
         metrics,
         decisions,
         pipeline,
+        ruleStore,
+        ruleEngine,
+        recentSamples,
         health,
         onVhostRemoved: (domain) => cloudflare.deleteRecords(domain),
         audit,
@@ -573,6 +645,7 @@ function createApp(options = {}) {
         }
         vhosts.load();
         banStore.load();
+        ruleStore.load();
         log.info('[RELOAD] configuration reloaded');
     }
 

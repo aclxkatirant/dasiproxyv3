@@ -42,6 +42,8 @@ const DEFAULTS = {
     honeypotBanMinutes: 60,
     botPolicy: {}, // per category 'allow' | 'block'; unset AI categories follow blockAIBots
     verifySearchBots: true,
+    botRulesEnabled: true,
+    blockedCountries: [],
     ipWhitelist: [],
     serverPublicIp: '',
     serverPublicIpv6: '',
@@ -177,6 +179,11 @@ const WRITABLE = {
         return out;
     },
     verifySearchBots: bool,
+    botRulesEnabled: bool,
+    blockedCountries: list((field, v) => {
+        if (typeof v !== 'string' || !/^[A-Za-z0-9]{2}$/.test(v)) throw new ValidationError(field);
+        return v.toUpperCase();
+    }, 250),
     ipWhitelist: list(ipOrCidrItem),
     rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,

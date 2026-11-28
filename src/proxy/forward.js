@@ -87,6 +87,8 @@ function upstreamHeaders(req, ctx) {
     h.set('x-forwarded-host', req.headers.host);
     h.set('x-request-id', ctx.requestId);
     h.delete('x-real-ip');
+    // Request headers set by rules (names validated by the rule schema).
+    if (ctx.requestHeaderOverrides) for (const [k, v] of ctx.requestHeaderOverrides) h.set(k, v);
     return h;
 }
 
@@ -143,6 +145,8 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
             for (const [k, v] of Object.entries(ctx.responseHeaders || {})) {
                 if (!headers.has(k.toLowerCase())) headers.set(k.toLowerCase(), v);
             }
+            // Response headers set by rules override the upstream's.
+            if (ctx.ruleResponseHeaders) for (const [k, v] of ctx.ruleResponseHeaders) headers.set(k, v);
             res.writeHead(status, upRes.statusMessage, toRaw(headers));
             pipeline(upRes, res, (err) => {
                 if (err && err.code !== 'ERR_STREAM_PREMATURE_CLOSE') log.warn('[PROXY STREAM]', ctx.host, err.code || err.message);

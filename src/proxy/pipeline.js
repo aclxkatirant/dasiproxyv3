@@ -4,71 +4,25 @@
 // so both paths enforce exactly the same rules. Cheapest rejections first;
 // nothing here touches the disk.
 //
+// Fixed checks run first (client IP, whitelist, blacklist, Cloudflare origin,
+// Host, rate limit, global maintenance, route lookup). Everything after the
+// route is known belongs to the rule engine (src/rules): the built-in packs
+// (honeypot, WAF, method, User-Agent, bots, country) and the user's rules, in
+// priority order. Route maintenance is checked last.
+//
 // Every decision carries a trace: the checks that ran, in order, each with
 // a result ('pass', 'match', 'skip', 'monitor'). It answers "why was this
 // request blocked?" in the dashboard. evaluate(req, { dryRun, client }) runs
 // the same checks for the what-if tester without counting toward rate
-// limits or banning anyone.
+// limits or banning anyone; { ruleSet } swaps in a candidate rule set.
 
 const { normalizeHost } = require('../config/vhosts');
-const waf = require('./waf');
-const bots = require('../security/bots');
-
-const DEFAULT_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'];
-const DEFAULT_HONEYPOTS = [
-    '/wp-login.php',
-    '/xmlrpc.php',
-    '/wp-admin/setup-config.php',
-    '/phpmyadmin',
-    '/pma',
-    '/.aws/credentials',
-    '/.git/config',
-    '/.env',
-    '/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php',
-    '/cgi-bin/luci',
-    '/boaform/admin/formLogin',
-];
+const { DEFAULT_METHODS, DEFAULT_HONEYPOTS } = require('../rules/builtin');
 
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
-// Honeypot hits from browsers never ban: a link or <img src=".../wp-login.php">
-// planted elsewhere must not get real visitors banned. Browsers always send
-// Sec-Fetch-Site; scanners and scripts do not. A scanner that fakes the
-// header still gets the 403 and still meets the WAF and rate limit; it only
-// avoids the extra ban, which is the safer side of this trade-off.
-const fromBrowser = (req) => req.headers['sec-fetch-site'] !== undefined;
-
-// Lower-case path without query, for honeypot matching.
-function pathOf(url) {
-    const q = url.indexOf('?');
-    return (q < 0 ? url : url.slice(0, q)).toLowerCase();
-}
-
 function createPipeline(deps) {
-    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, onWafMatch, onHoneypot, botVerifier } = deps;
-
-    let methodsKey = null;
-    let methodsSet = new Set(DEFAULT_METHODS);
-    function globalMethods(config) {
-        const list = Array.isArray(config.allowedMethods) ? config.allowedMethods : DEFAULT_METHODS;
-        const key = list.join(',');
-        if (key !== methodsKey) {
-            methodsKey = key;
-            methodsSet = new Set(list);
-        }
-        return methodsSet;
-    }
-
-    let honeypotSource = null;
-    let honeypotSet = new Set(DEFAULT_HONEYPOTS);
-    function honeypots(config) {
-        const list = Array.isArray(config.honeypotPaths) ? config.honeypotPaths : DEFAULT_HONEYPOTS;
-        if (list !== honeypotSource) {
-            honeypotSource = list;
-            honeypotSet = new Set(list.map((p) => p.toLowerCase()));
-        }
-        return honeypotSet;
-    }
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample } = deps;
 
     function evaluate(req, opts = {}) {
         const dryRun = Boolean(opts.dryRun);
@@ -79,7 +33,7 @@ function createPipeline(deps) {
         const ctx = { client, ip, host: null, route: undefined, trace };
         const step = (check, result, detail) => trace.push(detail === undefined ? { check, result } : { check, result, detail });
         const done = (decision) => {
-            if (decision.action === 'reject' && onBlock && !dryRun) onBlock(decision, ctx, req);
+            if (decision.action !== 'proxy' && onBlock && !dryRun) onBlock(decision, ctx, req);
             decision.ctx = ctx;
             return decision;
         };
@@ -131,77 +85,13 @@ function createPipeline(deps) {
         }
         step('route', 'pass', ctx.route.maintenance ? 'maintenance' : String(ctx.route.port));
 
-        const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false;
-        if (!whitelisted && honeypotOn && honeypots(config).has(pathOf(req.url))) {
-            step('honeypot', 'match', pathOf(req.url));
-            // An admin's browser never trips this (fromBrowser), and admin IPs
-            // belong on the whitelist, which skips the check entirely.
-            if (onHoneypot && !dryRun && !fromBrowser(req)) onHoneypot(ip);
-            return done(reject(403, 'honeypot'));
-        }
-        step('honeypot', honeypotOn ? 'pass' : 'skip');
+        if (recordSample && !dryRun) recordSample(req, ctx, whitelisted);
 
-        const wafMode = config.wafMode || 'block';
-        if (wafMode === 'off') step('waf', 'skip');
-        else {
-            const rule = waf.inspect(req.url);
-            if (rule === 'bad-encoding') {
-                step('waf', 'match', rule);
-                return done(reject(400, 'waf.badEncoding'));
-            }
-            if (rule === 'too-long') {
-                step('waf', 'match', rule);
-                return done(reject(414, 'waf.tooLong'));
-            }
-            if (rule && wafMode === 'block') {
-                step('waf', 'match', rule);
-                return done(reject(403, 'waf.blocked', { rule }));
-            }
-            if (rule) {
-                step('waf', 'monitor', rule);
-                if (onWafMatch && !dryRun) onWafMatch(rule, ctx, req);
-            } else step('waf', 'pass');
-        }
+        const ruleOpts = { whitelisted, dryRun, matched: opts.matched };
+        const decision = opts.ruleSet ? rules.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : rules.evaluate(req, ctx, ruleOpts, step);
+        if (decision) return done(decision);
 
-        // Methods and the minimum User-Agent length are per route, falling back
-        // to the global settings (B11). 405 tells clients which methods work.
-        const methods = ctx.route.methods || globalMethods(config);
-        if (!methods.has(req.method)) {
-            step('method', 'match', req.method);
-            return done(reject(405, 'method.notAllowed', { allow: [...methods].join(', ') }));
-        }
-        step('method', 'pass');
-
-        const ua = req.headers['user-agent'] || '';
-        const minUa = ctx.route.options.minUserAgentLength ?? config.minUserAgentLength ?? 5;
-        if (ua.length < minUa) {
-            step('userAgent', 'match');
-            return done(reject(403, 'ua.missing'));
-        }
-        step('userAgent', 'pass');
-
-        const bot = bots.classify(ua);
-        if (!bot) step('bot', 'pass');
-        else {
-            ctx.bot = bot;
-            const policy = bots.policyFor(config, bot.category);
-            if (policy === 'block') {
-                step('bot', 'match', `${bot.category}:${bot.name}`);
-                return done(reject(403, 'bot.blocked', { rule: bot.category, textKey: 'proxy.aiBlocked' }));
-            }
-            if (bot.category === 'search-engines' && botVerifier && config.verifySearchBots !== false) {
-                // The first request of an unknown crawler IP passes while DNS
-                // is checked in the background; later ones use the result.
-                const verdict = botVerifier.status(ip, bot.name);
-                if (verdict === 'fake') {
-                    step('bot', 'match', `fake:${bot.name}`);
-                    return done(reject(403, 'bot.fake', { rule: bot.name }));
-                }
-                step('bot', 'pass', `${bot.name}:${verdict}`);
-            } else step('bot', 'pass', `${bot.category}:${bot.name}`);
-        }
-
-        if (ctx.route.maintenance) {
+        if ((ctx.routeOverride || ctx.route).maintenance) {
             step('maintenance', 'match', 'route');
             return done(reject(503, 'maintenance.route'));
         }

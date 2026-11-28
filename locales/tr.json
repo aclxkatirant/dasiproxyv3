@@ -20,7 +20,13 @@
         "domainRequired": "Alan adı ve port gerekli.",
         "domainInvalid": "Geçersiz alan adı: {{domain}}",
         "portInvalid": "Port 1-65535 arasında bir sayı ya da \"maintenance\" olmalı.",
-        "domainNotFound": "Alan adı bulunamadı."
+        "domainNotFound": "Alan adı bulunamadı.",
+        "rules": {
+            "invalid": "Kural geçersiz: {{path}} ({{code}})",
+            "notFound": "Kural bulunamadı.",
+            "builtinLocked": "Bu yerleşik kural kapatılamaz.",
+            "versionNotFound": "Bu sürüm geçmişte yok."
+        }
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -39,7 +45,13 @@
     },
     "proxy": {
         "aiBlocked": "Bu sitede yapay zekâ botlarının erişimi dasiiproxy ile engellendi.",
-        "blockedShort": "Erişim engellendi. İstek kimliği: {{requestId}}"
+        "blockedShort": "Erişim engellendi. İstek kimliği: {{requestId}}",
+        "ruleMessages": {
+            "default": "Bu istek site kuralları nedeniyle engellendi.",
+            "region": "Bu içerik bulunduğunuz bölgeden görüntülenemiyor.",
+            "maintenance": "Bu bölüm geçici olarak kapalı. Lütfen daha sonra tekrar deneyin.",
+            "tooMany": "Çok fazla istek gönderdiniz. Lütfen biraz bekleyin."
+        }
     },
     "notify": {
         "alertTitle": "dasiiproxy uyarısı",
