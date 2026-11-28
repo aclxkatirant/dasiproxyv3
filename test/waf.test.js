@@ -46,3 +46,25 @@ test('wafMode monitor lets requests through; off disables checks', async () => {
     }
     await up.close();
 });
+
+test('WAF: traversal in query values, stray % cannot skip the second decode', () => {
+    assert.equal(inspect('/download?file=../../etc/hosts'), 'traversal');
+    assert.equal(inspect('/x?a=1&f=..%2fsecret'), 'traversal');
+    assert.equal(inspect('/x/%252e%252e%252f%25'), 'traversal');
+    assert.equal(inspect('/search?q=100%25'), null);
+});
+
+test('WAF: long hostile URLs are rejected or scanned in linear time', () => {
+    assert.equal(inspect('/' + 'a'.repeat(9000)), 'too-long');
+    const hostile = [
+        '/?q=' + 'select '.repeat(1100),
+        '/?q=<svg' + ' x'.repeat(4000),
+        "/?q='" + ' or 1'.repeat(1600),
+        '/?q=union' + ' '.repeat(8000),
+    ];
+    for (const url of hostile) {
+        const t = process.hrtime.bigint();
+        inspect(url.slice(0, 8192));
+        assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 50, url.slice(0, 20));
+    }
+});

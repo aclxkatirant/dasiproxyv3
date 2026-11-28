@@ -66,6 +66,7 @@ function createPipeline(deps) {
         if (wafMode !== 'off') {
             const rule = waf.inspect(req.url);
             if (rule === 'bad-encoding') return done(reject(400, 'waf.badEncoding'));
+            if (rule === 'too-long') return done(reject(414, 'waf.tooLong'));
             if (rule && wafMode === 'block') return done(reject(403, 'waf.blocked', { rule }));
             if (rule && onWafMatch) onWafMatch(rule, ctx, req);
         }
