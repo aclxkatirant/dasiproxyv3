@@ -128,7 +128,7 @@ function createApp(options = {}) {
             metrics.upstreamError();
             ctx.upstreamFailed = true;
             log.error('[UPSTREAM ERROR]', ctx.host, status, err.code || err.message, ctx.requestId);
-            health.markFailure(ctx.host);
+            health.markFailure(ctx.host, err.code);
         },
     });
 

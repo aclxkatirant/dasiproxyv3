@@ -3,7 +3,10 @@
 // Upstream health (v3 feature 7, P20).
 //   - active: a TCP connect to every route's target every intervalMs
 //     (faster while a target is down, so recovery is noticed quickly);
-//   - passive: connection errors seen while proxying count as failures;
+//   - passive: only connect-level errors (refused, host unreachable) count;
+//     visitors cannot cause those, unlike timeouts or resets on a slow
+//     endpoint. Reaching the threshold triggers an immediate active probe,
+//     and only a failed probe opens the breaker;
 //   - circuit breaker: a target marked down answers 502 at once instead of
 //     making every visitor wait for a connect timeout. The next successful
 //     active check closes the breaker again.
@@ -12,6 +15,7 @@
 const net = require('net');
 
 const FAILS_TO_DOWN = 3;
+const PASSIVE_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH']);
 
 function probe(port, timeoutMs) {
     return new Promise((resolve) => {
@@ -50,10 +54,23 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
         if (onChange && !(previous === 'unknown' && status === 'up')) onChange(host, status);
     }
 
-    function markFailure(host) {
+    // Passive signal from the proxy. Returns without effect for errors a
+    // client could provoke; at the threshold, confirms with a probe.
+    function markFailure(host, code) {
+        if (!PASSIVE_CODES.has(code)) return;
         const e = entry(host);
         e.failures++;
-        if (e.failures >= FAILS_TO_DOWN) set(host, 'down');
+        if (e.failures < FAILS_TO_DOWN || e.status === 'down' || e.probing) return;
+        const route = vhosts.entries().find(([h]) => h === host);
+        if (!route || route[1].maintenance) return;
+        e.probing = true;
+        check(route[1].port, timeoutMs)
+            .then((ok) => {
+                e.lastCheck = now();
+                if (ok) e.failures = 0;
+                else set(host, 'down');
+            })
+            .finally(() => (e.probing = false));
     }
 
     function markSuccess(host) {
@@ -81,8 +98,8 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
                         markSuccess(host);
                     } else {
                         e.latencyMs = null;
-                        e.failures = Math.max(e.failures, FAILS_TO_DOWN - 1);
-                        markFailure(host);
+                        e.failures = FAILS_TO_DOWN;
+                        set(host, 'down');
                     }
                 })
             );
@@ -113,8 +130,8 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
         markFailure,
         markSuccess,
         isDown: (host) => (state.get(host) || {}).status === 'down',
-        snapshot: () => Object.fromEntries([...state].map(([h, e]) => [h, { ...e }])),
+        snapshot: () => Object.fromEntries([...state].map(([h, e]) => [h, { status: e.status, since: e.since, lastCheck: e.lastCheck, failures: e.failures, latencyMs: e.latencyMs }])),
     };
 }
 
-module.exports = { createHealth, probe, FAILS_TO_DOWN };
+module.exports = { createHealth, probe, FAILS_TO_DOWN, PASSIVE_CODES };

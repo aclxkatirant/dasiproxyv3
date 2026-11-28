@@ -23,12 +23,19 @@ test('health: active checks mark down and up; transitions are reported once', as
     assert.deepEqual(changes, ['a.test:down', 'a.test:up']);
 });
 
-test('health: three passive failures open the breaker; a success closes it', () => {
-    const hc = createHealth({ vhosts: fakeVhosts({}), check: async () => true });
-    hc.markFailure('x.test');
-    hc.markFailure('x.test');
+test('health: only refused connects count, and a probe must confirm before the breaker opens', async () => {
+    let alive = true;
+    const hc = createHealth({ vhosts: fakeVhosts({ 'x.test': 1 }), check: async () => alive });
+    for (let i = 0; i < 10; i++) hc.markFailure('x.test', 'ETIMEDOUT'); // client-provokable: ignored
+    for (let i = 0; i < 3; i++) hc.markFailure('x.test', 'ECONNRESET');
+    await new Promise((r) => setTimeout(r, 5));
     assert.equal(hc.isDown('x.test'), false);
-    hc.markFailure('x.test');
+    for (let i = 0; i < 3; i++) hc.markFailure('x.test', 'ECONNREFUSED'); // probe says alive
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(hc.isDown('x.test'), false);
+    alive = false;
+    for (let i = 0; i < 3; i++) hc.markFailure('x.test', 'ECONNREFUSED');
+    await new Promise((r) => setTimeout(r, 5));
     assert.equal(hc.isDown('x.test'), true);
     hc.markSuccess('x.test');
     assert.equal(hc.isDown('x.test'), false);
@@ -56,6 +63,7 @@ test('a dead upstream trips the breaker: later requests fail fast with 502', asy
     const ctx = await startApp({ vhosts: { 'dead.test': String(deadPort), 'ok.test': String(up.port) }, appOptions: { healthChecks: false } });
     try {
         for (let i = 0; i < 3; i++) assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('dead.test') })).status, 502);
+        await new Promise((r) => setTimeout(r, 100)); // confirming probe
         const t0 = Date.now();
         assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('dead.test') })).status, 502);
         assert.ok(Date.now() - t0 < 500);
