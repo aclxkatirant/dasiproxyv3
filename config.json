@@ -25,5 +25,6 @@
     "cfZoneId": "",
     "requireCloudflare": true,
     "trustedProxies": [],
+    "cloudflareTunnelProxies": [],
     "cloudflareIpRefresh": true
 }

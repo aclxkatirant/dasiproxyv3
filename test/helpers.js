@@ -22,9 +22,10 @@ const BASE_CONFIG = {
     enableCloudflare: false,
     cfApiToken: '',
     cfZoneId: '',
-    // Tests reach the proxy from 127.0.0.1, standing in for a trusted
-    // cloudflared/edge hop that forwards CF-Connecting-IP.
-    trustedProxies: ['127.0.0.1'],
+    // Tests reach the proxy from 127.0.0.1, standing in for a local
+    // cloudflared tunnel that forwards CF-Connecting-IP.
+    cloudflareTunnelProxies: ['127.0.0.1'],
+    trustedProxies: [],
     requireCloudflare: true,
 };
 

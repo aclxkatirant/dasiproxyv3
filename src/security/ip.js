@@ -1,8 +1,12 @@
 'use strict';
 
-// Client IP resolution. Forwarding headers (CF-Connecting-IP, X-Forwarded-For)
-// are trusted only when the TCP peer is a Cloudflare edge address or an
-// explicitly configured trusted proxy (e.g. cloudflared on 127.0.0.1).
+// Client IP resolution. Forwarding headers are trusted only from known peers:
+//   - Cloudflare edge address:  CF-Connecting-IP is trusted.
+//   - cloudflareTunnelProxies:  a local cloudflared; CF-Connecting-IP trusted.
+//   - trustedProxies:           a generic proxy (nginx, LB). Only its last
+//     X-Forwarded-For hop is trusted. CF-Connecting-IP is trusted only when
+//     that hop is itself a Cloudflare edge address, because a generic proxy
+//     may pass a client-supplied CF-Connecting-IP through unchanged.
 // Everything else uses the socket address, so headers cannot be spoofed.
 
 const net = require('net');
@@ -72,6 +76,20 @@ function contains(blockList, ip) {
     return Boolean(ip) && blockList.check(ip, ipFamily(ip));
 }
 
+// Rebuilds a BlockList only when the configured entries change.
+function cachedList() {
+    let key = null;
+    let list = new net.BlockList();
+    return (entries) => {
+        const k = entries.join(',');
+        if (k !== key) {
+            key = k;
+            list = buildBlockList(entries).list;
+        }
+        return list;
+    };
+}
+
 function loadCachedRanges(dataDir) {
     try {
         const cached = JSON.parse(fs.readFileSync(path.join(dataDir, 'cloudflare-ips.json'), 'utf8'));
@@ -85,16 +103,16 @@ function loadCachedRanges(dataDir) {
 // Sanity check for a fetched or cached range list: every entry must parse and
 // both families must be present, so a broken response never empties the list.
 function validRanges(r) {
-    return (
+    return Boolean(
         r &&
-        Array.isArray(r.ipv4) &&
-        Array.isArray(r.ipv6) &&
-        r.ipv4.length > 0 &&
-        r.ipv6.length > 0 &&
-        r.ipv4.length < 500 &&
-        r.ipv6.length < 500 &&
-        r.ipv4.every((c) => parseCidr(c)?.family === 'ipv4') &&
-        r.ipv6.every((c) => parseCidr(c)?.family === 'ipv6')
+            Array.isArray(r.ipv4) &&
+            Array.isArray(r.ipv6) &&
+            r.ipv4.length > 0 &&
+            r.ipv6.length > 0 &&
+            r.ipv4.length < 500 &&
+            r.ipv6.length < 500 &&
+            r.ipv4.every((c) => parseCidr(c)?.family === 'ipv4') &&
+            r.ipv6.every((c) => parseCidr(c)?.family === 'ipv6')
     );
 }
 
@@ -123,73 +141,69 @@ async function fetchCloudflareRanges(fetcher = fetchText) {
         fetcher('https://www.cloudflare.com/ips-v4'),
         fetcher('https://www.cloudflare.com/ips-v6'),
     ]);
-    const lines = (t) => t.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const lines = (t) =>
+        t
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
     const ranges = { ipv4: lines(v4), ipv6: lines(v6), fetchedAt: new Date().toISOString() };
     if (!validRanges(ranges)) throw new Error('Cloudflare range list failed validation');
     return ranges;
+}
+
+function headerIp(req, name) {
+    const h = req.headers[name];
+    return canonicalIp(Array.isArray(h) ? h[0] : h);
 }
 
 // getSettings() is read on every call so config reloads apply immediately.
 function createIpResolver({ getSettings, dataDir, log, fetcher } = {}) {
     let cfRanges = (dataDir && loadCachedRanges(dataDir)) || BUNDLED;
     let cfList = buildBlockList([...cfRanges.ipv4, ...cfRanges.ipv6]).list;
-    let trustedKey = null;
-    let trustedList = new net.BlockList();
+    const overrideList = cachedList();
+    const trustedList = cachedList();
+    const tunnelList = cachedList();
 
+    const arr = (v) => (Array.isArray(v) ? v : []);
     function settings() {
         const s = (getSettings && getSettings()) || {};
         return {
             requireCloudflare: s.requireCloudflare !== false,
-            trustedProxies: Array.isArray(s.trustedProxies) ? s.trustedProxies : [],
-            cloudflareRanges: Array.isArray(s.cloudflareRanges) && s.cloudflareRanges.length ? s.cloudflareRanges : null,
+            trustedProxies: arr(s.trustedProxies),
+            tunnelProxies: arr(s.cloudflareTunnelProxies),
+            cloudflareRanges: arr(s.cloudflareRanges).length ? s.cloudflareRanges : null,
         };
     }
 
-    let overrideKey = null;
-    let overrideList = null;
-    function cloudflareList(s) {
-        if (!s.cloudflareRanges) return cfList;
-        const key = s.cloudflareRanges.join(',');
-        if (key !== overrideKey) {
-            overrideKey = key;
-            overrideList = buildBlockList(s.cloudflareRanges).list;
-        }
-        return overrideList;
-    }
-
-    function trusted(s) {
-        const key = s.trustedProxies.join(',');
-        if (key !== trustedKey) {
-            trustedKey = key;
-            trustedList = buildBlockList(s.trustedProxies).list;
-        }
-        return trustedList;
-    }
+    const cloudflareList = (s) => (s.cloudflareRanges ? overrideList(s.cloudflareRanges) : cfList);
 
     function isCloudflareIp(ip) {
         return contains(cloudflareList(settings()), canonicalIp(ip));
     }
 
-    // Returns { ip, peer, viaCloudflare }. ip is always a canonical valid IP
-    // (or null if even the socket address is unusable).
+    // Returns { ip, peer, viaCloudflare }. ip is a canonical valid IP, or null
+    // if even the socket address is unusable.
     function resolve(req) {
         const s = settings();
         const peer = canonicalIp(req.socket && req.socket.remoteAddress);
-        const fromCloudflare = contains(cloudflareList(s), peer);
-        const fromTrusted = !fromCloudflare && contains(trusted(s), peer);
-        if (fromCloudflare || fromTrusted) {
-            const header = req.headers['cf-connecting-ip'];
-            const cfIp = canonicalIp(Array.isArray(header) ? header[0] : header);
+        const cf = cloudflareList(s);
+
+        if (contains(cf, peer) || contains(tunnelList(s.tunnelProxies), peer)) {
+            const cfIp = headerIp(req, 'cf-connecting-ip');
             if (cfIp) return { ip: cfIp, peer, viaCloudflare: true };
-            if (fromTrusted) {
-                // A trusted non-Cloudflare proxy (nginx, load balancer) appends
-                // the client it saw as the last X-Forwarded-For entry.
-                const xff = String(req.headers['x-forwarded-for'] || '').split(',');
-                const last = canonicalIp(xff[xff.length - 1]);
-                if (last) return { ip: last, peer, viaCloudflare: false };
-            }
-            return { ip: peer, peer, viaCloudflare: fromCloudflare };
+            return { ip: peer, peer, viaCloudflare: contains(cf, peer) };
         }
+
+        if (contains(trustedList(s.trustedProxies), peer)) {
+            // The proxy appends the address it saw as the last XFF entry.
+            const xff = String(req.headers['x-forwarded-for'] || '').split(',');
+            const hop = canonicalIp(xff[xff.length - 1]);
+            if (hop && contains(cf, hop)) {
+                return { ip: headerIp(req, 'cf-connecting-ip') || hop, peer, viaCloudflare: true };
+            }
+            if (hop) return { ip: hop, peer, viaCloudflare: false };
+        }
+
         return { ip: peer, peer, viaCloudflare: false };
     }
 
@@ -218,4 +232,12 @@ function createIpResolver({ getSettings, dataDir, log, fetcher } = {}) {
     };
 }
 
-module.exports = { canonicalIp, parseCidr, buildBlockList, contains, createIpResolver, fetchCloudflareRanges, validRanges };
+module.exports = {
+    canonicalIp,
+    parseCidr,
+    buildBlockList,
+    contains,
+    createIpResolver,
+    fetchCloudflareRanges,
+    validRanges,
+};

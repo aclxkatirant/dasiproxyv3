@@ -47,9 +47,22 @@ describe('resolver', () => {
         const r = resolver.resolve(fakeReq('173.245.48.10', { 'cf-connecting-ip': '<script>' }));
         assert.equal(r.ip, '173.245.48.10');
     });
-    test('trusted proxies can forward CF-Connecting-IP; overrides replace the CF list', () => {
+    test('a generic trusted proxy cannot pass a client-supplied CF-Connecting-IP', () => {
+        const r3 = createIpResolver({ getSettings: () => ({ trustedProxies: ['10.0.0.1'] }) });
+        // Client went straight to nginx (last hop is the client) and forged the header.
+        const forged = r3.resolve(
+            fakeReq('10.0.0.1', { 'cf-connecting-ip': '8.8.8.8', 'x-forwarded-for': '203.0.113.9' })
+        );
+        assert.deepEqual(forged, { ip: '203.0.113.9', peer: '10.0.0.1', viaCloudflare: false });
+        // Cloudflare -> nginx: the last hop is a CF edge, so the header is genuine.
+        const real = r3.resolve(
+            fakeReq('10.0.0.1', { 'cf-connecting-ip': '8.8.8.8', 'x-forwarded-for': '1.1.1.1, 173.245.48.7' })
+        );
+        assert.deepEqual(real, { ip: '8.8.8.8', peer: '10.0.0.1', viaCloudflare: true });
+    });
+    test('tunnel proxies forward CF-Connecting-IP; overrides replace the CF list', () => {
         const r2 = createIpResolver({
-            getSettings: () => ({ trustedProxies: ['10.0.0.0/8'], cloudflareRanges: ['192.0.2.0/24'] }),
+            getSettings: () => ({ cloudflareTunnelProxies: ['10.0.0.0/8'], cloudflareRanges: ['192.0.2.0/24'] }),
         });
         assert.equal(r2.resolve(fakeReq('10.1.2.3', { 'cf-connecting-ip': '8.8.8.8' })).ip, '8.8.8.8');
         assert.equal(r2.resolve(fakeReq('192.0.2.9', { 'cf-connecting-ip': '8.8.8.8' })).viaCloudflare, true);
@@ -81,7 +94,7 @@ describe('proxy integration', () => {
         const vhosts = { 'site.test': String(upstream.port) };
         // ctx trusts 127.0.0.1 as a proxy hop; strict trusts nothing local.
         ctx = await startApp({ vhosts, blacklist: ['198.51.100.66'] });
-        strict = await startApp({ vhosts, config: { trustedProxies: [] } });
+        strict = await startApp({ vhosts, config: { cloudflareTunnelProxies: [] } });
     });
     after(async () => {
         await ctx.close();
@@ -108,7 +121,7 @@ describe('proxy integration', () => {
     test('requireCloudflare=false serves direct traffic and ignores forwarded headers', async () => {
         const open = await startApp({
             vhosts: { 'site.test': String(upstream.port) },
-            config: { requireCloudflare: false, trustedProxies: [] },
+            config: { requireCloudflare: false, cloudflareTunnelProxies: [] },
             blacklist: ['127.0.0.1'],
         });
         try {
