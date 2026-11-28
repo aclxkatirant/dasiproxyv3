@@ -386,3 +386,54 @@ test('backup and restore cover every workspace; workspace secrets stay sealed in
     assert.equal(ctx.app.workspaces.ownerOf('a.test'), A.id);
     assert.equal(imp.text.includes(TOKEN.A), false);
 });
+
+test('host checks hold on every way a setting can be written; error pages are allowlisted HTML', async () => {
+    const { staticHtmlOk } = require('../src/workspaces/runtime');
+    const foreign = { statusPage: { enabled: true, host: 'status.b.test', routes: ['b.test'] } };
+    // Config document.
+    const viaDoc = await call(A.owner, 'POST', `${A.base}/config/apply`, { doc: { dasiiproxy: 'workspace-config', settings: foreign } });
+    assert.ok(viaDoc.status >= 400 && viaDoc.status < 500, `config apply took a foreign status host: ${viaDoc.status}`);
+    // Import of an export made elsewhere (here: a hand-made one naming B's host).
+    const { seal } = require('../src/workspaces/export');
+    const forged = seal(JSON.stringify({ settings: foreign, secrets: {}, bans: [], rules: [], routes: {} }), 'correct horse battery staple');
+    const imp = await admin(ctx, 'POST', `${A.base}/import`, { export: forged, passphrase: 'correct horse battery staple' });
+    assert.equal(imp.status, 200);
+    assert.equal(imp.json.restored.settings, 0, 'the import applied a status page on a foreign host');
+    assert.notEqual((A.rt.settings.get().statusPage || {}).host, 'status.b.test');
+    // Straight into the store.
+    assert.throws(() => A.rt.settings.update(foreign), (e) => e.field === 'statusPage.host');
+    assert.throws(() => A.rt.settings.update({ statusPage: { enabled: true, host: 'status.a.test', routes: ['default.test'] } }), (e) => e.field === 'statusPage.routes');
+    // Even a file edited by hand does not get a page served on a host outside the workspace.
+    const file = path.join(A.rt.ctx.dir, 'workspace.json');
+    const keep = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(keep), statusPage: { enabled: true, host: 'status.b.test', routes: ['a.test'] } }));
+    A.rt.settings.load();
+    assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('status.b.test') })).status, 404);
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(keep), statusPage: { enabled: true, host: 'b.test', routes: ['a.test'] } }));
+    A.rt.settings.load();
+    assert.equal(JSON.parse((await request(ctx.ports.proxy, { headers: cfHeaders('b.test') })).text).headers.host, 'b.test', 'a status page took over a route of another workspace');
+    fs.writeFileSync(file, keep);
+    A.rt.settings.load();
+
+    // Error pages: an allowlist of tags and attributes, not a list of bad words.
+    const fine = '<!doctype html><html lang="tr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>x</title><style>body{color:red}</style></head><body><h1 class="a">Hi</h1><p>{{requestId}} 2 > 1</p><br/></body></html>';
+    assert.equal(staticHtmlOk(fine), true);
+    assert.equal(staticHtmlOk('plain text only'), true);
+    const refused = [
+        '<script>x</script>', '<SCRIPT >x</SCRIPT>', '<scr<script>ipt>x', '<img src="x">', '<a href="/x">x</a>', '<meta http-equiv="refresh" content="0;url=https://evil.test">', '<meta content="0;url=x">',
+        '<meta name="referrer" content="unsafe-url">', '<p onclick="x">a</p>', '<p style="background:url(x)">a</p>', '<!-- comment -->', '<svg><circle/></svg>', '<math></math>', '<style>a{background:url(https://e.test/x)}</style>',
+        '<style>@import "x";</style>', '<style>a{color:\\65xpression(1)}</style>', '<p>a < b</p>', '<link rel="stylesheet" href="x">', '<base href="x">', '<form action="x"></form>', '<iframe></iframe>', '<object></object>', '<embed>',
+        '<input value="x">', '<button>x</button>', '<body background="x">', '<p id=x>unquoted</p>', '<div\nonmouseover="1">x</div>', '<p class="a" data-x="1">x</p>', '</p onclick="x">', '<video></video>', '<audio></audio>', '<details open="open">x</details>',
+    ];
+    for (const html of refused) assert.equal(staticHtmlOk(html), false, html);
+    for (const html of refused.slice(0, 8)) assert.equal((await call(A.editor, 'POST', `${A.base}/error-pages`, { code: 404, html })).status, 400, html);
+    // A page file dropped in by hand that fails the check is not served.
+    const dir = path.join(A.rt.ctx.dir, 'error-pages');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '403.html'), '<h1>by hand</h1><script>alert(1)</script>');
+    A.rt.loadFiles();
+    assert.deepEqual((await call(A.viewer, 'GET', `${A.base}/error-pages`)).json.codes, []);
+    assert.equal((await request(ctx.ports.proxy, { path: '/blocked', headers: cfHeaders('a.test') })).text.includes('by hand'), false);
+    fs.rmSync(path.join(dir, '403.html'));
+    A.rt.loadFiles();
+});

@@ -34,6 +34,7 @@ const { createWebhooks } = require('../integrations/webhooks');
 const { createStatusPage } = require('../status/page');
 const path = require('path');
 const { createWorkspaceSettings } = require('./settings');
+const { ValidationError } = require('../config/settings');
 const { DEFAULT_WORKSPACE } = require('./ids');
 const { DEFAULT_QUOTAS } = require('./registry');
 
@@ -46,6 +47,37 @@ const NO_WRITER = { schedule() {}, flush: () => Promise.resolve() };
 // Workspace rule engines compile user rules only, so the configuration they
 // are given never changes (a new object would recompile the set).
 const RULES_ONLY_CONFIG = Object.freeze({});
+
+// Custom error pages are static HTML built from this short list. Anything
+// else (scripts, frames, forms, links, images, event handlers, comments,
+// URL-bearing attributes, meta refresh, CSS that loads something) is refused.
+const PAGE_TAGS = new Set(['html', 'head', 'body', 'title', 'meta', 'style', 'main', 'section', 'header', 'footer', 'div', 'span', 'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'br', 'hr', 'strong', 'em', 'b', 'i', 'small', 'code', 'pre', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'blockquote']);
+const PAGE_ATTRS = new Set(['class', 'id', 'lang', 'dir']);
+const META_NAMES = new Set(['viewport', 'robots', 'color-scheme']);
+const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z][a-zA-Z0-9-]*(?:\s*=\s*(?:"[^"<>]*"|'[^'<>]*'))?)*)\s*\/?>/g;
+const ATTR = /([a-zA-Z][a-zA-Z0-9-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'))?/g;
+function staticHtmlOk(html) {
+    const body = html.replace(/^\s*<!doctype html>/i, '');
+    let ok = true;
+    const rest = body.replace(TAG, (all, slash, rawName, rawAttrs) => {
+        const name = rawName.toLowerCase();
+        if (!PAGE_TAGS.has(name)) ok = false;
+        const attrs = [...String(rawAttrs || '').matchAll(ATTR)].map((m) => [m[1].toLowerCase(), m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : '']);
+        if (slash && attrs.length) ok = false;
+        if (name === 'meta') {
+            // <meta charset> or <meta name="viewport|robots|color-scheme" content>; never http-equiv.
+            const names = attrs.map((a) => a[0]);
+            const named = attrs.find((a) => a[0] === 'name');
+            if (!names.every((n) => ['charset', 'name', 'content'].includes(n)) || (named && !META_NAMES.has(named[1].toLowerCase())) || (names.includes('content') && !named)) ok = false;
+        } else if (!attrs.every((a) => PAGE_ATTRS.has(a[0]))) ok = false;
+        return '';
+    });
+    // Whatever is left is text: no other markup, comment or declaration.
+    if (!ok || rest.includes('<')) return false;
+    // Inline CSS may style the page but not load or run anything.
+    for (const m of body.matchAll(/<style[^>]*>([\s\S]*?)<\/style\s*>/gi)) if (/url\s*\(|@import|expression\s*\(|\\|javascript:|behavior\s*:/i.test(m[1])) return false;
+    return true;
+}
 
 function createWorkspaces({
     repo,
@@ -74,8 +106,19 @@ function createWorkspaces({
         const meta = { status: 'active', quotas: { ...DEFAULT_QUOTAS }, name: '', slug: '', portAllowlist: [] };
         const writers = [];
 
-        const settings = createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecret, getQuotas: () => meta.quotas, log, readOnly: follower });
         const vhosts = createVhostStore({ file: repo.file(ctx, 'routes'), log: quiet });
+        const rt = { id, ctx, meta };
+        // A status page lives on a sub-domain of one of the workspace's own
+        // hosts, lists only its own routes, and its host is nobody's route
+        // or status page. Checked on every write of the setting.
+        const statusHostOk = (host) => vhosts.entries().some(([h]) => host.endsWith(`.${h}`)) && !ownerOf(host) && !statusHostTaken(host, rt) && ((getPlatformConfig().statusPage || {}).host || '') !== host;
+        function guard(clean) {
+            const sp = clean.statusPage;
+            if (!sp) return;
+            if (sp.host && !statusHostOk(sp.host)) throw new ValidationError('statusPage.host');
+            for (const r of Array.isArray(sp.routes) ? sp.routes : []) if (!vhosts.get(typeof r === 'string' ? r : r.domain)) throw new ValidationError('statusPage.routes');
+        }
+        const settings = createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecret, getQuotas: () => meta.quotas, guard, log, readOnly: follower });
         const bans = createBanStore({ file: repo.file(ctx, 'bans'), log, readOnly: follower, now });
         writers.push(bans);
 
@@ -108,7 +151,6 @@ function createWorkspaces({
             }
             return limitOut;
         }
-        const rt = { id, ctx, meta };
         const limiter = createRateLimiter({
             getSettings: limiterSettings,
             now,
@@ -208,7 +250,9 @@ function createWorkspaces({
             errorPages.clear();
             for (const code of ERROR_PAGE_CODES) {
                 try {
-                    errorPages.set(code, splitPage(fs.readFileSync(errorPageFile(code), 'utf8')));
+                    const html = fs.readFileSync(errorPageFile(code), 'utf8');
+                    // A file put there by hand gets the same check as an upload.
+                    if (Buffer.byteLength(html) <= MAX_ERROR_PAGE_BYTES && staticHtmlOk(html)) errorPages.set(code, splitPage(html));
                 } catch {
                     // no custom page for this code
                 }
@@ -256,8 +300,8 @@ function createWorkspaces({
                     errorPages.delete(code);
                     return { ok: true };
                 }
-                // A page is static: no scripts, no handlers, nothing loaded from elsewhere.
-                if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_ERROR_PAGE_BYTES || /<script|<iframe|<object|<embed|<link|<base|<form|\son[a-z]+\s*=|javascript:|(?:src|href|action)\s*=\s*["']?\s*(?:https?:)?\/\//i.test(html)) return { ok: false, error: 'content' };
+                // A page is static HTML from a short allowlist of tags and attributes.
+                if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_ERROR_PAGE_BYTES || !staticHtmlOk(html)) return { ok: false, error: 'content' };
                 repo.ensure(ctx, 'errorPages');
                 fs.writeFileSync(errorPageFile(code), html, { mode: 0o600 });
                 errorPages.set(code, splitPage(html));
@@ -388,6 +432,12 @@ function createWorkspaces({
         index = next;
     }
 
+    // Is this host name taken as a status page host by a workspace other than `except`?
+    function statusHostTaken(host, except) {
+        for (const rt of runtimes.values()) if (rt !== except && rt.settings.get().statusPage && rt.settings.get().statusPage.host === host) return true;
+        return false;
+    }
+
     // Who owns a host: 'default', a workspace id, or null.
     function ownerOf(host) {
         if (!host) return null;
@@ -497,15 +547,14 @@ function createWorkspaces({
             }
         },
         // The status page served on this host name, if a workspace has one.
+        // Checked again here, so a setting that got in another way (a file
+        // edited by hand) cannot put a page on a host outside the workspace.
         statusFor(host) {
-            for (const rt of runtimes.values()) if (rt.statusPage.matches(host)) return rt.statusPage;
+            if (ownerOf(host)) return null;
+            for (const rt of runtimes.values()) if (rt.statusPage.matches(host) && rt.vhosts.entries().some(([h]) => host.endsWith(`.${h}`))) return rt.statusPage;
             return null;
         },
-        // Is this host name taken as a status page host by a workspace other than `except`?
-        statusHostTaken(host, except) {
-            for (const rt of runtimes.values()) if (rt !== except && rt.settings.get().statusPage && rt.settings.get().statusPage.host === host) return true;
-            return false;
-        },
+        statusHostTaken,
         saveStats() {
             for (const rt of runtimes.values()) rt.saveStats();
         },
@@ -515,4 +564,4 @@ function createWorkspaces({
     };
 }
 
-module.exports = { createWorkspaces, SAMPLE_MAX, ERROR_PAGE_CODES };
+module.exports = { createWorkspaces, SAMPLE_MAX, ERROR_PAGE_CODES, staticHtmlOk };

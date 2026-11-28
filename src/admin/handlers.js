@@ -59,13 +59,13 @@ function createHandlers(b, shared) {
     // Applies a settings patch with the caller's role. A workspace store
     // refuses keys above the role and values above the quota.
     function updateSettings(patch, role) {
-        // Extra checks a workspace makes on values that name hosts.
-        if (b.checkSettings) b.checkSettings(patch);
         try {
             return b.settings.update(patch, { role });
         } catch (e) {
             if (e && e.forbidden) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
             if (e && e.quota) throw new HttpError(409, 'workspace.quota', t('errors.workspace_quota'));
+            // Host checks of a workspace (status page) come with their own text.
+            if (e && (e.field === 'statusPage.host' || e.field === 'statusPage.routes') && !b.isDefault) throw new HttpError(400, e.field, t(`errors.${e.field.replace('.', '_')}`));
             throw e;
         }
     }

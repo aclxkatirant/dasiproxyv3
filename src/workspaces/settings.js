@@ -101,7 +101,10 @@ function open(key, name, sealed) {
 
 const last4 = (value) => (String(value).length >= 12 ? String(value).slice(-4) : '');
 
-function createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecret, getQuotas = () => ({}), log, readOnly = false, random }) {
+// guard(cleanPatch): extra checks on values that name hosts (status page);
+// it runs for every writer (API, config document, import) and throws
+// ValidationError.
+function createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecret, getQuotas = () => ({}), guard = null, log, readOnly = false, random }) {
     if (ctx.isDefault) throw new Error('the default workspace uses the platform settings');
     let file = {};
     let sealed = {}; // name -> { v, iv, tag, data, last4, updatedAt }
@@ -190,6 +193,7 @@ function createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecr
                 clean[k] = VALIDATORS[k](k, patch[k]);
             } else throw new ValidationError(String(k).slice(0, 60));
         }
+        if (guard) guard(clean);
         const quotas = getQuotas() || {};
         if (clean.rateLimit && quotas.rateLimitMax > 0 && clean.rateLimit.limit > quotas.rateLimitMax) throw Object.assign(new ValidationError('rateLimit.limit'), { quota: true });
         if (Object.keys(clean).length) {
