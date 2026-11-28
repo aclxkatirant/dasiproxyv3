@@ -23,6 +23,9 @@ Shared state travels over IPC:
 
 Per-worker on purpose (documented limits):
 
+- bans are shared: the supervisor keeps bans of the last 10 minutes and
+  replays them to a new or restarted leader, and a follower re-applies its
+  own bans until the leader's file contains them;
 - the rate limiter, threat score, microcache and dasiiATR counters are per
   worker. With keep-alive a client usually stays on one worker; across
   workers a client can get up to N times the per-IP rate limit, and

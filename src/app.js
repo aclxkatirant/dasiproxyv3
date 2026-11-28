@@ -194,10 +194,25 @@ function createApp(options = {}) {
     const blacklistPath = path.join(dataDir, 'blacklist.json');
     const banStore = createBanStore({ file: blacklistPath, log, readOnly: follower });
     // A follower applies a ban at once and asks the leader to store it.
+    // Until the leader's file shows it, the ban is re-applied after every
+    // reload of blacklist.json (kept for 60 s).
+    const pendingBans = new Map(); // target -> { opts, at }
     function storeBan(target, opts) {
         const entry = banStore.ban(target, opts);
-        if (follower && entry) clusterRole.send({ type: 'ban', target, opts });
+        if (follower && entry) {
+            pendingBans.set(target, { opts, at: Date.now() });
+            clusterRole.send({ type: 'ban', target, opts });
+        }
         return entry;
+    }
+    function reloadBans() {
+        banStore.load();
+        if (!follower) return;
+        const t = Date.now();
+        for (const [target, p] of pendingBans) {
+            if (t - p.at > 60000) pendingBans.delete(target);
+            else if (!banStore.get(target)) banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
+        }
     }
     banStore.load();
     writers.push(banStore);
@@ -272,7 +287,7 @@ function createApp(options = {}) {
     function startWatchers() {
         const reloaders = {
             [path.basename(vhostsPath)]: () => reloadVhosts(),
-            [path.basename(blacklistPath)]: () => banStore.load(),
+            [path.basename(blacklistPath)]: () => reloadBans(),
             'rules.json': () => ruleStore.load(),
             'attack-control.json': () => follower || readAttackControl(),
             [path.basename(settings.paths.configPath)]: () => {
@@ -1019,7 +1034,7 @@ function createApp(options = {}) {
             log.error('[CONFIG ERROR]', e.message);
         }
         reloadVhosts();
-        banStore.load();
+        reloadBans();
         ruleStore.load();
         if (!follower) readAttackControl();
         log.info('[RELOAD] configuration reloaded');

@@ -123,6 +123,45 @@ test('supervisor: rolling restart replaces every slot after its replacement is r
     await sup.stop();
 });
 
+test('supervisor: bans sent while the leader is away are replayed to the new leader with their expiry kept', async () => {
+    const c = fakeCluster();
+    let t = 0;
+    const timers = [];
+    const sup = createSupervisor({ cluster: c, count: 2, log: quiet, now: () => t, setTimer: (fn, ms) => (timers.push({ fn, ms }), { unref() {} }) });
+    await sup.start();
+    const [lead, f2] = c.forks;
+    lead.die(1); // leader crashed
+    f2.say({ type: 'ban', target: '203.0.113.5', opts: { source: 'honeypot', durationMs: 60000 } });
+    t += 5000;
+    timers.at(-1).fn(); // respawn slot 1
+    const newLead = c.forks[2];
+    assert.equal(newLead.env.DASIIPROXY_WORKER_ROLE, 'leader');
+    newLead.say({ type: 'hello', slot: 1 });
+    const replay = newLead.sent.find((m) => m.type === 'ban');
+    assert.equal(replay.target, '203.0.113.5');
+    assert.equal(replay.opts.durationMs, 55000);
+    assert.equal(newLead.sent.at(-1).type, 'hello'); // then it announces its attack state
+    t += 11 * 60 * 1000; // older than the replay window
+    newLead.say({ type: 'hello', slot: 1 });
+    assert.equal(newLead.sent.filter((m) => m.type === 'ban').length, 1);
+    await sup.stop();
+});
+
+test('follower: a reload of blacklist.json does not drop bans the leader has not stored yet', async () => {
+    const up = await startUpstream((req, res) => res.end('ok'));
+    const role = fakeRole('follower', 2);
+    const ctx = await startApp({ config: { honeypotBanMinutes: 30 }, vhosts: { 'a.test': String(up.port) }, appOptions: { healthChecks: false, cluster: role } });
+    try {
+        assert.equal((await request(ctx.ports.proxy, { path: '/wp-login.php', headers: cfHeaders('a.test') })).status, 403);
+        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), '[]'); // the leader's older file
+        ctx.app.reload();
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 403);
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});
+
 test('supervisor: a replacement that never gets ready stops the rolling restart', async () => {
     const c = fakeCluster({ autoReady: false });
     const sup = createSupervisor({ cluster: c, count: 2, log: quiet, readyTimeoutMs: 30 });

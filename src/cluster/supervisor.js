@@ -19,6 +19,12 @@ const FORWARD_TO_LEADER = new Set(['snapshot', 'ban', 'hello']);
 function createSupervisor({ cluster, count, env = {}, log = console, readyTimeoutMs = 15000, stopTimeoutMs = 10000, backoff = { baseMs: 1000, maxMs: 30000, resetAfterMs: 60000 }, now = () => Date.now(), setTimer = setTimeout }) {
     const slots = new Map(); // slot -> { worker, startedAt, delay }
     let lastAttack = null;
+    // Bans of the last BAN_REPLAY_MS, replayed to a leader that says hello
+    // (a new or replaced leader), so none is lost while the leader is down,
+    // starting, or flushing during a restart. ban() never shortens a ban.
+    const recentBans = [];
+    const BAN_REPLAY_MS = 10 * 60 * 1000;
+    const BAN_REPLAY_MAX = 5000;
     let stopping = false;
     let restarting = null;
 
@@ -40,8 +46,10 @@ function createSupervisor({ cluster, count, env = {}, log = console, readyTimeou
         if (!current || current.worker !== worker) {
             if (msg.type !== 'ready') return;
         }
+        if (msg.type === 'hello' && slot === 1) return replayBans(worker);
         if (FORWARD_TO_LEADER.has(msg.type)) {
             if (msg.type === 'hello' && lastAttack) send(worker, lastAttack);
+            if (msg.type === 'ban') rememberBan(msg);
             return send(leader(), msg);
         }
         if (msg.type === 'attack' && slot === 1) {
@@ -50,6 +58,23 @@ function createSupervisor({ cluster, count, env = {}, log = console, readyTimeou
             return;
         }
         if (msg.type === 'rollingRestart' && slot === 1) rollingRestart();
+    }
+
+    function rememberBan(msg) {
+        const t = now();
+        while (recentBans.length && (recentBans.length >= BAN_REPLAY_MAX || t - recentBans[0].at > BAN_REPLAY_MS)) recentBans.shift();
+        recentBans.push({ at: t, msg });
+    }
+    function replayBans(worker) {
+        const t = now();
+        for (const b of recentBans) {
+            if (t - b.at > BAN_REPLAY_MS) continue;
+            const opts = { ...b.msg.opts };
+            // Keep the original expiry: shorten the duration by the time passed.
+            if (Number.isFinite(opts.durationMs)) opts.durationMs = Math.max(1000, opts.durationMs - (t - b.at));
+            send(worker, { ...b.msg, opts });
+        }
+        send(worker, { type: 'hello' });
     }
 
     // Forks a worker for a slot; resolves when it reports ready.
@@ -146,7 +171,7 @@ function createSupervisor({ cluster, count, env = {}, log = console, readyTimeou
                 entry.delay = 0;
                 slots.set(slot, entry);
                 // A new leader announces its attack state; a new follower gets the last one.
-                if (slot === 1) send(entry.worker, { type: 'hello' });
+                if (slot === 1) replayBans(entry.worker);
                 else if (lastAttack) send(entry.worker, lastAttack);
                 await retire(old && old.worker);
             }
