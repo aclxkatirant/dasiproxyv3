@@ -1,0 +1,23 @@
+# STATUS (v3.1 work, branch `v3.1`)
+
+Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
+
+## Done
+
+- S0.1 forbidden header names dropped in `src/proxy/forward.js` + test
+- S0.2 `scripts/test-install.sh` (ubuntu:24.04 container) + CI job
+  `installer-e2e`; fixed `install.sh` aborting without a terminal
+- S0.3 `src/integrations/cloudflare.js` adapter (create/keep/update/delete),
+  mock-server tests in `test/cloudflare.test.js`
+- S0.4 `docs/v3.1-report.md`
+
+## Next
+
+- S1: rule engine core (backend). Start from `src/proxy/pipeline.js`
+  (current checks and decision trace) and `src/stats/decisions.js`.
+
+## Notes
+
+- Config reference lives in `docs/configuration.md` (the plan calls it
+  `docs/config.md`); upgrade guide in `docs/upgrade.md`.
+- No Docker on the dev machine: the installer test runs in CI only.

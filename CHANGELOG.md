@@ -2,6 +2,27 @@
 
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- Upstream or client headers named `__proto__`, `constructor` or `prototype`
+  are never forwarded.
+- `install.sh` no longer aborts without a terminal (Docker, CI, cron): the
+  terminal check now opens `/dev/tty` instead of testing its permissions.
+
+### Changed
+
+- Cloudflare DNS code moved to `src/integrations/cloudflare.js`. Records
+  dasiiproxy created are now updated in place when the server IP changes;
+  records made by hand (or CNAMEs) are reported as foreign and left alone.
+
+### Added
+
+- `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`
+  container and checks owners, modes, the unit file and the running
+  service; runs in CI.
+
 ## 3.0.0 - 2026-11-28
 
 A rewrite-level release: from "a proxy with filters" to a self-hosted

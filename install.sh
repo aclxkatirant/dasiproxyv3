@@ -31,6 +31,9 @@ MIN_NODE_MAJOR=22
 
 say()  { printf '%s\n' "$*"; }
 fail() { printf 'Hata: %s\n' "$*" >&2; exit 1; }
+# True only when a terminal can really be opened. "[ -r /dev/tty ]" is also
+# true without a controlling terminal (Docker, CI, cron), where opening fails.
+has_tty() { ( : < /dev/tty ) 2>/dev/null; }
 
 [ "$(id -u)" -eq 0 ] || fail "bu betik root olarak çalışmalı (sudo bash install.sh)."
 command -v git >/dev/null    || fail "git kurulu değil."
@@ -50,7 +53,7 @@ say "  kaynak:         $REPO ($REF)"
 say "  kod dizini:     $CODE_DIR"
 say "  veri dizini:    $DATA_DIR (korunur, silinmez)"
 say "  servis:         systemd, kullanıcı '$SVC_USER', yalnızca CAP_NET_BIND_SERVICE"
-if [ "${DASIIPROXY_YES:-0}" != 1 ] && [ -r /dev/tty ]; then
+if [ "${DASIIPROXY_YES:-0}" != 1 ] && has_tty; then
     printf 'Devam edilsin mi? (e/H): ' > /dev/tty
     read -r answer < /dev/tty || answer=""
     case "$answer" in e|E|evet|y|Y) ;; *) say "İptal edildi."; exit 0 ;; esac
@@ -149,7 +152,7 @@ systemctl daemon-reload
 
 if [ "$MODE" = install ] || [ "$MODE" = install-fresh ]; then
     say "Yapılandırma sihirbazı başlatılıyor..."
-    if [ -r /dev/tty ]; then
+    if has_tty; then
         run_as_svc env DASIIPROXY_DATA_DIR="$DATA_DIR" node "$CODE_DIR/setup.js" < /dev/tty
     else
         run_as_svc env DASIIPROXY_DATA_DIR="$DATA_DIR" node "$CODE_DIR/setup.js" --non-interactive
