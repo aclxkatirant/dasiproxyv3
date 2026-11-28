@@ -32,7 +32,8 @@ const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const MAX_DP_SESSIONS = 50000;
-const ERROR_CODES = [400, 401, 403, 404, 405, 413, 429, 500, 502, 503, 504, 505];
+const ERROR_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const ERROR_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
 const MAX_FINGERPRINT_PART = 512;
 
 function readJson(file, fallback) {
@@ -109,7 +110,8 @@ function createApp(options = {}) {
             res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
             return res.end(status + ' ' + http.STATUS_CODES[status] + '\nRequest ID: ' + ctx.requestId + '\n');
         }
-        res.writeHead(status, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
+        // Error pages are self-contained: inline CSS, no scripts, no requests.
+        res.writeHead(status, { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': ERROR_PAGE_CSP });
         res.end(renderErrorPage(status, ctx));
     }
 

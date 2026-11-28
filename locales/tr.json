@@ -664,5 +664,91 @@
         "noTty": "Terminal bulunamadı. --non-interactive seçeneğini kullanın.",
         "done": "Kurulum tamamlandı.",
         "failed": "Kurulum sırasında hata: {{error}}"
+    },
+    "errorPages": {
+        "home": "Ana sayfaya dön",
+        "retry": "Tekrar dene",
+        "requestId": "İstek kimliği:",
+        "footer": "dasiiproxy ile korunuyor",
+        "codes": {
+            "400": {
+                "title": "Geçersiz istek",
+                "status": "HATA 400 · OKUNAMAYAN SİNYAL",
+                "headline": "Bu istek anlaşılamadı.",
+                "body": "Tarayıcının gönderdiği istek eksik ya da bozuk görünüyor. Sayfayı yenilemek çoğu zaman yeterli olur."
+            },
+            "401": {
+                "title": "Giriş gerekli",
+                "status": "HATA 401 · KİMLİK GEREKLİ",
+                "headline": "Bu sayfa için giriş yapmanız gerekiyor.",
+                "body": "Oturumunuz kapanmış olabilir. Giriş yaptıktan sonra tekrar deneyin."
+            },
+            "403": {
+                "title": "Erişim engellendi",
+                "status": "HATA 403 · ERİŞİM KAPALI",
+                "headline": "Bu isteğe izin verilmedi.",
+                "body": "Güvenlik kontrolleri bu isteği durdurdu. Bir hata olduğunu düşünüyorsanız site yöneticisine aşağıdaki istek kimliğini iletin."
+            },
+            "404": {
+                "title": "Sayfa bulunamadı",
+                "status": "HATA 404 · SİNYAL KAYBOLDU",
+                "headline": "Bu sayfa menzilin dışına çıktı.",
+                "body": "Bağlantı eski olabilir ya da sayfa taşınmış olabilir. Sitenin geri kalanı çalışıyor."
+            },
+            "405": {
+                "title": "Yönteme izin verilmiyor",
+                "status": "HATA 405 · YANLIŞ KANAL",
+                "headline": "Bu işlem burada yapılamıyor.",
+                "body": "Sayfa bu istek türünü kabul etmiyor. Ana sayfadan devam edebilirsiniz."
+            },
+            "413": {
+                "title": "İstek çok büyük",
+                "status": "HATA 413 · AŞIRI YÜK",
+                "headline": "Gönderilen veri çok büyük.",
+                "body": "Yüklemeye çalıştığınız dosya ya da form izin verilen sınırı aşıyor. Daha küçük bir dosyayla tekrar deneyin."
+            },
+            "414": {
+                "title": "Adres çok uzun",
+                "status": "HATA 414 · AŞIRI UZUN ADRES",
+                "headline": "Bu adres çok uzun.",
+                "body": "Bağlantı izin verilen uzunluğu aşıyor. Ana sayfadan devam edin."
+            },
+            "429": {
+                "title": "Çok fazla istek",
+                "status": "HATA 429 · YOĞUN TRAFİK",
+                "headline": "Biraz yavaşlayalım.",
+                "body": "Kısa sürede çok fazla istek geldi. Bir dakika bekleyip tekrar deneyin."
+            },
+            "500": {
+                "title": "Sunucu hatası",
+                "status": "HATA 500 · CİHAZ ARIZASI",
+                "headline": "Sunucuda beklenmeyen bir sorun oluştu.",
+                "body": "Sorun bizde, sizde değil. Birkaç dakika sonra tekrar deneyin."
+            },
+            "502": {
+                "title": "Hedef sunucuya ulaşılamıyor",
+                "status": "HATA 502 · BAĞLANTI KOPTU",
+                "headline": "Sitenin sunucusu şu an yanıt vermiyor.",
+                "body": "Ağ geçidi çalışıyor ama arkasındaki uygulamaya ulaşamadı. Genellikle kısa sürede düzelir."
+            },
+            "503": {
+                "title": "Bakım çalışması",
+                "status": "HATA 503 · PLANLI BAKIM",
+                "headline": "Kısa bir bakım yapıyoruz.",
+                "body": "Site birazdan yeniden açılacak. Anlayışınız için teşekkürler."
+            },
+            "504": {
+                "title": "Zaman aşımı",
+                "status": "HATA 504 · YANIT GECİKTİ",
+                "headline": "Sunucu zamanında yanıt vermedi.",
+                "body": "İstek çok uzun sürdü ve yarıda kesildi. Biraz sonra tekrar deneyin."
+            },
+            "505": {
+                "title": "Desteklenmeyen sürüm",
+                "status": "HATA 505 · UYUMSUZ PROTOKOL",
+                "headline": "Bu HTTP sürümü desteklenmiyor.",
+                "body": "Tarayıcınızı güncelleyip tekrar deneyin."
+            }
+        }
     }
 }
