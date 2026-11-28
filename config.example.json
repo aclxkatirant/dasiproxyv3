@@ -1,15 +1,18 @@
 {
     "hotDomainDetect": true,
     "enableAccessLogs": true,
+    "accessLogRetentionDays": 14,
     "rateLimit": {
         "limit": 120,
         "window": 60000
     },
+    "rateLimitBanMultiplier": 5,
     "enableDpSessionApi": false,
     "dpSessionApiDomain": "",
     "blockAIBots": false,
     "preferDefaultStaticPages": true,
     "maintenanceMode": false,
+    "wafMode": "block",
     "ipWhitelist": [],
     "serverPublicIp": "",
     "enableCloudflare": false,

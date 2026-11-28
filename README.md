@@ -1,158 +1,113 @@
-# dasiiproxy v2
+# dasiiproxy
 
-node.js ile yazılmış basit bir reverse proxy. aynı sunucuda çalışan birden fazla siteyi (domain başına bir port) tek yerden yönetmek için yapıldı. üstüne rate limit, ip yasaklama, mini firewall ve bir yönetim paneli de ekli.
+A small reverse proxy for sites behind Cloudflare. It maps domains to local
+ports, filters abusive traffic and has a local admin dashboard. One Node.js
+process, no npm dependencies.
 
-cloudflare arkasında çalışacak şekilde tasarlandı. bunu aşağıda ayrıca yazdım, kurmadan önce bir göz at.
+## Features
 
-## ne yapıyor
+- **Virtual hosts:** `example.com -> 127.0.0.1:3000`, per-route options
+  (methods, timeouts, body limit, error pages, X-Frame-Options), maintenance
+  mode per route or global. HTTP and WebSocket.
+- **Trusted client IP:** `CF-Connecting-IP` is only trusted from Cloudflare
+  edge addresses (ranges refreshed daily) or a local `cloudflared`. Direct
+  hits are refused by default (`requireCloudflare`).
+- **Abuse protection:** sliding-window rate limit per IP (IPv6 per /64),
+  escalating temporary bans (10 min, 1 h, 24 h), blacklist with CIDR ranges
+  and expiry, CIDR whitelist, URL WAF with a monitor mode, optional AI
+  crawler blocking (search engines are not blocked).
+- **Dashboard:** bound to `127.0.0.1:8081`. scrypt password, optional TOTP
+  2FA, CSRF protection, strict CSP.
+- **Operations:** atomic state writes, hot reload of config files, `SIGHUP`
+  reload, daily access logs with retention, Discord alerts, optional
+  Cloudflare DNS record creation for new domains.
 
-- gelen isteğe bakıp domaine göre doğru porta yönlendiriyor (`vhosts.json`)
-- websocket (wss) destekliyor
-- `vhosts.json` değişince restart gerekmeden yeni domainleri tanıyor
-- ip başına dakikada 120 istek sınırı var, çok aşırıya kaçan ip otomatik kara listeye giriyor
-- zararlı url'leri (`../`, `.env`, `union select`, `<script>` gibi) engelliyor
-- sadece GET, POST, HEAD ve OPTIONS isteklerine izin veriyor
-- user-agent'ı boş ya da çok kısa olanları engelliyor
-- ip adresi ile direkt erişimi engelliyor
-- güvenlik başlıkları ekliyor (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy`)
-- ai botlarını engelleyebiliyor (istersen açıyorsun)
-- arkadaki site kapalıysa ya da hata verirse hazır hata sayfalarını gösteriyor (`staticPages/`)
-- site çökünce discord'a bildirim atabiliyor
-- istersen erişim loglarını gün gün dosyaya yazıyor
-- web üzerinden yönetim paneli var
+## Install
 
-## başlamadan önce
+Linux (systemd, runs as an unprivileged `dasiiproxy` user):
 
-- node.js lazım (18 ya da üstü olsun)
-- sunucuda 80 ve 8081 portları boş olmalı
-- **siteler cloudflare üzerinden gelmeli.** proxy, `cf-ray` başlığı olmayan her isteği 403 ile reddediyor. yani cloudflare'siz direkt denersen hiçbir şey açılmaz.
-
-## kurulum
-
-### linux
-
-terminali açıp şunu çalıştır:
-
-```bash
-curl -sL https://raw.githubusercontent.com/d4s1337/dasiproxy/main/install.sh | bash
+```sh
+curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/install.sh
+less install.sh            # read it first
+sudo bash install.sh
 ```
 
-script sırayla node.js kontrolü yapıyor, pm2 yoksa kuruyor, projeyi `/opt/dasiiproxy` klasörüne indiriyor, `npm install` yapıyor, ayar sihirbazını çalıştırıyor ve pm2 ile başlatıyor.
+Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
+Re-running the script updates the install; a failed start rolls back. Pin a
+release with `DASIIPROXY_REF=<tag>`.
 
-dikkat: o klasör zaten varsa içini silip baştan kuruyor.
+Windows (PM2): run `install.ps1` from an elevated PowerShell.
 
-### windows
+Manual:
 
-powershell'i **yönetici olarak** aç ve şunu gir:
-
-```powershell
-powershell -c "irm https://raw.githubusercontent.com/d4s1337/dasiproxy/main/install.ps1 | iex"
-```
-
-aynı adımları yapıyor, tek fark `C:\dasiiproxy` klasörüne kuruyor.
-
-### elle kurulum
-
-script kullanmak istemezsen:
-
-```bash
-git clone https://github.com/mcnkc/dasiproxy
-cd dasiproxy
-npm install
-node setup.js
+```sh
+node setup.js              # interactive wizard: password, options
 node server.js
 ```
 
-`setup.js` sana birkaç soru soruyor (loglar, ai botları, dashboard şifresi, whitelist, discord webhook gibi) ve cevaplara göre `config.json` dosyasını hazırlıyor. sonradan istersen dosyayı elle de düzenleyebilirsin.
+Requires Node.js 22 or newer.
 
-## domain ekleme
+## Dashboard access
 
-iki yolu var.
+The dashboard listens on `127.0.0.1` only. From your machine:
 
-**1. dosyadan:** `vhosts.json` içine domain ve port yaz:
-
-```json
-{
-    "site1.com": "3000",
-    "site2.com": "3001"
-}
+```sh
+ssh -L 8081:127.0.0.1:8081 user@server
+# then open http://127.0.0.1:8081
 ```
 
-`hotDomainDetect` açıksa kaydedince hemen geçerli oluyor, restart gerekmiyor.
+Change the password with `node bin/dasiiproxy.js set-password`.
 
-**2. panelden:** "ağ & rotalar" sekmesinden domain ve port girip ekleyebilirsin.
+## Files
 
-bir domaine port yerine `maintenance` yazarsan o site bakım sayfası gösterir.
+All state lives in the data directory (`DASIIPROXY_DATA_DIR`, default: the
+code directory).
 
-cloudflare entegrasyonunu açtıysan (aşağıda anlattım) panelden domain eklediğinde dns kaydı da otomatik oluşuyor.
+| File | Content |
+| --- | --- |
+| `config.json` | Settings (no secrets). See `config.example.json`. |
+| `secrets.json` | Password hash, TOTP secret, API tokens (mode 0600). |
+| `vhosts.json` | `{"example.com": "3000"}` or `{"example.com": {"port": 3000, "timeoutMs": 30000}}`. `"maintenance"` serves a 503. |
+| `blacklist.json` | Bans: `[{"target": "1.2.3.0/24", "reason": "...", "expiresAt": null}]`. A plain IP list also works. |
+| `logs/access-YYYY-MM-DD.log` | Access log, if enabled. |
 
-## yönetim paneli
+Secrets can also come from the environment: `DASIIPROXY_DPSESSION_API_KEY`,
+`DASIIPROXY_CF_API_TOKEN`, `DASIIPROXY_DISCORD_WEBHOOK`. Ports:
+`DASIIPROXY_PROXY_PORT`, `DASIIPROXY_PROXY_HOST`, `DASIIPROXY_DASHBOARD_PORT`,
+`DASIIPROXY_DASHBOARD_HOST`.
 
-adres: `http://sunucu-ip:8081`
+## Main settings
 
-giriş için `config.json` içindeki `dashboardPassword` şifresi lazım. kurulumda sihirbaz bunu soruyor. boş bırakırsan giriş yapılamaz, o yüzden mutlaka bir şifre belirle.
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `requireCloudflare` | `true` | Refuse requests that did not come through Cloudflare. |
+| `cloudflareTunnelProxies` | `[]` | Addresses of a local `cloudflared` (e.g. `127.0.0.1`). |
+| `trustedProxies` | `[]` | Other proxies in front (nginx, load balancer). |
+| `rateLimit` | `{limit: 120, window: 60000}` | Requests per window (ms) per client. |
+| `rateLimitBanMultiplier` | `5` | Ban a client above `limit x multiplier`. `0` disables auto-bans. |
+| `ipWhitelist` | `[]` | IPs or CIDR ranges that skip blacklist and rate limit. |
+| `wafMode` | `block` | `block`, `monitor` (log only) or `off`. |
+| `blockAIBots` | `false` | Block AI crawlers (GPTBot, ClaudeBot, CCBot, ...). |
+| `hotDomainDetect` | `true` | Reload files when they change on disk. |
+| `enableAccessLogs` | `true` | Write access logs. |
+| `accessLogRetentionDays` | `14` | Delete older access logs. `0` keeps all. |
+| `maxBodyBytes` | `104857600` | Request body limit (per route too). |
+| `maintenanceMode` | `false` | Global 503 except for whitelisted IPs. |
 
-panelde şu sekmeler var:
+Reload after editing files by hand: `sudo systemctl reload dasiiproxy`.
 
-- genel bakış (uptime, ram, cpu, toplam istek, ortalama yanıt süresi, engellenen ai botu sayısı)
-- ağ & rotalar (domain ekleme / silme)
-- güvenlik & özellikler (kara liste, whitelist)
-- sessions & api (ziyaretçi sessionları, ip banlama / ban kaldırma)
-- sistem logları
-- yapılandırma (ayarları panelden değiştirme)
+## Security
 
-## ayarlar (config.json)
+See [docs/security.md](docs/security.md) for the trust model and a
+hardening checklist.
 
-| ayar | ne işe yarıyor |
-|---|---|
-| `hotDomainDetect` | `vhosts.json`, `blacklist.json` ve `config.json` değişince restartsız yükler |
-| `enableAccessLogs` | erişim loglarını `logs/access-YYYY-AA-GG.log` dosyasına yazar |
-| `dashboardPassword` | panel şifresi |
-| `blockAIBots` | ai botlarını engeller (aşağıdaki nota bak) |
-| `preferDefaultStaticPages` | açıksa hata durumlarında kendi `staticPages` sayfalarını gösterir, kapalıysa arkadaki sitenin kendi hata sayfası geçer |
-| `maintenanceMode` | açıkken whitelist dışındaki herkes 503 görür |
-| `ipWhitelist` | rate limit, kara liste ve bakım modundan muaf ip'ler |
-| `discordWebhook` | site çökünce uyarı atılacak webhook (aynı domain için 5 dakikada bir) |
-| `serverPublicIp` | sunucunun public ip'si, boşsa açılışta kendisi buluyor |
-| `enableCloudflare` | açıksa panelden eklenen domain için cloudflare'de dns kaydı oluşturur |
-| `cfApiToken`, `cfZoneId` | cloudflare api bilgilerin |
-| `enableDpSessionApi` | session ban api'sini açar |
-| `dpSessionApiDomain`, `dpSessionApiKey` | api'nin çalışacağı domain ve yetki anahtarı |
-| `enablePriorityByTraffic` | öncelikli site sistemi (aşağıdaki nota bak) |
+## Development
 
-## session sistemi
-
-her ziyaretçiye ip, user-agent ve dil bilgisinden bir parmak izi çıkarıp ona özel bir session id (uuid) veriyor. erişim loglarında bu id yazıyor, böylece bir kullanıcının hareketlerini takip edip tek seferde banlayabiliyorsun. kayıtlar `dpsessions.json` dosyasında tutuluyor.
-
-`enableDpSessionApi` açıksa, ayarladığın domain üzerinden panele girmeden de ban atabilirsin:
-
+```sh
+npm test        # node:test, no dependencies
+npm run bench   # local load test, see bench/RESULTS.md
 ```
-/dpsession/api/?ban=SESSION_ID&auth=API_KEY
-/dpsession/api/?unban=SESSION_ID&auth=API_KEY
-```
 
-## dosyalar
-
-- `server.js`: proxy ve panel api'si burada
-- `setup.js`: ilk kurulum sihirbazı
-- `config.json`: ayarlar
-- `vhosts.json`: domain ve port listesi
-- `blacklist.json`: yasaklı ip'ler
-- `dpsessions.json`: ziyaretçi sessionları
-- `visit_stats.json`, `priority_sites.json`: ziyaret sayıları ve öncelikli site listesi
-- `dashboard.html`: yönetim paneli
-- `staticPages/`: 400, 401, 403, 404, 429, 500, 502, 503, 504 ve 505 hata sayfaları
-- `install.sh`, `install.ps1`: linux ve windows kurulum scriptleri
-
-## bilmen gerekenler
-
-- **ai bot engeli geniş tutulmuş.** `blockAIBots` açılınca claude, gptbot, perplexity gibilerin yanında googlebot ve bingbot da engelleniyor. yani arama motorları da siteni göremez. seo önemliyse kapalı bırak.
-- **PUT, DELETE, PATCH çalışmaz.** sadece GET, POST, HEAD ve OPTIONS geçiyor. bu metotları kullanan bir api'n varsa proxy engeller.
-- **iframe içinde açılmaz.** `X-Frame-Options: DENY` ekleniyor.
-- **öncelikli site sistemi şu an tam çalışmıyor.** ziyaret sayıları tutuluyor ama yoğun trafik algılama ve aylık değerlendirme kısmı koda bağlı değil, o yüzden `enablePriorityByTraffic` pratikte bir şey değiştirmiyor.
-- **rate limit sabit.** `config.json` içindeki `rateLimit` ayarı koda bağlı değil, limit 120 istek / dakika olarak `server.js` içinde yazılı. bir ip dakikada 600 isteği geçerse otomatik kara listeye giriyor.
-- **panel http üzerinden açılıyor.** 8081 portu şifreli ama https yok. panele sadece güvendiğin bir ağdan gir ya da portu güvenlik duvarından kısıtla.
-
-## lisans
+## License
 
 Apache-2.0
