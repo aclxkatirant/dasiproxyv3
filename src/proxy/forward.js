@@ -40,12 +40,15 @@ function connectionTokens(headers) {
 // Header names come from the network, so they are kept in a Map (never as
 // object properties) and handed to node:http as a flat [name, value, ...]
 // array, the format of message.rawHeaders.
+// RFC 9110 field-name token; anything else is dropped, never forwarded.
+const FIELD_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
 function stripHopByHop(headers) {
     const out = new Map();
     const extra = new Set(connectionTokens(headers));
     for (const [k, v] of Object.entries(headers)) {
         const key = k.toLowerCase();
-        if (HOP_BY_HOP.has(key) || extra.has(key)) continue;
+        if (!FIELD_NAME.test(key) || HOP_BY_HOP.has(key) || extra.has(key)) continue;
         out.set(key, v);
     }
     return out;
