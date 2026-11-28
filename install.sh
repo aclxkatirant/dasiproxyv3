@@ -11,8 +11,11 @@
 #   DASIIPROXY_COMMIT   expected full commit hash; the install aborts if HEAD differs
 #   DASIIPROXY_YES=1    do not ask for confirmation
 #
-# Layout: code in /opt/dasiiproxy, data in /var/lib/dasiiproxy (never deleted),
+# Layout: code in /opt/dasiiproxy (owned by root, read-only for the service),
+# data in /var/lib/dasiiproxy (owned by the service user, never deleted),
 # backups in /var/backups/dasiiproxy. Runs as the "dasiiproxy" system user.
+# Root never writes into the data dir or follows links the service user
+# could have planted; those writes run as the service user.
 # Messages are Turkish (user-facing); comments are English.
 
 set -euo pipefail
@@ -63,11 +66,18 @@ install -d -m 0700 -o root -g root "$BACKUP_DIR"
 run_as_svc() { runuser -u "$SVC_USER" -- "$@"; }
 
 checkout() {
-    run_as_svc git -C "$CODE_DIR" fetch --quiet --tags origin
-    run_as_svc git -C "$CODE_DIR" checkout --quiet --force "$1"
+    git -C "$CODE_DIR" fetch --quiet --tags origin
+    git -C "$CODE_DIR" checkout --quiet --force "$1"
     if git -C "$CODE_DIR" show-ref --verify --quiet "refs/remotes/origin/$1"; then
-        run_as_svc git -C "$CODE_DIR" reset --quiet --hard "origin/$1"
+        git -C "$CODE_DIR" reset --quiet --hard "origin/$1"
     fi
+}
+
+# npm runs as root inside the root-owned code dir; --ignore-scripts so no
+# package can run install hooks with root rights.
+npm_install() {
+    (cd "$CODE_DIR" && HOME=/root npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null)
+    chmod -R go-w "$CODE_DIR"
 }
 
 verify_commit() {
@@ -80,11 +90,12 @@ verify_commit() {
 
 PREV_COMMIT=""
 if [ "$MODE" = install ]; then
-    install -d -m 0755 -o "$SVC_USER" -g "$SVC_USER" "$CODE_DIR"
     say "Depo indiriliyor..."
-    run_as_svc git clone --quiet "$REPO" "$CODE_DIR"
+    git clone --quiet "$REPO" "$CODE_DIR"
     checkout "$REF"
 else
+    # Earlier installs may have given the code dir to the service user.
+    chown -R --no-dereference root:root "$CODE_DIR"
     PREV_COMMIT="$(git -C "$CODE_DIR" rev-parse HEAD)"
     STAMP="$(date +%Y%m%d-%H%M%S)"
     say "Veriler yedekleniyor: $BACKUP_DIR/data-$STAMP.tar.gz"
@@ -96,21 +107,25 @@ fi
 verify_commit
 
 # v2 kept state next to the code; move it into the data dir once.
+# The copy runs as the service user, so root never writes through a link.
 for f in config.json secrets.json vhosts.json blacklist.json dpsessions.json visit_stats.json priority_sites.json; do
-    if [ -f "$CODE_DIR/$f" ] && [ ! -f "$DATA_DIR/$f" ]; then
-        mv "$CODE_DIR/$f" "$DATA_DIR/$f"
-        chown "$SVC_USER:$SVC_USER" "$DATA_DIR/$f"
-        chmod 0600 "$DATA_DIR/$f"
+    src="$CODE_DIR/$f"
+    [ -L "$src" ] && continue
+    if [ -f "$src" ] && [ ! -e "$DATA_DIR/$f" ] && [ ! -L "$DATA_DIR/$f" ]; then
+        chmod 0644 "$src"
+        run_as_svc sh -c 'umask 077 && cp -- "$1" "$2"' sh "$src" "$DATA_DIR/$f"
+        rm -f -- "$src"
     fi
 done
-if [ ! -f "$DATA_DIR/config.json" ]; then
-    install -m 0600 -o "$SVC_USER" -g "$SVC_USER" "$CODE_DIR/config.example.json" "$DATA_DIR/config.json"
+if [ ! -e "$DATA_DIR/config.json" ]; then
+    run_as_svc sh -c 'umask 077 && cp -- "$1" "$2"' sh "$CODE_DIR/config.example.json" "$DATA_DIR/config.json"
 fi
 
 say "Bağımlılıklar yükleniyor (npm ci --omit=dev)..."
-run_as_svc env HOME="$DATA_DIR" npm ci --omit=dev --no-audit --no-fund --prefix "$CODE_DIR" >/dev/null
+npm_install
 
-install -m 0644 "$CODE_DIR/deploy/dasiiproxy.service" "$UNIT"
+# The unit comes from the root-owned checkout of the verified commit.
+install -m 0644 -o root -g root "$CODE_DIR/deploy/dasiiproxy.service" "$UNIT"
 systemctl daemon-reload
 
 if [ "$MODE" = install ]; then
@@ -136,8 +151,8 @@ sleep 3
 if ! systemctl is-active --quiet dasiiproxy; then
     if [ -n "$PREV_COMMIT" ]; then
         say "Yeni sürüm başlamadı; önceki sürüme ($PREV_COMMIT) geri dönülüyor..."
-        run_as_svc git -C "$CODE_DIR" checkout --quiet --force "$PREV_COMMIT"
-        run_as_svc env HOME="$DATA_DIR" npm ci --omit=dev --no-audit --no-fund --prefix "$CODE_DIR" >/dev/null
+        git -C "$CODE_DIR" checkout --quiet --force "$PREV_COMMIT"
+        npm_install
         systemctl restart dasiiproxy
         sleep 3
         systemctl is-active --quiet dasiiproxy && fail "güncelleme geri alındı; ayrıntı: journalctl -u dasiiproxy"

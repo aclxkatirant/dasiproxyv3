@@ -59,6 +59,9 @@ if ($mode -eq 'install') {
     Write-Host "Veriler yedekleniyor: $zip" -ForegroundColor Cyan
     Compress-Archive -Path (Join-Path $DataDir '*') -DestinationPath $zip -Force -ErrorAction SilentlyContinue
 }
+# Only Administrators and SYSTEM may change the code; users can read/run it.
+icacls $CodeDir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" /T /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { Fail "$CodeDir izinleri ayarlanamadı." }
 Invoke-Checked git @('-C', $CodeDir, 'fetch', '--quiet', '--tags', 'origin')
 Invoke-Checked git @('-C', $CodeDir, 'checkout', '--quiet', '--force', $Ref)
 git -C $CodeDir show-ref --verify --quiet "refs/remotes/origin/$Ref"
@@ -80,7 +83,7 @@ if (-not (Test-Path (Join-Path $DataDir 'config.json'))) {
 
 Write-Host 'Bağımlılıklar yükleniyor (npm ci --omit=dev)...' -ForegroundColor Cyan
 Push-Location $CodeDir
-try { Invoke-Checked npm @('ci', '--omit=dev', '--no-audit', '--no-fund') } finally { Pop-Location }
+try { Invoke-Checked npm @('ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund') } finally { Pop-Location }
 
 $env:DASIIPROXY_DATA_DIR = $DataDir
 if ($mode -eq 'install') {
@@ -107,7 +110,7 @@ if ($status -ne 'online') {
         Write-Host "Yeni sürüm başlamadı; önceki sürüme ($prevCommit) geri dönülüyor..." -ForegroundColor Yellow
         Invoke-Checked git @('-C', $CodeDir, 'checkout', '--quiet', '--force', $prevCommit)
         Push-Location $CodeDir
-        try { Invoke-Checked npm @('ci', '--omit=dev', '--no-audit', '--no-fund') } finally { Pop-Location }
+        try { Invoke-Checked npm @('ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund') } finally { Pop-Location }
         pm2 restart dasiiproxy --update-env | Out-Null
     }
     Fail 'servis başlatılamadı; ayrıntı: pm2 logs dasiiproxy'
