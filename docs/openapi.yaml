@@ -237,6 +237,14 @@ paths:
   /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
   /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
   /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/v1/attack:
+    get:
+      summary: Attack mode status (state, override, reasons, baseline, effects, recent transitions)
+      responses: { '200': { description: '{ state: normal|elevated|attack|recovering, active, since, override, auto, reasons, baseline, effects, history }' } }
+    post:
+      summary: Manual control; on forces attack, off forces normal, auto returns to automatic detection
+      requestBody: { content: { application/json: { schema: { type: object, properties: { mode: { type: string, enum: [on, off, auto] } } } } } }
+      responses: { '200': { description: status }, '400': { description: attack.mode } }
   /api/v1/score:
     get:
       summary: Threat score of a client (and optionally a session) with its top signals

@@ -260,4 +260,18 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
     return report;
 }
 
-module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, STATE_FILES };
+// ---- attack mode control ----
+// The running server owns the state machine; the CLI asks for a change by
+// writing attack-control.json (picked up by hot reload or SIGHUP) and reads
+// the state the server writes to attack-state.json.
+function attackRequest(dataDir, mode) {
+    if (!['on', 'off', 'auto'].includes(mode)) return false;
+    writeFileAtomicSync(path.join(dataDir, 'attack-control.json'), JSON.stringify({ mode, at: new Date().toISOString() }), { mode: 0o600 });
+    return true;
+}
+function attackStatus(dataDir) {
+    const st = readJsonFile(path.join(dataDir, 'attack-state.json'));
+    return st && typeof st === 'object' ? st : null;
+}
+
+module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, STATE_FILES };

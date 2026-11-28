@@ -11,6 +11,7 @@
 //   dasiiproxy backup [--out FILE] [--passphrase-stdin]
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
+//   dasiiproxy attack on|off|auto|status
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
 
 const path = require('path');
@@ -149,6 +150,21 @@ async function main(argv) {
             out(t(key));
             return 1;
         }
+    }
+    if (cmd === 'attack') {
+        const [sub] = positional(args);
+        if (sub === 'status' || sub === undefined) {
+            const st = cmds.attackStatus(dataDir);
+            const state = st && ['normal', 'elevated', 'attack', 'recovering'].includes(st.state) ? st.state : 'unknown';
+            out(t('cli.attackStatus', { state: t(`cli.attackStates.${state}`), override: st && st.override ? t('cli.attackOverride', { mode: st.override }) : '', since: st && st.since ? new Date(st.since).toISOString() : '-' }));
+            return 0;
+        }
+        if (!cmds.attackRequest(dataDir, sub)) {
+            out(t('cli.attackUsage'));
+            return 1;
+        }
+        out(t('cli.attackRequested', { mode: sub }));
+        return 0;
     }
     if (cmd === 'migrate') {
         const dryRun = args.includes('--dry-run');

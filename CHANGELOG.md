@@ -38,6 +38,15 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   (warn, stricter rate limit, escalating temporary bans); score drawer on
   Oturumlar and Yasaklar; `dasii_threat_score_*` metrics. See
   `docs/scoring.md`.
+- Automatic attack mode ("Saldırı Modu", detection off by default): state
+  machine normal, elevated, attack, recovering with EWMA baselines,
+  hysteresis and minimum durations; while active: stricter per-client
+  limit, strict bot policy, lower score thresholds, no keep-alive for
+  direct clients, banned clients dropped, optional Cloudflare "Under
+  Attack" level that is always restored afterwards (retried until it
+  works); manual control in the dashboard, API and `dasiiproxy attack
+  on|off|auto|status`; Discord alerts with peak stats; banner and timeline
+  in the dashboard. See `docs/attack-mode.md`.
 - Settings `blockedCountries` (country pack, off by default) and
   `botRulesEnabled`.
 - `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`

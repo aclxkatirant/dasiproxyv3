@@ -958,6 +958,52 @@
             ])
         );
 
+        // Attack mode (Saldiri Modu)
+        const attackBox = h('div', {}, [skeleton(3)]);
+        root.append(sectionHead(t('ui.attack.title')), panel(null, 'ui.attack.desc', [attackBox]));
+        function drawAttack(st) {
+            clear(attackBox);
+            const kind = st.state === 'attack' ? 'alert' : st.state === 'normal' ? 'ok' : 'warn';
+            attackBox.append(
+                h('div', { class: 'chips' }, [chip(t(`ui.attack.states.${st.state}`), kind), st.override ? chip(t('ui.attack.override', { mode: st.override }), 'plain') : null]),
+                h('p', { class: 'small muted', text: t('ui.attack.since', { when: when(st.since) }) })
+            );
+            const start = h('button', { class: 'btn btn--danger btn--compact', text: t('ui.attack.start'), attrs: { type: 'button', disabled: st.override === 'on' } });
+            const stop = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.attack.stop'), attrs: { type: 'button', disabled: st.override === 'off' } });
+            const auto = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.attack.release'), attrs: { type: 'button', disabled: !st.override } });
+            const set = async (mode) => {
+                try {
+                    drawAttack(await api('POST', '/api/v1/attack', { mode }));
+                    toast(t('ui.common.saved'));
+                } catch (e) {
+                    fail(e);
+                }
+            };
+            start.addEventListener('click', async () => {
+                if (await confirmDialog({ title: t('ui.attack.startTitle'), body: t('ui.attack.startBody'), confirm: t('ui.attack.start') })) set('on');
+            });
+            stop.addEventListener('click', () => set('off'));
+            auto.addEventListener('click', () => set('auto'));
+            attackBox.append(
+                h('div', { class: 'form-actions' }, [start, stop, auto]),
+                toggle({ labelKey: 'ui.attack.auto', hintKey: 'ui.attack.autoHint', checked: st.auto, onChange: (v) => saveConfig({ attackMode: { ...(state.config.attackMode || {}), enabled: v } }) }),
+                h('h3', { class: 'small', text: st.state === 'attack' || st.state === 'recovering' ? t('ui.attack.effectsTitle') : t('ui.attack.effectsInactive') })
+            );
+            const fx = h('ul', { class: 'list' });
+            for (const [k, v] of Object.entries(st.effects)) {
+                if (v === false || (typeof v === 'number' && v >= 1)) continue;
+                fx.append(h('li', { text: t(`ui.attack.effects.${k}`, { v: typeof v === 'number' ? num(v, 2) : '' }) }));
+            }
+            attackBox.append(fx, h('h3', { class: 'small', text: t('ui.attack.timeline') }));
+            if (!st.history.length) attackBox.append(h('p', { class: 'small muted', text: t('ui.attack.timelineEmpty') }));
+            const tl = h('ol', { class: 'list' });
+            for (const e of st.history.slice(0, 10)) {
+                tl.append(h('li', {}, [h('time', { class: 'muted', text: when(e.time) }), h('span', { class: 'grow', text: `${t(`ui.attack.states.${e.from}`)} → ${t(`ui.attack.states.${e.to}`)}` }), h('span', { class: 'muted', text: e.reasons.map((r) => tCode('attack.reasons', r)).join(', ') })]));
+            }
+            attackBox.append(tl);
+        }
+        api('GET', '/api/v1/attack').then(drawAttack, (e) => clear(attackBox).append(errorState(e)));
+
         // Threat scoring (dasiiShield)
         const ts = { ...(c.threatScore || {}) };
         const tp = { warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80, ...(ts.policy || {}) };
@@ -1962,6 +2008,24 @@
         }
     }
 
+    // Banner above every page while attack mode is active or traffic is
+    // elevated; fed by the live summary.
+    function drawAttackBanner(live) {
+        const a = live && live.attack;
+        let banner = $('attack-banner');
+        if (!a || a.state === 'normal') {
+            if (banner) banner.remove();
+            return;
+        }
+        if (!banner) {
+            banner = h('div', { class: 'attack-banner', attrs: { id: 'attack-banner', role: 'status' } });
+            $('main').prepend(banner);
+        }
+        const key = a.state === 'attack' ? 'ui.attack.banner' : a.state === 'recovering' ? 'ui.attack.bannerRecovering' : 'ui.attack.bannerElevated';
+        banner.className = `attack-banner attack-banner--${a.state}`;
+        clear(banner).append(h('span', { class: 'live-dot live-dot--alert' }), h('strong', { text: t(key) }), h('a', { attrs: { href: '#/security' }, text: t('ui.attack.bannerLink') }));
+    }
+
     function navButton(p, bottom) {
         const a = h('a', { class: 'nav-item', attrs: { href: `#/${p.id}` }, data: { page: p.id } }, [icon(p.icon), h('span', { class: 'nav-item__label', text: t(`ui.titles.${p.id}`) })]);
         if (!bottom) a.setAttribute('title', t(`ui.titles.${p.id}`));
@@ -2012,6 +2076,7 @@
         state.summary = s;
         state.config = s.config;
         state.live = s.live;
+        drawAttackBanner(s.live);
         state.tz = s.config.timezone || 'Europe/Istanbul';
         $('profile-version').textContent = t('ui.profile.version', { version: s.version });
     }
@@ -2028,6 +2093,7 @@
             } catch {
                 return;
             }
+            drawAttackBanner(state.live);
             if (state.pageApi && state.pageApi.onLive) state.pageApi.onLive(state.live);
         });
         es.addEventListener('error', async () => {

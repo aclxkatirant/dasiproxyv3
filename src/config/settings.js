@@ -63,6 +63,7 @@ const DEFAULTS = {
     metricsAllowLoopback: true,
     timezone: 'Europe/Istanbul',
     threatScore: { enabled: false },
+    attackMode: { enabled: false },
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -200,6 +201,40 @@ const threatScoreObj = (field, v) => {
     return out;
 };
 
+// attackMode: { enabled, sampleSeconds, minStateSeconds, calmSeconds,
+//   hotSamplesToElevate, hotSamplesToAttack, baselineHalfLifeMinutes,
+//   thresholds: {...}, effects: {...} }
+const ATTACK_NUMBERS = { sampleSeconds: [1, 60], minStateSeconds: [5, 3600], calmSeconds: [10, 86400], hotSamplesToElevate: [1, 100], hotSamplesToAttack: [1, 100], baselineHalfLifeMinutes: [1, 1440] };
+const ATTACK_THRESHOLDS = { rpsFactor: [1, 1000], rpsMin: [1, 1e7], uniqueIpFactor: [1, 1000], uniqueIpMin: [1, 1e7], newSessionFactor: [1, 1000], newSessionMin: [1, 1e7], blockRatio: [0.01, 1], upstream5xxRatio: [0.01, 1], eventLoopDelayMs: [10, 60000] };
+const ATTACK_EFFECTS_BOOL = ['strictBots', 'shortKeepAlive', 'dropBanned', 'cloudflareUnderAttack'];
+const ATTACK_EFFECTS_NUM = { rateLimitFactor: [0.05, 1], scoreThresholdFactor: [0.05, 1] };
+const attackModeObj = (field, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+    const out = {};
+    const numIn = (obj, k, [min, max], path) => {
+        const x = obj[k];
+        if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max) throw new ValidationError(path);
+        return x;
+    };
+    for (const k of Object.keys(v)) {
+        if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+        else if (Object.prototype.hasOwnProperty.call(ATTACK_NUMBERS, k)) out[k] = numIn(v, k, ATTACK_NUMBERS[k], `${field}.${k}`);
+        else if (k === 'thresholds' || k === 'effects') {
+            const src = v[k];
+            if (!src || typeof src !== 'object' || Array.isArray(src)) throw new ValidationError(`${field}.${k}`);
+            const o = {};
+            for (const kk of Object.keys(src)) {
+                if (k === 'thresholds' && Object.prototype.hasOwnProperty.call(ATTACK_THRESHOLDS, kk)) o[kk] = numIn(src, kk, ATTACK_THRESHOLDS[kk], `${field}.${k}.${kk}`);
+                else if (k === 'effects' && ATTACK_EFFECTS_BOOL.includes(kk)) o[kk] = bool(`${field}.${k}.${kk}`, src[kk]);
+                else if (k === 'effects' && Object.prototype.hasOwnProperty.call(ATTACK_EFFECTS_NUM, kk)) o[kk] = numIn(src, kk, ATTACK_EFFECTS_NUM[kk], `${field}.${k}.${kk}`);
+                else throw new ValidationError(`${field}.${k}.${kk}`);
+            }
+            out[k] = o;
+        } else throw new ValidationError(`${field}.${k}`);
+    }
+    return out;
+};
+
 // Keys the admin API may change. Anything else is rejected.
 const WRITABLE = {
     hotDomainDetect: bool,
@@ -260,6 +295,7 @@ const WRITABLE = {
     cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
     metricsToken: pattern(/^[A-Za-z0-9_-]{32,200}$/),
     threatScore: threatScoreObj,
+    attackMode: attackModeObj,
     timezone: (field, v) => {
         if (typeof v !== 'string' || v.length > 64) throw new ValidationError(field);
         try {

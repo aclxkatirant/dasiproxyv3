@@ -23,10 +23,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S3 threat scoring: `src/security/score.js`, pipeline step `score`,
   `/api/v1/score*`, drawer + settings in the dashboard, docs/scoring.md
 
+- S4 attack mode: `src/security/attack.js`, effects via `effectiveConfig()`
+  in `src/app.js`, Cloudflare security level, CLI `attack`, banner
+
 ## Next
 
-- S4: attack mode state machine (`src/security/attack.js`), effects,
-  Cloudflare security level adapter, CLI `attack`, dashboard banner.
+- S5: multiple upstreams per route (`src/config/vhosts.js` model,
+  `src/proxy/balancer.js`, forward.js agents per upstream), canary, drain.
 
 ## Notes
 

@@ -56,6 +56,7 @@ with types and ranges. Unknown keys are rejected.
 | `honeypotPaths` | path[] | built-in list | Replace the honeypot path list. |
 | `botPolicy` | object | `{}` | `{ "ai-training" \| "ai-search" \| "seo-tools" \| "search-engines": "allow" \| "block" }`. |
 | `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
+| `attackMode` | object | `{ enabled: false }` | Automatic attack mode, see [attack-mode.md](attack-mode.md): `enabled` (automatic detection), `sampleSeconds` (5), `minStateSeconds` (60), `calmSeconds` (300), `hotSamplesToElevate` (2), `hotSamplesToAttack` (3), `baselineHalfLifeMinutes` (30), `thresholds`, `effects`. |
 | `threatScore` | object | `{ enabled: false }` | Adaptive threat scoring, see [scoring.md](scoring.md): `enabled`, `halfLifeMinutes` (30), `maxScore` (100), `signalCap` (60), `spikePer10s` (50), `weights` per signal (0-100), `policy` `{ enabled: false, warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80 }`. |
 | `botRulesEnabled` | bool | `true` | Switch of the built-in bot pack (`builtin:bots`). Off: no bot policy and no crawler verification. |
 | `blockedCountries` | string[] | `[]` | Two-letter country codes (from `CF-IPCountry`, trusted only through Cloudflare) that get 403. Empty: the country pack is off. |

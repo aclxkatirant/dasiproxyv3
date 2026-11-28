@@ -36,5 +36,17 @@
             "rateLimitPerMinute": 20,
             "ban": 80
         }
+    },
+    "attackMode": {
+        "enabled": false,
+        "calmSeconds": 300,
+        "effects": {
+            "rateLimitFactor": 0.5,
+            "strictBots": true,
+            "scoreThresholdFactor": 0.6,
+            "shortKeepAlive": true,
+            "dropBanned": true,
+            "cloudflareUnderAttack": false
+        }
     }
 }

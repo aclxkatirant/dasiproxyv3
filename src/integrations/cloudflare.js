@@ -134,7 +134,40 @@ function createCloudflareClient({ getConfig, log, baseUrl = 'https://api.cloudfl
         return out;
     }
 
-    return { ensureRecords, deleteRecords };
+    // Zone security level ("Under Attack" mode). Values Cloudflare accepts:
+    // off, essentially_off, low, medium, high, under_attack.
+    const LEVELS = ['off', 'essentially_off', 'low', 'medium', 'high', 'under_attack'];
+    const levelPath = (c) => `/zones/${encodeURIComponent(c.cfZoneId)}/settings/security_level`;
+    const configured = (c) => Boolean(c.cfApiToken && c.cfZoneId);
+    // Resolves the current level, or null when unknown.
+    async function getSecurityLevel() {
+        const c = getConfig();
+        if (!configured(c)) return null;
+        try {
+            const r = await call('GET', levelPath(c));
+            const v = ok(r) && r.json && r.json.result && r.json.result.value;
+            return LEVELS.includes(v) ? v : null;
+        } catch (err) {
+            log.error('[CLOUDFLARE ERROR] security level read failed:', err.message);
+            return null;
+        }
+    }
+    // Resolves true when Cloudflare confirmed the new level.
+    async function setSecurityLevel(value) {
+        const c = getConfig();
+        if (!configured(c) || !LEVELS.includes(value)) return false;
+        try {
+            const r = await call('PATCH', levelPath(c), { value });
+            const done = ok(r) && r.json && r.json.result && r.json.result.value === value;
+            (done ? log.info : log.error)('[CLOUDFLARE] security level', value, done ? 'set' : `failed (${r.status})`);
+            return Boolean(done);
+        } catch (err) {
+            log.error('[CLOUDFLARE ERROR] security level write failed:', err.message);
+            return false;
+        }
+    }
+
+    return { ensureRecords, deleteRecords, getSecurityLevel, setSecurityLevel };
 }
 
 module.exports = { createCloudflareClient, COMMENT };

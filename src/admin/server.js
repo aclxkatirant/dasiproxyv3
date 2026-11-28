@@ -39,6 +39,7 @@ const AUDIT_EVENTS = {
     'POST /api/bans/remove': 'ban.removed',
     'POST /api/reload': 'config.reloaded',
     'POST /api/v1/score/reset': 'score.reset',
+    'POST /api/v1/attack': 'attack.override',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -415,6 +416,14 @@ function createDashboardServer(deps) {
             deps.reload();
             return { success: true };
         },
+        // ---- Attack mode (Saldiri Modu) ----
+        'GET /api/v1/attack': () => deps.attack.status(),
+        'POST /api/v1/attack': async ({ req, ip }) => {
+            const mode = (await readBody(req)).mode;
+            if (!['on', 'off', 'auto'].includes(mode)) throw new HttpError(400, 'attack.mode', t('errors.attackMode'));
+            return { success: true, ...deps.attackControl(mode === 'auto' ? null : mode, `admin@${ip}`) };
+        },
+
         // ---- Threat score (dasiiShield) ----
         'GET /api/v1/score': ({ url }) => {
             const ip = canonicalIp(url.searchParams.get('ip'));
@@ -685,6 +694,7 @@ function createDashboardServer(deps) {
             bans: lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: deps.health ? deps.health.snapshot() : {},
+            attack: deps.attack ? { state: deps.attack.status().state, active: deps.attack.active(), override: deps.attack.status().override, since: deps.attack.status().since } : null,
             recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
                 time: d.time,

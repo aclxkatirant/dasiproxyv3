@@ -26,7 +26,8 @@
             "notFound": "Kural bulunamadı.",
             "builtinLocked": "Bu yerleşik kural kapatılamaz.",
             "versionNotFound": "Bu sürüm geçmişte yok."
-        }
+        },
+        "attackMode": "Mod on, off ya da auto olmalı."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -68,11 +69,39 @@
             "upstream_up": {
                 "title": "Hedef sunucu yeniden çevrimiçi",
                 "body": "{{domain}} için hedef sunucu tekrar yanıt veriyor."
+            },
+            "attack_elevated": {
+                "title": "Trafik olağan dışı yükseldi",
+                "body": "Saldırı belirtileri izleniyor; henüz önlem alınmadı."
+            },
+            "attack_started": {
+                "title": "Saldırı Modu başladı",
+                "body": "Ek korumalar devrede: daha sıkı Hız Sınırı ve bot kuralları."
+            },
+            "attack_escalated": {
+                "title": "Saldırı yeniden yoğunlaştı",
+                "body": "Saldırı Modu toparlanma aşamasından yeniden saldırı aşamasına geçti."
+            },
+            "attack_ended": {
+                "title": "Saldırı Modu sona erdi",
+                "body": "Trafik normale döndü; ek korumalar kaldırıldı."
             }
+        },
+        "fields": {
+            "from": "Önceki durum",
+            "to": "Yeni durum",
+            "peakRps": "En yüksek istek/sn",
+            "peakBlockRatio": "En yüksek engelleme oranı"
+        },
+        "attackStates": {
+            "normal": "Normal",
+            "elevated": "Yükselmiş",
+            "attack": "Saldırı",
+            "recovering": "Toparlanıyor"
         }
     },
     "cli": {
-        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
+        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  attack on|off|auto|status       Saldırı Modunu elle aç/kapat ya da durumunu göster\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
         "unknownCommand": "Bilinmeyen komut: {{cmd}}",
         "passwordPrompt": "Yeni panel şifresi: ",
         "passwordConfirm": "Şifreyi tekrar girin: ",
@@ -107,7 +136,18 @@
             "atrRemoved": "Öncelikli yönlendirme (ATR) v3'te kaldırıldı; şu ayarlar yok sayıldı: {{keys}}"
         },
         "migrateDry": "Deneme çalıştırması: hiçbir dosya değiştirilmedi.",
-        "migrateDone": "Taşıma tamamlandı.\nYedek: {{backup}}\nRapor: {{report}}"
+        "migrateDone": "Taşıma tamamlandı.\nYedek: {{backup}}\nRapor: {{report}}",
+        "attackStatus": "Saldırı Modu: {{state}}{{override}}\nSon değişiklik: {{since}}",
+        "attackOverride": " (elle: {{mode}})",
+        "attackRequested": "İstek kaydedildi: {{mode}}. Çalışan sunucu birkaç saniye içinde uygular (otomatik yenileme kapalıysa: sudo systemctl reload dasiiproxy).",
+        "attackUsage": "Kullanım: dasiiproxy attack on|off|auto|status",
+        "attackStates": {
+            "normal": "normal",
+            "elevated": "yükselmiş",
+            "attack": "aktif",
+            "recovering": "toparlanıyor",
+            "unknown": "bilinmiyor (sunucu henüz durum yazmadı)"
+        }
     },
     "password": {
         "tooShort": "en az 12 karakter olmalı",
@@ -773,7 +813,9 @@
             "rule_toggled": "Kural açıldı ya da kapatıldı",
             "rule_reordered": "Kural sırası değişti",
             "rule_rolledBack": "Kural sürümü geri alındı",
-            "score_reset": "Tehdit puanı sıfırlandı"
+            "score_reset": "Tehdit puanı sıfırlandı",
+            "attack_transition": "Saldırı Modu durumu değişti",
+            "attack_override": "Saldırı Modu elle değiştirildi"
         },
         "palette": {
             "title": "Komut paleti",
@@ -941,6 +983,54 @@
                 "missingHeaders": "Tarayıcı gibi görünüp standart başlıkları göndermiyor",
                 "error4xx": "4xx hata yanıtı",
                 "error5xx": "5xx hata yanıtı"
+            }
+        },
+        "attack": {
+            "banner": "Saldırı Modu: Aktif",
+            "bannerRecovering": "Saldırı Modu: Toparlanıyor",
+            "bannerElevated": "Olağan dışı trafik izleniyor",
+            "bannerLink": "Ayrıntılar",
+            "title": "Saldırı Modu",
+            "desc": "Ani trafik artışında ek korumaları kendiliğinden açar ve trafik sakinleşince kapatır. Elle de başlatılabilir.",
+            "state": "Durum",
+            "since": "{{when}} tarihinden beri",
+            "auto": "Otomatik algılama",
+            "autoHint": "Kapalıyken yalnızca elle başlatılır.",
+            "start": "Elle başlat",
+            "stop": "Elle durdur",
+            "release": "Otomatiğe bırak",
+            "override": "Elle: {{mode}}",
+            "startTitle": "Saldırı Modu başlatılsın mı?",
+            "startBody": "Ek korumalar hemen devreye girer ve elle durdurana kadar açık kalır.",
+            "effectsTitle": "Etkin önlemler",
+            "effectsInactive": "Saldırı Modu açıldığında uygulanacak önlemler:",
+            "timeline": "Geçmiş",
+            "timelineEmpty": "Henüz durum değişikliği yok.",
+            "states": {
+                "normal": "Normal",
+                "elevated": "Yükselmiş",
+                "attack": "Saldırı",
+                "recovering": "Toparlanıyor"
+            },
+            "reasons": {
+                "rps": "istek/sn",
+                "uniqueIps": "farklı IP",
+                "newSessions": "yeni oturum",
+                "blockRatio": "engelleme oranı",
+                "upstream5xx": "Hedef Sunucu hataları",
+                "eventLoop": "sunucu gecikmesi",
+                "manual": "elle",
+                "calm": "sakinleşti",
+                "calming": "sakinleşiyor",
+                "disabled": "otomatik kapatıldı"
+            },
+            "effects": {
+                "rateLimitFactor": "Hız Sınırı x{{v}}",
+                "strictBots": "Yapay zekâ ve SEO botları engellenir",
+                "scoreThresholdFactor": "Tehdit puanı eşikleri x{{v}}",
+                "shortKeepAlive": "Doğrudan gelen istemcilerde keep-alive kapalı",
+                "dropBanned": "Yasaklı istemcilere yanıt verilmez",
+                "cloudflareUnderAttack": "Cloudflare \"Under Attack\" modu"
             }
         }
     },
