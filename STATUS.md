@@ -44,6 +44,9 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
   controls (Rotalar priority/quota, Genel Bakis load line, global panel;
   strings in `ui.atr`), docs/atr.md, config.example, configuration.md,
   openapi `/api/v1/atr`, CHANGELOG. Then check CI and continue S8.
+- Open security finding (app.js): coalesced waiters whose entry does not
+  match forward without `atr.admit`; send that fallback through the same
+  admission path (503 + Retry-After, release on close).
 
 ## Notes
 
