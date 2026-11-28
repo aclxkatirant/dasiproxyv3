@@ -68,3 +68,13 @@ test('WAF: long hostile URLs are rejected or scanned in linear time', () => {
         assert.ok(Number(process.hrtime.bigint() - t) / 1e6 < 50, url.slice(0, 20));
     }
 });
+
+test('WAF: padding and SQL comments do not hide a match', () => {
+    assert.equal(inspect('/?id=1' + '%20'.repeat(50) + 'UNION' + '%20'.repeat(50) + 'SELECT%201'), 'sqli');
+    assert.equal(inspect('/?id=1+UNION/**/SELECT+1'), 'sqli');
+    assert.equal(inspect('/?id=1%20UNION/*x*/%20ALL/*y*/SELECT%201'), 'sqli');
+    assert.equal(inspect('/?q=%3Cimg%20' + 'a'.repeat(300) + '%20onerror=alert(1)%3E'), 'xss');
+    assert.equal(inspect('/?q=' + '/*'.repeat(3000)), null);
+    assert.equal(inspect('/x/*/../*/etc/passwd'), 'traversal');
+    assert.equal(inspect('/a/*/etc/passwd'), 'system-file');
+});

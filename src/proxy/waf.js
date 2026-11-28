@@ -5,16 +5,38 @@
 // logs. Rules are narrow on purpose: a false positive breaks a real site,
 // while the backend still has to validate input anyway.
 
-// Rules must stay linear-time: no nested or overlapping unbounded quantifiers.
+// Rules run on the decoded text and on a normalized copy (comments removed,
+// whitespace and "+" runs collapsed), so padding cannot push a match out of reach.
+// Rules must stay linear-time: no nested or overlapping quantifiers.
 const RULES = [
-    ['traversal', /(^|[/\\=?&])\.\.([/\\]|$)/],
-    ['dotfile', /\/\.(env|git|svn|hg|htaccess|htpasswd|aws|ssh|docker)(\/|$|\.|\?)/i],
-    ['system-file', /\/etc\/(passwd|shadow)|\/proc\/self\/|win\.ini|boot\.ini/i],
-    ['sqli', /\bunion\b[\s/*+]{1,20}(all[\s/*+]{1,20})?select\b|\binformation_schema\b|'\s{0,5}or\s{1,5}'?\d{1,10}'?\s{0,5}=\s{0,5}'?\d/i],
-    ['xss', /<script[\s/>]|javascript:|<(svg|img)\b[^>]{0,200}\son\w{1,20}\s{0,5}=/i],
-    ['php-injection', /base64_decode\s{0,5}\(|\beval\s{0,5}\(|php:\/\/(input|filter)/i],
-    ['null-byte', /\0/],
+    ['traversal', (s) => /(^|[/\\=?&])\.\.([/\\]|$)/.test(s)],
+    ['dotfile', (s) => /\/\.(env|git|svn|hg|htaccess|htpasswd|aws|ssh|docker)(\/|$|\.|\?)/i.test(s)],
+    ['system-file', (s) => /\/etc\/(passwd|shadow)|\/proc\/self\/|win\.ini|boot\.ini/i.test(s)],
+    ['sqli', (s) => /\bunion (all )?select\b|\binformation_schema\b|' ?or '?\d+'? ?= ?'?\d/i.test(s)],
+    // An event handler counts only together with a tag that runs it.
+    ['xss', (s) => /<script\b|javascript:/i.test(s) || (/<(svg|img|iframe|body|details|video|audio)\b/i.test(s) && /\son\w+ ?=/i.test(s))],
+    ['php-injection', (s) => /base64_decode ?\(|\beval ?\(|php:\/\/(input|filter)/i.test(s)],
+    ['null-byte', (s) => s.includes('\0')],
 ];
+
+// Removes /* ... */ comments (an unclosed one runs to the end) and collapses
+// whitespace and '+' runs. Linear: indexOf only.
+function normalize(s) {
+    let out = '';
+    let i = 0;
+    for (;;) {
+        const start = s.indexOf('/*', i);
+        if (start < 0) {
+            out += s.slice(i);
+            break;
+        }
+        out += s.slice(i, start) + ' ';
+        const end = s.indexOf('*/', start + 2);
+        if (end < 0) break;
+        i = end + 2;
+    }
+    return out.replace(/[\s+]+/g, ' ');
+}
 
 const MAX_URL = 8192;
 
@@ -35,9 +57,11 @@ function inspect(url) {
     if (url.length > MAX_URL) return 'too-long';
     const once = decode(url);
     if (once === null) return 'bad-encoding';
+    // Raw forms too: stripping "/*...*/" could hide a path such as /*/../etc.
     const twice = once.includes('%') ? lenientDecode(once) : once;
-    for (const [name, re] of RULES) {
-        if (re.test(once) || (twice !== once && re.test(twice))) return name;
+    const forms = [...new Set([once, normalize(once), twice, normalize(twice)])];
+    for (const [name, match] of RULES) {
+        if (forms.some(match)) return name;
     }
     return null;
 }
