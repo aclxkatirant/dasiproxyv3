@@ -93,10 +93,15 @@ test('passive failures mark an upstream down for a cool-down, then half-open; ba
     }
     assert.equal(b.isDown(u1), true);
     assert.deepEqual(counts(b, 'f.test', r, 10), { '10.0.0.2:2': 10 });
-    b.done(u2, { ok: false, code: 'ETIMEDOUT' }); // timeouts do not count
-    b.done(u2, { ok: false, code: 'ETIMEDOUT' });
-    b.done(u2, { ok: false, code: 'ETIMEDOUT' });
+    for (const code of ['ETIMEDOUT', 'ECONNRESET', 'EPIPE']) b.done(u2, { ok: false, code }); // client-provokable: never count
+    for (let i = 0; i < 3; i++) b.done(u2, { ok: false, code: 'ECONNREFUSED', connected: true }); // after a connection: never counts
+    for (let i = 0; i < 3; i++) b.done(u2, { ok: false, code: 'ECONNREFUSED', passive: false }); // single-upstream route
     assert.equal(b.isDown(u2), false);
+    b.done(u2, { ok: false, code: 'DEPTH_ZERO_SELF_SIGNED_CERT', connected: true });
+    b.done(u2, { ok: false, code: 'DEPTH_ZERO_SELF_SIGNED_CERT', connected: true });
+    b.done(u2, { ok: false, code: 'DEPTH_ZERO_SELF_SIGNED_CERT', connected: true }); // TLS rejection counts
+    assert.equal(b.isDown(u2), true);
+    b.done(u2, { ok: true });
     b.setActive(u2, false);
     assert.deepEqual(counts(b, 'f.test', r, 4), { '10.0.0.9:9': 4 }); // backup takes over
     assert.equal(b.routeDown(r), false);

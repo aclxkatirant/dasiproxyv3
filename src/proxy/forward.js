@@ -164,6 +164,14 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
         const transport = u.protocol === 'https' ? https : http;
         const upReq = transport.request(requestOptions(u, agentFor(u, route), req, toRaw(upstreamHeaders(req, ctx))));
         let finished = false;
+        // Whether a connection to the upstream was ever made (a reused
+        // keep-alive socket counts as connected).
+        let connected = false;
+        const passive = route.upstreams.length + (route.canary ? 1 : 0) > 1;
+        upReq.once('socket', (sock) => {
+            if (!sock.connecting) connected = true;
+            else sock.once('connect', () => (connected = true));
+        });
 
         upReq.setTimeout(Math.max(1, Math.min(timeoutMs, end - Date.now())), () => {
             const e = new Error('upstream timeout');
@@ -199,7 +207,7 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace, b
 
         upReq.on('error', (err) => {
             if (finished || res.destroyed) return;
-            settle({ ok: false, code: err.code });
+            settle({ ok: false, code: err.code, connected, passive });
             const bodyless = IDEMPOTENT.has(req.method) && !req.headers['content-length'] && !req.headers['transfer-encoding'];
             if (attempt === 0 && bodyless && !res.headersSent && err.code !== 'ETIMEDOUT' && end - Date.now() > 50) {
                 const others = route.upstreams.length + (route.canary ? 1 : 0) > 1;

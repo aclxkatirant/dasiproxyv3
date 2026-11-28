@@ -47,9 +47,12 @@ At most 16 upstreams; at least one must not be a backup.
 ## Health and retries
 
 - Every upstream is checked with a TCP connect every 30 seconds (10 while
-  something is down). Three connection failures in a row while proxying
-  (refused, unreachable, reset, TLS failure; not timeouts) take an upstream
-  out for 10 seconds; then one request may try it again.
+  something is down). On routes with more than one upstream, three failures
+  in a row that a visitor cannot cause (the connection never came up:
+  refused, unreachable, name not found; or the certificate was rejected)
+  take an upstream out for 10 seconds; then one request may try it again.
+  Resets, timeouts and errors after a connection was made never count.
+  Single-upstream routes are taken out only by the active check.
 - A route answers 502 at once when none of its upstreams can serve.
 - GET, HEAD and OPTIONS requests without a body are retried once on another
   upstream after a connection error, within the route timeout. Other

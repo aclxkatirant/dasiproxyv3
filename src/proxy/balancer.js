@@ -19,7 +19,12 @@ const { subnetKey } = require('../security/ip');
 
 const FAILS_TO_DOWN = 3;
 const COOL_DOWN_MS = 10000;
-const CONNECT_ERRORS = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNRESET', 'ENOENT', 'EPROTO', 'CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID']);
+// Failures a visitor cannot cause: the connection never came up (refused,
+// unreachable, name not found, missing socket file) or the upstream's
+// certificate was rejected. Resets and errors after a connection was made
+// never count: a request could provoke those.
+const CONNECT_ERRORS = new Set(['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ENOTFOUND', 'EAI_AGAIN', 'ENOENT']);
+const TLS_ERRORS = new Set(['CERT_HAS_EXPIRED', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY']);
 
 // FNV-1a 32-bit
 function hash(s) {
@@ -120,14 +125,16 @@ function createBalancer({ now = () => Date.now(), random = Math.random } = {}) {
         start(u) {
             state(u.key).inFlight++;
         },
-        // done(upstream, { ok, code }): passive health and in-flight count.
+        // done(upstream, { ok, code, connected, passive }): in-flight count and
+        // passive health. passive is false for routes with one upstream: those
+        // are only taken out by the active check.
         done(u, result) {
             const s = state(u.key);
             if (s.inFlight > 0) s.inFlight--;
             if (result.ok) {
                 s.fails = 0;
                 s.downUntil = 0;
-            } else if (CONNECT_ERRORS.has(result.code)) {
+            } else if (result.passive !== false && ((!result.connected && CONNECT_ERRORS.has(result.code)) || TLS_ERRORS.has(result.code))) {
                 s.fails++;
                 if (s.fails >= FAILS_TO_DOWN) s.downUntil = now() + COOL_DOWN_MS;
             }
@@ -154,4 +161,4 @@ function createBalancer({ now = () => Date.now(), random = Math.random } = {}) {
     };
 }
 
-module.exports = { createBalancer, hash, FAILS_TO_DOWN, COOL_DOWN_MS, CONNECT_ERRORS };
+module.exports = { createBalancer, hash, FAILS_TO_DOWN, COOL_DOWN_MS, CONNECT_ERRORS, TLS_ERRORS };
