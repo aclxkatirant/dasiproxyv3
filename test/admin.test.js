@@ -219,14 +219,46 @@ describe('login throttling and 2FA', () => {
         }
     });
 
-    test('the account-wide lock does not apply to an exempt IP or a first attempt', () => {
+    test('the account-wide lock applies to every IP except exempt ones', () => {
         const auth = createAuth();
         for (let i = 0; i < 20; i++) auth.recordFailure(`203.0.113.${i}`);
-        assert.ok(auth.lockedFor('203.0.113.1') > 0); // an attacker IP stays locked
-        assert.equal(auth.lockedFor('198.51.100.5'), 0); // a fresh IP gets one try
-        auth.recordFailure('198.51.100.5');
-        assert.ok(auth.lockedFor('198.51.100.5') > 0);
-        assert.equal(auth.lockedFor('198.51.100.5', { exempt: true }), 0);
+        assert.ok(auth.lockedFor('198.51.100.5') > 0); // even a fresh IP
+        assert.equal(auth.lockedFor('198.51.100.5', { exempt: true }), 0); // loopback/whitelist
+    });
+
+    test('releasing an attempt undoes only that attempt', () => {
+        const auth = createAuth();
+        for (let i = 0; i < 4; i++) auth.recordFailure('198.51.100.9');
+        const ticket = auth.reserveAttempt('198.51.100.9'); // 5th: locks
+        assert.ok(auth.lockedFor('198.51.100.9') > 0);
+        auth.releaseAttempt(ticket);
+        assert.equal(auth.lockedFor('198.51.100.9'), 0);
+        auth.recordFailure('198.51.100.9'); // history kept: back to 5 -> locked
+        assert.ok(auth.lockedFor('198.51.100.9') > 0);
+    });
+
+    test('IPv6 addresses in one /64 share a throttle bucket', () => {
+        const auth = createAuth();
+        for (let i = 1; i <= 5; i++) auth.recordFailure(`2001:db8:1:2::${i}`);
+        assert.ok(auth.lockedFor('2001:db8:1:2:ffff::1') > 0);
+        assert.equal(auth.lockedFor('2001:db8:1:3::1'), 0);
+    });
+
+    test('alternating "password only" and "wrong code" cannot reset the limit', async () => {
+        const ctx = await startApp();
+        try {
+            const setup = await admin(ctx, 'POST', '/api/2fa/setup');
+            await admin(ctx, 'POST', '/api/2fa/enable', { code: totp(setup.json.secret) });
+            const statuses = [];
+            for (let i = 0; i < 6; i++) {
+                await request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password: TEST_PASSWORD } });
+                const r = await request(ctx.ports.dashboard, { method: 'POST', path: '/api/login', body: { password: TEST_PASSWORD, totp: '000000' } });
+                statuses.push(r.status);
+            }
+            assert.ok(statuses.includes(429), statuses.join(','));
+        } finally {
+            await ctx.close();
+        }
     });
 
     test('once 2FA is on, login needs a valid TOTP code', async () => {

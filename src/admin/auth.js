@@ -21,6 +21,17 @@ const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
+// Throttle key: IPv4 as is, IPv6 grouped by /64 (one subscriber usually owns
+// a whole /64, so rotating addresses inside it must not reset the limit).
+function bucket(ip) {
+    if (typeof ip !== 'string' || !ip.includes(':')) return ip;
+    const [head, tail] = ip.split('::');
+    const h = head ? head.split(':') : [];
+    const tl = tail !== undefined && tail !== '' ? tail.split(':') : [];
+    const groups = tail === undefined ? h : [...h, ...Array(8 - h.length - tl.length).fill('0'), ...tl];
+    return `${groups.slice(0, 4).join(':')}::/64`;
+}
+
 function parseCookies(header) {
     const out = {};
     if (typeof header !== 'string') return out;
@@ -93,27 +104,36 @@ function createAuth({ now = () => Date.now() } = {}) {
     }
 
     // Returns 0 when login may be attempted, else milliseconds until it may.
-    // The account-wide lock never applies to exempt (whitelisted/loopback)
-    // IPs, nor to an IP's first attempt, so a distributed attacker cannot
-    // lock the real admin out; each new IP still gets only one try.
+    // The account-wide lock applies to every IP except exempt ones
+    // (whitelisted or loopback), which is the admin's way back in during an
+    // attack: log in from the server itself (SSH tunnel) or a whitelisted IP.
     function lockedFor(ip, { exempt = false } = {}) {
         const t = now();
-        const rec = fails.get(ip);
+        const rec = fails.get(bucket(ip));
         const ipWait = rec && rec.lockedUntil > t ? rec.lockedUntil - t : 0;
-        const accountApplies = !exempt && Boolean(rec);
-        const accWait = accountApplies && account.lockedUntil > t ? account.lockedUntil - t : 0;
+        const accWait = !exempt && account.lockedUntil > t ? account.lockedUntil - t : 0;
         return Math.max(ipWait, accWait);
     }
 
     // Counts the attempt before any async work so parallel requests cannot
-    // slip past the limit; releaseAttempt() undoes it after a success.
+    // slip past the limit. Returns a ticket; releaseAttempt(ticket) undoes
+    // exactly this one attempt (and only the locks it caused).
     function reserveAttempt(ip) {
-        recordFailure(ip);
+        return recordFailure(ip);
     }
 
-    function releaseAttempt(ip) {
-        fails.delete(ip);
-        account.count = Math.max(0, account.count - 1);
+    function releaseAttempt(ticket) {
+        if (!ticket || ticket.released) return;
+        ticket.released = true;
+        const rec = fails.get(ticket.key);
+        if (rec && rec === ticket.rec) {
+            rec.count = Math.max(0, rec.count - 1);
+            if (ticket.lockedIp) rec.lockedUntil = 0;
+        }
+        if (account === ticket.account) {
+            account.count = Math.max(0, account.count - 1);
+            if (ticket.lockedAccount) account.lockedUntil = 0;
+        }
     }
 
     // TOTP replay protection: a code's time step can be used only once.
@@ -126,19 +146,24 @@ function createAuth({ now = () => Date.now() } = {}) {
 
     function recordFailure(ip) {
         const t = now();
-        let rec = fails.get(ip);
-        if (!rec || t - rec.first > FAIL_WINDOW_MS) rec = { count: 0, first: t, lockedUntil: 0 };
+        const key = bucket(ip);
+        let rec = fails.get(key);
+        if (!rec || t - rec.first > FAIL_WINDOW_MS) rec = { count: 0, first: t, lockedUntil: rec ? rec.lockedUntil : 0 };
         rec.count++;
-        if (rec.count >= IP_MAX_FAILS) rec.lockedUntil = t + LOCK_MS;
-        fails.set(ip, rec);
+        const lockedIp = rec.count >= IP_MAX_FAILS && rec.lockedUntil <= t;
+        if (rec.count >= IP_MAX_FAILS) rec.lockedUntil = Math.max(rec.lockedUntil, t + LOCK_MS);
+        fails.set(key, rec);
 
         if (t - account.first > FAIL_WINDOW_MS) account = { count: 0, first: t, lockedUntil: account.lockedUntil };
         account.count++;
-        if (account.count >= ACCOUNT_MAX_FAILS) account.lockedUntil = t + LOCK_MS;
+        const lockedAccount = account.count >= ACCOUNT_MAX_FAILS && account.lockedUntil <= t;
+        if (account.count >= ACCOUNT_MAX_FAILS) account.lockedUntil = Math.max(account.lockedUntil, t + LOCK_MS);
+        return { key, rec, account, lockedIp, lockedAccount, released: false };
     }
 
+    // Full success (password and, if enabled, TOTP): forget this IP's failures.
     function recordSuccess(ip) {
-        fails.delete(ip);
+        fails.delete(bucket(ip));
     }
 
     // Drops expired sessions and stale throttle records; call periodically.
@@ -171,4 +196,4 @@ function createAuth({ now = () => Date.now() } = {}) {
     };
 }
 
-module.exports = { createAuth, parseCookies, COOKIE, IP_MAX_FAILS, ACCOUNT_MAX_FAILS, LOCK_MS, IDLE_MS };
+module.exports = { createAuth, parseCookies, bucket, COOKIE, IP_MAX_FAILS, ACCOUNT_MAX_FAILS, LOCK_MS, IDLE_MS };

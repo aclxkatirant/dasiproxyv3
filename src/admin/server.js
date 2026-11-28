@@ -24,12 +24,13 @@ const STATIC_FILES = {
     '/assets/tr.json': { file: 'locales/tr.json', type: 'application/json; charset=utf-8' },
 };
 
-// Dashboard page policy: only same-origin scripts; styles/fonts from the two
-// CDNs the current UI uses (self-hosted in Phase 6).
+// Dashboard page policy: only same-origin scripts, no inline script at all.
+// style-src still allows inline style attributes used by the current markup
+// and the two CDNs it loads; both go away with the Phase 6 UI (self-hosted).
 const CSP = [
     "default-src 'none'",
     "script-src 'self'",
-    "style-src 'self' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
     "font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com",
     "img-src 'self' data:",
     "connect-src 'self'",
@@ -178,8 +179,9 @@ function createDashboardServer(deps) {
             }
             const hash = cfg().dashboardPasswordHash;
             if (!hash) throw new HttpError(409, 'auth.passwordNotSet', t('auth.passwordNotSet'));
-            // Count the attempt now, before any await; undone on success.
-            auth.reserveAttempt(ip);
+            // Count the attempt now, before any await; only a full success
+            // (password and TOTP) clears this IP's failure history.
+            const ticket = auth.reserveAttempt(ip);
             const body = await readBody(req);
             const okPassword = await verifyPassword(String(body.password || ''), hash);
             if (!okPassword) {
@@ -189,14 +191,16 @@ function createDashboardServer(deps) {
             if (cfg().totpSecret) {
                 // A missing code after a correct password is not a guess.
                 if (!body.totp) {
-                    auth.releaseAttempt(ip);
+                    // Correct password, no code yet: undo only this attempt.
+                    auth.releaseAttempt(ticket);
                     throw new HttpError(401, 'auth.totpRequired', t('auth.totpRequired'));
                 }
                 if (!auth.acceptTotpCounter(verifyTotp(cfg().totpSecret, String(body.totp)))) {
                     throw new HttpError(401, 'auth.invalidTotp', t('auth.invalidTotp'));
                 }
             }
-            auth.releaseAttempt(ip);
+            auth.releaseAttempt(ticket);
+            auth.recordSuccess(ip);
             const { token, session } = auth.createSession();
             res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
             log.info('[LOGIN] success from', ip);
@@ -253,6 +257,7 @@ function createDashboardServer(deps) {
 
         'GET /api/status': () => ({
             version: deps.version,
+            dashboardPort: deps.getDashboardPort ? deps.getDashboardPort() : null,
             uptime: Math.floor(process.uptime()),
             totalMemory: os.totalmem(),
             freeMemory: os.freemem(),
