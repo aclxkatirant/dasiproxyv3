@@ -134,8 +134,9 @@ function createPipeline(deps) {
         const honeypotOn = config.honeypotEnabled !== false && ctx.route.options.honeypot !== false;
         if (!whitelisted && honeypotOn && honeypots(config).has(pathOf(req.url))) {
             step('honeypot', 'match', pathOf(req.url));
-            // Never ban on the dashboard route: an admin must not lock themselves out.
-            if (onHoneypot && !dryRun && !fromBrowser(req) && !routeIsDashboard) onHoneypot(ip);
+            // An admin's browser never trips this (fromBrowser), and admin IPs
+            // belong on the whitelist, which skips the check entirely.
+            if (onHoneypot && !dryRun && !fromBrowser(req)) onHoneypot(ip);
             return done(reject(403, 'honeypot'));
         }
         step('honeypot', honeypotOn ? 'pass' : 'skip');
