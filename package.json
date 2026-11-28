@@ -12,7 +12,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "bench": "node bench/run.js"
   },
   "dependencies": {
     "http-proxy": "^1.18.1"
