@@ -68,7 +68,7 @@ const RULES = [
 
 for (const file of files) {
     const abs = path.join(ROOT, file);
-    const isSource = /\.(js|css|html|json|md|sh|yml|yaml)$/.test(file);
+    const isSource = /\.(js|mjs|css|html|json|md|sh|yml|yaml)$/.test(file);
     if (!isSource) continue;
     const text = fs.readFileSync(abs, 'utf8');
 
@@ -79,15 +79,15 @@ for (const file of files) {
             report(file, 1, `invalid JSON: ${e.message}`);
         }
     }
-    if (file.endsWith('.js')) {
+    if (file.endsWith('.js') || file.endsWith('.mjs')) {
         const r = spawnSync(process.execPath, ['--check', abs], { encoding: 'utf8' });
         if (r.status !== 0) report(file, 1, `syntax error: ${(r.stderr || '').trim().split('\n').slice(-1)[0]}`);
     }
-    if (/\.(js|css|html)$/.test(file) && text.includes('\r\n')) report(file, 1, 'CRLF line endings');
+    if (/\.(js|mjs|css|html)$/.test(file) && text.includes('\r\n')) report(file, 1, 'CRLF line endings');
 
     const lines = text.split('\n');
     lines.forEach((line, i) => {
-        if (/\.(js|css|html)$/.test(file) && /[ \t]+$/.test(line)) report(file, i + 1, 'trailing whitespace');
+        if (/\.(js|mjs|css|html)$/.test(file) && /[ \t]+$/.test(line)) report(file, i + 1, 'trailing whitespace');
         if (line.includes(ALLOW)) return;
         for (const rule of RULES) {
             if (rule.applies(file) && rule.re.test(line)) report(file, i + 1, rule.name);

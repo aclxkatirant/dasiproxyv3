@@ -71,3 +71,19 @@ test('static assets are served; anything else is 404', async () => {
         assert.equal((await request(ctx.ports.dashboard, { path: p })).status, 404, p);
     }
 });
+
+// Found by scripts/ui-smoke.mjs in a real browser (v3.2 V0).
+test('layers: the focus trap ignores SVG <use href> and never focuses a disabled control', () => {
+    assert.doesNotMatch(js, /querySelectorAll\('button, \[href\]/, 'a bare [href] also matches <use href="#icon">, which breaks the Tab wrap');
+    assert.match(js, /querySelectorAll\('button, a\[href\], input/);
+    assert.match(js, /input:not\(\[disabled\]\), select:not\(\[disabled\]\)/);
+});
+
+test('status page: a long title without spaces wraps instead of widening the page', () => {
+    const { createStatusPage } = require('../src/status/page');
+    const { normalizeHost } = require('../src/config/vhosts');
+    const p = createStatusPage({ getConfig: () => ({ statusPage: { enabled: true, host: 'status.test', title: 'x'.repeat(80), routes: [] } }), stateOf: () => 'up', normalizeHost, now: () => 0 });
+    let body = '';
+    p.handle({ method: 'GET', url: '/' }, { writeHead() {}, end: (b) => (body = String(b)) });
+    assert.match(body, /h1\{[^}]*overflow-wrap:anywhere/);
+});

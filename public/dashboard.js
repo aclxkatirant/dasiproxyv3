@@ -184,11 +184,17 @@
                 e.preventDefault();
                 close();
             } else if (e.key === 'Tab') {
-                const items = [...content.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.disabled && n.offsetParent !== null);
-                if (!items.length) return;
+                const items = [...content.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])')].filter((n) => !n.disabled && n.getClientRects().length > 0);
+                if (!items.length) {
+                    e.preventDefault(); // nothing to move to: keep focus on the dialog
+                    return;
+                }
                 const first = items[0];
                 const last = items[items.length - 1];
-                if (e.shiftKey && document.activeElement === first) {
+                if (!content.contains(document.activeElement) || document.activeElement === content) {
+                    e.preventDefault();
+                    (e.shiftKey ? last : first).focus();
+                } else if (e.shiftKey && document.activeElement === first) {
                     e.preventDefault();
                     last.focus();
                 } else if (!e.shiftKey && document.activeElement === last) {
@@ -202,8 +208,14 @@
         });
         document.addEventListener('keydown', onKey, true);
         $('layer').append(overlay);
-        const focusable = content.querySelector('[data-autofocus], input, select, button');
+        // First enabled control; a disabled one (the domain of an existing
+        // route) cannot take focus, and focus must never stay behind the layer.
+        const focusable = content.querySelector('[data-autofocus]') || content.querySelector('input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled])');
         if (focusable) focusable.focus();
+        if (!content.contains(document.activeElement)) {
+            content.setAttribute('tabindex', '-1');
+            content.focus();
+        }
         return close;
     }
 
