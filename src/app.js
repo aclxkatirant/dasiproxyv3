@@ -18,6 +18,7 @@ const { createHealth } = require('./proxy/health');
 const { createBalancer } = require('./proxy/balancer');
 const { createMicrocache } = require('./proxy/cache');
 const { createAtr } = require('./proxy/atr');
+const { createTlsManager } = require('./tls/manager');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -80,6 +81,18 @@ function createApp(options = {}) {
     const cfg = () => settings.get();
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
+
+    // ---- TLS (HTTPS listener, certificates, ACME) ----
+    const tlsManager = createTlsManager({
+        dataDir,
+        getConfig: cfg,
+        log,
+        // ACME challenge answers must reach every worker.
+        broadcast: (msg) => clusterRole && !follower && clusterRole.send(msg),
+        fetchImpl: options.acmeFetch,
+        acmePollMs: options.acmePollMs,
+    });
+    let httpsServer = null;
 
 
     const logsDir = path.join(dataDir, 'logs');
@@ -206,13 +219,17 @@ function createApp(options = {}) {
         return entry;
     }
     function reloadBans() {
-        banStore.load();
+        const parsed = banStore.load() === true;
         if (!follower) return;
         const t = Date.now();
         for (const [target, p] of pendingBans) {
-            // Seen in the leader's file: confirmed; a later disappearance is an unban.
-            if (t - p.at > 60000 || banStore.get(target)) pendingBans.delete(target);
-            else banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
+            // Confirmed only when the leader's file was read and holds the ban
+            // with at least the same expiry; a later disappearance is an unban.
+            const e = parsed ? banStore.get(target) : null;
+            const until = Number.isFinite(p.opts.durationMs) ? p.at + p.opts.durationMs : null;
+            const covered = e && (e.expiresAt === null || (until !== null && e.expiresAt >= until - 1000));
+            if (t - p.at > 60000 || covered) pendingBans.delete(target);
+            if (!covered && t - p.at <= 60000) banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
         }
     }
     banStore.load();
@@ -581,7 +598,9 @@ function createApp(options = {}) {
         return h;
     }
 
-    const proxyServer = http.createServer((req, res) => {
+    function proxyHandler(req, res) {
+        // ACME HTTP-01 answers come first (only while an issuance runs).
+        if (tlsManager.answerChallenge(req, res)) return;
         const reqStartTime = Date.now();
         metrics.requestStarted();
         let proxied = false;
@@ -677,34 +696,16 @@ function createApp(options = {}) {
             if (adm && typeof adm.then === 'function') return adm.then(go);
             return go(adm);
         }
-    });
-
-    // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
-    // usual reuse so the origin does not drop sockets Cloudflare still uses.
-    proxyServer.keepAliveTimeout = 75000;
-    proxyServer.headersTimeout = 80000;
-    proxyServer.requestTimeout = 300000;
-    proxyServer.maxHeadersCount = 200;
-    proxyServer.on('clientError', (err, socket) => {
-        if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-        else socket.destroy();
-    });
+    }
+    const proxyServer = http.createServer(proxyHandler);
 
     // Upgraded (WebSocket) sockets are not covered by closeAllConnections(),
     // so track every client socket to be able to shut down cleanly.
     const clientSockets = new Set();
-    proxyServer.on('connection', (socket) => {
-        clientSockets.add(socket);
-        metrics.connectionOpened();
-        socket.on('close', () => {
-            clientSockets.delete(socket);
-            metrics.connectionClosed();
-        });
-    });
 
     // Per-IP cap on open WebSocket connections (B16).
     const wsPerIp = new Map();
-    proxyServer.on('upgrade', (req, socket, head) => {
+    function onUpgrade(req, socket, head) {
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
         decision.ctx.requestId = crypto.randomUUID();
@@ -728,7 +729,32 @@ function createApp(options = {}) {
         decision.ctx.routeHost = decision.ctx.routeOverrideHost || decision.ctx.host;
         if (health.isDown(decision.ctx.routeHost) || balancer.routeDown(decision.ctx.routeOverride || decision.ctx.route)) return reject(502);
         forwarder.ws(req, socket, head, decision.ctx.routeOverride || decision.ctx.route, decision.ctx);
-    });
+    }
+
+    // Timeouts, limits, socket tracking and WebSocket upgrades for every
+    // proxy listener (HTTP and HTTPS).
+    function wireProxyServer(server) {
+        // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
+        // usual reuse so the origin does not drop sockets Cloudflare still uses.
+        server.keepAliveTimeout = 75000;
+        server.headersTimeout = 80000;
+        server.requestTimeout = 300000;
+        server.maxHeadersCount = 200;
+        server.on('clientError', (err, socket) => {
+            if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+            else socket.destroy();
+        });
+        server.on('connection', (socket) => {
+            clientSockets.add(socket);
+            metrics.connectionOpened();
+            socket.on('close', () => {
+                clientSockets.delete(socket);
+                metrics.connectionClosed();
+            });
+        });
+        server.on('upgrade', onUpgrade);
+    }
+    wireProxyServer(proxyServer);
 
     // ---- Dashboard ----
     const cloudflare = createCloudflareClient({ getConfig: cfg, log, baseUrl: options.cloudflareBaseUrl });
@@ -892,7 +918,8 @@ function createApp(options = {}) {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'reload') return reload();
         if (follower) {
-            if (msg.type === 'attack') attack.mirror(msg);
+            if (msg.type === 'acme') tlsManager.applyRemoteChallenge(msg);
+            else if (msg.type === 'attack') attack.mirror(msg);
             else if (msg.type === 'unban' && typeof msg.target === 'string') {
                 pendingBans.delete(msg.target);
                 banStore.remove(msg.target);
@@ -958,6 +985,7 @@ function createApp(options = {}) {
         health,
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
+        tls: tlsManager,
         workers: clusterRole ? { status: workersStatus, rollingRestart: () => clusterRole.send({ type: 'rollingRestart' }) } : null,
         recentSamples,
         health,
@@ -1011,8 +1039,29 @@ function createApp(options = {}) {
         proxyHost = '0.0.0.0',
         dashboardPort: dPort = cfg().dashboardPort,
         dashboardHost = cfg().dashboardHost,
+        httpsPort,
+        httpsHost,
     } = {}) {
         startWatchers();
+        const hs = tlsManager.httpsSettings();
+        if (hs.enabled) {
+            try {
+                httpsServer = https.createServer(tlsManager.serverOptions(), proxyHandler);
+                wireProxyServer(httpsServer);
+                tlsManager.attach(httpsServer);
+                tlsManager.watch();
+            } catch (e) {
+                // Origin pulls on without a CA: no HTTPS listener (fail closed).
+                httpsServer = null;
+                log.error('[TLS] HTTPS listener not started:', e.code || e.message);
+            }
+        }
+        if (!follower) {
+            const renew = setInterval(() => tlsManager.renewTick(), 12 * 60 * 60 * 1000);
+            renew.unref();
+            timers.push(renew);
+            setTimeout(() => tlsManager.renewTick(), 30000).unref();
+        }
         if (options.healthChecks !== false) health.start();
         if (options.detectPublicIp !== false) detectPublicIp();
         if (options.refreshCloudflareRanges !== false && cfg().cloudflareIpRefresh !== false) {
@@ -1029,6 +1078,7 @@ function createApp(options = {}) {
             // Followers do not serve the dashboard.
             dashboard: follower ? null : await listen(dashboardServer, dPort, dashboardHost),
         };
+        if (httpsServer) ports.https = await listen(httpsServer, httpsPort === undefined ? hs.port : httpsPort, httpsHost || hs.host);
         dashboardPort = follower ? dPort : ports.dashboard;
         if (clusterRole) clusterRole.send({ type: 'hello', slot: clusterRole.slot });
         ready = true;
@@ -1062,7 +1112,8 @@ function createApp(options = {}) {
                 s.close(() => resolve());
                 s.closeAllConnections();
             });
-        const stopped = Promise.all([stop(proxyServer), stop(dashboardServer)]);
+        tlsManager.close();
+        const stopped = Promise.all([stop(proxyServer), stop(dashboardServer), httpsServer ? stop(httpsServer) : null]);
         for (const socket of clientSockets) socket.destroy();
         await stopped;
         metricsWriter.schedule();
@@ -1070,7 +1121,7 @@ function createApp(options = {}) {
         metrics.close();
     }
 
-    return { proxyServer, dashboardServer, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, getConfig: cfg };
+    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, getConfig: cfg };
 }
 
 module.exports = { createApp };

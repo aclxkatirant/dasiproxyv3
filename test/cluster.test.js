@@ -164,7 +164,7 @@ test('follower: a reload of blacklist.json does not drop bans the leader has not
         ctx.app.reload();
         assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 403);
         // Once the leader's file had it, a later disappearance (an unban) is respected.
-        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), JSON.stringify([{ target: '198.51.100.20', source: 'honeypot', reason: 'honeypot', createdAt: Date.now(), expiresAt: Date.now() + 60000 }]));
+        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), JSON.stringify([{ target: '198.51.100.20', source: 'honeypot', reason: 'honeypot', createdAt: Date.now(), expiresAt: Date.now() + 31 * 60000 }]));
         ctx.app.reload();
         fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), '[]');
         ctx.app.reload();
