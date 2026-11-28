@@ -13,12 +13,11 @@ Design: docs/workspaces.md. Tests: test/workspaces*.test.js.
 - W3: sealed workspace secrets, Cloudflare per workspace, notifications and
   webhooks per workspace, admin access trail + notice, custom error pages,
   status pages, backup/restore with workspaces, export/import.
+- W4 dashboard: public/dashboard.js (multi-user block), password-gen.js,
+  ui-smoke multi-user walk, test/workspaces-ui.test.js.
 
 ## Next
 
-- W4 dashboard: mode switch card, login with user name, forced password
-  change page, Kullanıcı Ekle dialog + `public/password-gen.js`, workspace
-  switcher (API prefix), role-based controls, pages Üyeler, Yönetici
-  Erişimleri, Çalışma Alanları, Kullanıcılar, Platform Denetimi; ui-smoke.
-- W5: test/leak.test.js from OpenAPI x-routes, lint sweep, overhead check,
-  docs (workspaces, upgrading 3.1 to 3.2, privacy), version 3.2.0, release.
+- W5: test/leak.test.js from OpenAPI x-routes, lint sweep, overhead check
+  (1 and 10 workspaces), docs (workspaces, upgrading 3.1 to 3.2, privacy),
+  version 3.2.0, PR ready, merge, tag, release.

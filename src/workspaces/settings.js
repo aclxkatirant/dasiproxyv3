@@ -224,6 +224,8 @@ function createWorkspaceSettings({ repo, ctx, getPlatformConfig, getPlatformSecr
     // What the workspace's members may see. No secret values, ever.
     function publicView() {
         const out = { ...DEFAULTS, ...file };
+        // Read-only here: the dashboard shows times in the platform's zone.
+        out.timezone = effective.timezone;
         out.secrets = {};
         for (const name of SECRET_KEYS) {
             const s = sealed[name];

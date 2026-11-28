@@ -12,7 +12,8 @@
 //   - probe strings never execute and never become elements
 //   - every dialog and drawer takes focus, traps Tab and closes on Escape
 //   - clickable things are reachable by keyboard
-// It also walks the first-run wizard and opens the public status page.
+// It also walks the first-run wizard, opens the public status page, and
+// goes through multi-user mode (--pages multiuser runs only that part).
 // BROWSER=<path> picks the browser. Without a Chromium-based browser the
 // script prints a message and exits 0 (skipped).
 
@@ -117,8 +118,10 @@ async function launch(exe) {
     return { send, listeners, close };
 }
 
-async function openTab(browser, extraHeaders) {
-    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
+// isolated: a tab with its own cookies (another signed-in user).
+async function openTab(browser, extraHeaders, { isolated = false } = {}) {
+    const context = isolated ? (await browser.send('Target.createBrowserContext')).browserContextId : undefined;
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', ...(context ? { browserContextId: context } : {}) });
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
     const send = (method, params) => browser.send(method, params, sessionId);
     const errors = [];
@@ -159,7 +162,9 @@ async function openTab(browser, extraHeaders) {
             if (await evaluate(expression)) return true;
             await sleep(50);
         }
-        throw new Error(`timed out waiting for ${what}`);
+        // Say where the page is stuck: it usually explains the timeout.
+        const where = await evaluate(`(() => { const sk = document.querySelector('#page .skeleton'); const err = document.querySelector('#page .state-error, #login-error'); return location.hash + ' | skeleton in: ' + (sk ? (sk.parentElement.className || sk.parentElement.id || sk.parentElement.tagName) : 'none') + ' | message: ' + (err ? err.textContent.slice(0, 120) : 'none') + ' | login: ' + !document.getElementById('login-view').hidden; })()`).catch(() => 'unknown');
+        throw new Error(`timed out waiting for ${what} (${where}; last errors: ${errors.slice(-3).join(' ; ') || 'none'})`);
     }
     const key = async (name, code, keyCode) => {
         const base = { key: name, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
@@ -284,26 +289,21 @@ async function checkOverlay(tab, label, defects) {
     }
 }
 
-async function dashboardRun(tab, base, defects, counts) {
-    await tab.size(1280);
-    await tab.goto(`${base}/`);
-    await tab.waitFor(`document.getElementById('login-view') && !document.getElementById('login-view').hidden`, 'login form');
-    await checkPage(tab, 'login@1280', defects);
-    await tab.setValue('#login-password', 0, helpers.TEST_PASSWORD);
-    await tab.evaluate(`document.getElementById('login-form').requestSubmit()`);
-    await tab.waitFor(READY, 'dashboard after login');
+// Opens every page at every width, checks it, and at two widths presses
+// every button to check the dialogs it opens.
+async function walkPages(tab, pages, prefix, defects, counts, { probePages = [] } = {}) {
     for (const width of WIDTHS) {
         await tab.size(width);
-        for (const page of PAGES) {
-            if (ONLY && !ONLY.includes(page)) continue;
-            const label = `${page}@${width}`;
+        for (const page of pages) {
+            if (ONLY && !ONLY.includes(page) && !ONLY.includes('multiuser')) continue;
+            const label = `${prefix}${page}@${width}`;
             await tab.evaluate(`location.hash = '#/${page}'`);
             await sleep(60);
             await tab.waitFor(READY, label);
             await sleep(350); // page data requests
             counts.pages++;
-            await checkPage(tab, label, defects, { expectProbe: ['rules', 'bans'].includes(page) });
-            await tab.shot(label.replace('@', '-'));
+            await checkPage(tab, label, defects, { expectProbe: probePages.includes(page) });
+            await tab.shot(label.replace(/[^a-z0-9]+/gi, '-'));
             if (!INTERACT_WIDTHS.has(width)) continue;
             const total = Math.min(await tab.evaluate(`${BUTTONS}.length`), 40);
             for (let i = 0; i < total; i++) {
@@ -323,12 +323,108 @@ async function dashboardRun(tab, base, defects, counts) {
             }
         }
     }
+}
+
+async function dashboardRun(tab, base, defects, counts) {
+    await tab.size(1280);
+    await tab.goto(`${base}/`);
+    await tab.waitFor(`document.getElementById('login-view') && !document.getElementById('login-view').hidden`, 'login form');
+    await checkPage(tab, 'login@1280', defects);
+    await tab.setValue('#login-password', 0, helpers.TEST_PASSWORD);
+    await tab.evaluate(`document.getElementById('login-form').requestSubmit()`);
+    await tab.waitFor(READY, 'dashboard after login');
+    await walkPages(tab, PAGES, '', defects, counts, { probePages: ['rules', 'bans'] });
     // Command palette and profile menu.
     await tab.size(1280);
     await tab.evaluate(`document.getElementById('profile-btn').click()`);
     await sleep(100);
     await checkPage(tab, 'profile menu@1280', defects);
     await tab.escape();
+}
+
+// Multi-user mode: login with a user name, the forced password change, the
+// workspace switcher, the workspace and platform pages, a viewer's read-only
+// view. Names carry probe strings where the API accepts them.
+async function multiUserRun(browser, mu, defects, counts) {
+    const base = `http://127.0.0.1:${mu.ctx.ports.dashboard}`;
+    const signIn = async (tab, username, password) => {
+        await tab.goto(`${base}/`);
+        await tab.waitFor(`document.getElementById('login-username-field') && !document.getElementById('login-username-field').hidden`, 'login form with a user name');
+        await tab.setValue('#login-username', 0, username);
+        await tab.setValue('#login-password', 0, password);
+        await tab.evaluate(`document.getElementById('login-form').requestSubmit()`);
+    };
+    const pick = async (tab, id) => {
+        await tab.evaluate(`(() => { const s = document.getElementById('ws-select'); s.value = '${id}'; s.dispatchEvent(new Event('change')); })()`);
+        await sleep(200);
+        await tab.waitFor(READY, 'workspace switch');
+        await sleep(300);
+    };
+
+    // Platform owner.
+    const admin = await openTab(browser, null, { isolated: true });
+    for (const width of WIDTHS) {
+        await admin.size(width);
+        await admin.goto(`${base}/`);
+        await admin.waitFor(`document.getElementById('login-username-field') && !document.getElementById('login-username-field').hidden`, 'login form with a user name');
+        await checkPage(admin, `mu login@${width}`, defects);
+        await admin.shot(`mu-login-${width}`);
+    }
+    await signIn(admin, 'admin', helpers.TEST_PASSWORD);
+    await admin.waitFor(READY, 'dashboard after login (owner)');
+    if (!(await admin.evaluate(`!document.getElementById('ws-bar').hidden && Boolean(document.getElementById('ws-select'))`))) defects.push('mu: the workspace bar is missing for the platform owner');
+    await walkPages(admin, ['workspaces', 'users', 'platformaudit', 'settings'], 'mu owner ', defects, counts);
+    await admin.size(1280);
+    await pick(admin, mu.workspaceId);
+    if (!(await admin.evaluate(`Boolean(document.querySelector('.ws-bar__admin'))`))) defects.push('mu: no "admin mode" sign while the owner is in another workspace');
+    await walkPages(admin, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'certs', 'settings', 'members', 'access'], 'mu owner in workspace ', defects, counts, { probePages: ['bans'] });
+
+    // A new user: forced password change first.
+    const user = await openTab(browser, null, { isolated: true });
+    await user.size(1280);
+    await signIn(user, 'ws.owner', mu.ownerPassword);
+    await user.waitFor(`Boolean(document.getElementById('force-form'))`, 'forced password change form');
+    for (const width of WIDTHS) {
+        await user.size(width);
+        await sleep(60);
+        await checkPage(user, `mu forced change@${width}`, defects);
+        await user.shot(`mu-force-${width}`);
+    }
+    if (await user.evaluate(`!document.getElementById('app-view').hidden`)) defects.push('mu: the dashboard is visible before the forced password change');
+    await user.setValue('#force-form input', 0, 'Smoke-own-password-2026');
+    await user.setValue('#force-form input', 1, 'Smoke-own-password-2026');
+    await user.evaluate(`document.getElementById('force-form').requestSubmit()`);
+    await user.waitFor(READY, 'dashboard after the forced change');
+    await user.size(1280);
+    const seen = await user.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.textContent), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`);
+    const view = JSON.parse(seen);
+    if (view.options.length !== 1) defects.push(`mu: a member sees ${view.options.length} workspaces in the switcher`);
+    for (const p of ['workspaces', 'users', 'platformaudit']) if (view.nav.includes(p)) defects.push(`mu: a member sees the platform page ${p}`);
+    for (const leak of ['default.test', 'Other Space']) if (view.text.includes(leak)) defects.push(`mu: a member sees "${leak}"`);
+    await walkPages(user, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings', 'members', 'access'], 'mu member ', defects, counts, { probePages: ['bans'] });
+    await user.size(1280);
+    await user.evaluate(`location.hash = '#/routes'`);
+    await sleep(400);
+    if (await user.evaluate(`[...document.querySelectorAll('#page [data-role="platform"]')].some((n) => !n.hidden)`)) defects.push('mu: a member sees route create/delete/upstream controls');
+
+    // A viewer: everything that changes something is switched off.
+    const viewer = await openTab(browser, null, { isolated: true });
+    await viewer.size(1280);
+    await signIn(viewer, 'ws.viewer', mu.viewerPassword);
+    await viewer.waitFor(`Boolean(document.getElementById('force-form'))`, 'forced password change form (viewer)');
+    await viewer.setValue('#force-form input', 0, 'Smoke-view-password-2026');
+    await viewer.setValue('#force-form input', 1, 'Smoke-view-password-2026');
+    await viewer.evaluate(`document.getElementById('force-form').requestSubmit()`);
+    await viewer.waitFor(READY, 'dashboard (viewer)');
+    for (const page of ['bans', 'rules', 'settings']) {
+        await viewer.evaluate(`location.hash = '#/${page}'`);
+        await sleep(500);
+        const live = await viewer.evaluate(`[...document.querySelectorAll('#page .btn--danger, #page .icon-btn--danger')].filter((n) => !n.disabled && n.offsetParent !== null).length`);
+        if (live) defects.push(`mu viewer ${page}: ${live} destructive control(s) are enabled`);
+        await checkPage(viewer, `mu viewer ${page}@1280`, defects);
+    }
+    if (await viewer.evaluate(`[...document.querySelectorAll('#nav .nav-item')].some((a) => ['members', 'access', 'audit'].includes(a.dataset.page))`)) defects.push('mu: a viewer sees owner pages in the menu');
+    return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`)];
 }
 
 async function wizardRun(tab, base, dataDir, defects) {
@@ -365,13 +461,36 @@ async function main() {
         config: { enableAccessLogs: true, statusPage: { enabled: true, host: 'status.test', title: PROBE.slice(0, 80), routes: [{ domain: 'shop.test', label: PROBE.slice(0, 60) }, 'api.test'] } },
     });
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
+    // Multi-user instance: one extra workspace with a route, an owner and a viewer.
+    const muCtx = await helpers.startApp({ vhosts: () => ({ 'default.test': upstream.port }), config: { multiUser: { enabled: true } } });
+    const mu = { ctx: muCtx, ownerPassword: 'Smoke-temp-owner-pw-1', viewerPassword: 'Smoke-temp-viewer-pw-1' };
+    {
+        const must = async (method, p, body) => {
+            const r = await helpers.admin(muCtx, method, p, body);
+            if (r.status >= 300) throw new Error(`seed ${method} ${p}: ${r.status} ${r.text.slice(0, 200)}`);
+            return r.json;
+        };
+        mu.workspaceId = (await must('POST', '/api/v1/workspaces', { name: 'A space with a rather long name to wrap' })).workspace.id;
+        await must('POST', '/api/v1/workspaces', { name: 'Other Space' });
+        const b = `/api/v1/workspaces/${mu.workspaceId}`;
+        await must('POST', `${b}/vhosts/add`, { domain: 'ws.test', port: upstream.port });
+        await must('POST', `${b}/bans/add`, { target: '198.51.100.88', reason: PROBE.slice(0, 190) });
+        await must('POST', '/api/v1/users', { username: 'ws.owner', password: mu.ownerPassword, workspaceId: mu.workspaceId, role: 'owner' });
+        await must('POST', '/api/v1/users', { username: 'ws.viewer', password: mu.viewerPassword, workspaceId: mu.workspaceId, role: 'viewer' });
+        await helpers.request(muCtx.ports.proxy, { path: '/hello', headers: helpers.cfHeaders('ws.test') });
+        await must('GET', `${b}/access-logs`);
+    }
     const browser = await launch(exe);
     let errors = [];
     try {
         await seed(ctx, upstream.port);
         const tab = await openTab(browser);
-        await dashboardRun(tab, `http://127.0.0.1:${ctx.ports.dashboard}`, defects, counts);
-        errors = errors.concat(tab.errors.map((e) => `dashboard: ${e}`));
+        if (!ONLY || ONLY.some((p) => PAGES.includes(p))) {
+            await dashboardRun(tab, `http://127.0.0.1:${ctx.ports.dashboard}`, defects, counts);
+            errors = errors.concat(tab.errors.map((e) => `dashboard: ${e}`));
+        }
+
+        if (!ONLY || ONLY.includes('multiuser')) errors = errors.concat(await multiUserRun(browser, mu, defects, counts));
 
         if (!ONLY) {
             const wizard = await openTab(browser);
@@ -392,6 +511,7 @@ async function main() {
         await browser.close();
         await ctx.close();
         await fresh.close();
+        await muCtx.close();
         await upstream.close();
     }
     const all = [...new Set([...defects, ...errors])];

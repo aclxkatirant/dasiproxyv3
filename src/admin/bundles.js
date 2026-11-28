@@ -62,6 +62,7 @@ function workspaceAscode(rt, deps) {
     function exportDoc() {
         const s = rt.settings.publicView();
         delete s.secrets;
+        delete s.timezone; // shown for convenience; it is a platform setting
         const set = rt.ruleStore.get();
         return { dasiiproxy: 'workspace-config', version: 1, exportedAt: new Date().toISOString(), settings: s, vhosts: rt.vhosts.toJSON(), rules: { rules: set.rules } };
     }

@@ -2005,3 +2005,83 @@ textarea {
 .cert-row .grow {
     min-width: 12rem;
 }
+
+/* ---- multi-user mode: workspace bar, one-time password panel ---- */
+.ws-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    padding: 10px 24px;
+    border-bottom: 1px solid var(--edge);
+    position: relative;
+    z-index: 1;
+}
+.ws-bar[hidden] {
+    display: none;
+}
+.ws-bar__label {
+    font-size: 12px;
+    color: var(--muted);
+}
+.ws-bar .select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 260px;
+}
+.ws-bar__admin {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--warn-text);
+    border: 1px solid currentColor;
+    overflow-wrap: anywhere;
+}
+.ws-bar__user {
+    overflow-wrap: anywhere;
+}
+.pw-panel {
+    display: grid;
+    gap: 8px;
+    margin: 12px 0;
+}
+.pw-panel__value {
+    font-size: 15px;
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+.pw-panel__notice {
+    color: var(--warn-text);
+}
+.dialog--wide {
+    width: min(560px, 100%);
+}
+.check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin: 12px 0;
+    cursor: pointer;
+}
+.check input {
+    margin-top: 3px;
+}
+.field__state {
+    min-height: 1.2em;
+}
+.list {
+    margin: 0 0 12px;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+}
+@media (max-width: 760px) {
+    .ws-bar {
+        padding: 8px 16px;
+    }
+}

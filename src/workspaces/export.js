@@ -46,6 +46,7 @@ function exportWorkspace(rt, passphrase, { now = () => Date.now() } = {}) {
     if (!passphraseOk(passphrase)) throw Object.assign(new Error('export.passphrase'), { code: 'export.passphrase' });
     const settings = rt.settings.publicView();
     delete settings.secrets;
+    delete settings.timezone;
     const live = rt.settings.get();
     const secrets = {};
     for (const name of Object.keys(rt.settings.publicView().secrets)) if (typeof live[name] === 'string' && live[name]) secrets[name] = live[name];

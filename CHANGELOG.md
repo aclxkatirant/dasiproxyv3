@@ -24,6 +24,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   (`.../error-pages`), a status page, encrypted export and import.
   `dasiiproxy backup` and `restore` now include `rules.json`, the workspace
   model and every workspace.
+- Dashboard: "Çoklu Kullanıcı Modu" card in Ayarlar, login with Kullanıcı
+  Adı, forced "Şifreni Değiştir" step, workspace switcher, pages Üyeler,
+  Yönetici Erişimleri, Çalışma Alanları, Kullanıcılar and Platform
+  Denetimi, "Kullanıcı Ekle" with a one-time generated password.
 - Route option `maintenance` (maintenance page while the route keeps its
   target) and `POST /api/v1/routes/options`.
 - `scripts/ui-smoke.mjs`: dashboard smoke test in a headless browser (no
