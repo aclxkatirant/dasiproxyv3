@@ -24,7 +24,8 @@ const CONNECTIONS = Number(process.env.BENCH_CONNECTIONS || 50);
 const UA = 'Mozilla/5.0 (bench)';
 const POST_BODY = Buffer.alloc(10 * 1024, 'y');
 const PASS = { ipWhitelist: ['198.51.100.1'] };
-const base = { host: 'bench.test', 'cf-ray': 'bench', 'cf-connecting-ip': '198.51.100.1', 'user-agent': UA };
+// BENCH_WORKSPACE_HOST=1: the benchmarked host belongs to a workspace other than the default one.
+const base = { host: process.env.BENCH_WORKSPACE_HOST ? 'ws.bench.test' : 'bench.test', 'cf-ray': 'bench', 'cf-connecting-ip': '198.51.100.1', 'user-agent': UA };
 
 const scenarios = {
     // a-c whitelist the load generator so they measure the pass-through path,
@@ -47,7 +48,7 @@ const scenarios = {
         req: (i) =>
             [
                 { path: '/.env', headers: base },
-                { headers: { host: 'bench.test', 'user-agent': UA } }, // not via Cloudflare
+                { headers: { host: base.host, 'user-agent': UA } }, // not via Cloudflare
                 { headers: { ...base, 'user-agent': 'x' } },
                 { headers: { ...base, 'user-agent': 'GPTBot/1.0' } },
             ][i % 4],
@@ -130,7 +131,7 @@ function runScenario(name, direct) {
                 result = await load(msg.port, sc.req, msg.auth);
                 child.send('end');
             } else {
-                resolve({ scenario: direct ? `${name}-direct` : name, ...(process.env.BENCH_WORKERS && !direct ? { workers: process.env.BENCH_WORKERS } : {}), durationMs: DURATION_MS, connections: CONNECTIONS, ...result, proxy: msg });
+                resolve({ scenario: direct ? `${name}-direct` : name, ...(process.env.BENCH_WORKSPACES && !direct ? { workspaces: Number(process.env.BENCH_WORKSPACES), workspaceHost: Boolean(process.env.BENCH_WORKSPACE_HOST) } : {}), ...(process.env.BENCH_WORKERS && !direct ? { workers: process.env.BENCH_WORKERS } : {}), durationMs: DURATION_MS, connections: CONNECTIONS, ...result, proxy: msg });
             }
         });
         child.on('error', reject);

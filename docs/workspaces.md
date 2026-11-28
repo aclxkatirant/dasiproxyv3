@@ -125,7 +125,7 @@ fingerprint.
 | Notifications, outbound webhooks | Per-workspace channels; platform channels are separate and get only platform events. |
 | API tokens | Per workspace and role-scoped; a token works only on its own workspace's API. Platform tokens are separate. |
 | Config as code | One document per workspace; it cannot change domains or upstream targets unless the platform owner applies it. The platform document is separate. |
-| Status page | Per workspace, on a host that workspace owns. |
+| Status page | Per workspace, on a sub-domain of one of its own hosts (for example `status.shop.example.com`) that is nobody's route. |
 | Error pages | The English platform page by default; a workspace can supply its own. |
 | Metrics | `/metrics` is platform-only and has a bounded `workspace` label. A scoped endpoint exists for workspace tokens. |
 | Audit log, "Neden engellendi?" | Entries carry the workspace; a request id resolves only inside the workspace that served the request. |
@@ -149,7 +149,8 @@ fingerprint.
     workspace.json                 workspace settings
     workspace-secrets.json         encrypted secrets (AES-256-GCM, key derived from the platform secret and the workspace id)
     api-tokens.json  audit.log  admin-access.log
-    logs/  backups/  error-pages/
+    dpsessions.json  stats.json    (with storage "json"; rows in dasiiproxy.db with "sqlite")
+    logs/  error-pages/
 ```
 
 The default workspace is the platform owner's. Its bans and rules are the
@@ -164,6 +165,109 @@ All workspace file access goes through `src/workspaces/repository.js`. It
 needs a workspace context, a context can only be made from a valid id, and
 file names come from a fixed table. `npm run lint` fails if another file
 builds a path into `workspaces/`.
+
+## Getting started
+
+1. Switch the mode on: Ayarlar, "Çoklu Kullanıcı Modu" (or
+   `dasiiproxy multiuser enable`). Your own login is now user name `admin`
+   with the password you already have.
+2. Create a workspace: Çalışma Alanları, "Oluştur" (or
+   `dasiiproxy workspace create "Ayşe"`). Set quotas and, if you want, the
+   ports it may use.
+3. Open the workspace (button "Aç") and add its routes on the Rotalar page
+   (or `dasiiproxy add shop.example.com 3000 --workspace <id|slug>`). Only
+   you can create, delete or re-target routes.
+4. Create the account: Kullanıcılar, "Kullanıcı Ekle". Pick the workspace
+   and the role, copy the Geçici Şifre, tick the box, hand the password over
+   on a safe channel. The user must set a password of their own at first
+   login. (CLI: `dasiiproxy user create ayse --workspace <id|slug> --role owner`.)
+5. The workspace owner enters their own Cloudflare token and zone,
+   notification channels and API tokens in their workspace.
+
+## API
+
+Every request that works on a workspace has the same name it has in a
+single-user installation, below the workspace:
+
+```
+/api/bans/add                         default workspace (platform owner only)
+/api/v1/workspaces/{id}/bans/add      workspace {id}, by role
+```
+
+`docs/openapi.yaml` lists every route with the role it needs (`x-role`) and
+has the whole table under `x-routes`; it is generated from
+`src/admin/routes.js` (`node scripts/openapi-sync.js`).
+
+- A workspace that does not exist and one you are not a member of both
+  answer 404 `workspace.notFound`.
+- API tokens are made per workspace (Ayarlar, "API anahtarları") with
+  scopes and a role, and work only on that workspace's paths. Management
+  routes (`/api/v1/workspaces`, `/api/v1/users`, `/api/v1/me`,
+  `/api/v1/platform`) accept dashboard sessions only.
+- While the mode is off, every path under those four prefixes answers 404.
+
+Workspace-only requests:
+
+| Request | Role | What |
+| --- | --- | --- |
+| `POST .../secrets` `{ name, value }` | owner | set, rotate (send the new value) or remove (empty value) a secret: `cfApiToken`, `discordWebhook`, `telegramBotToken`, `notifyWebhookSecret` |
+| `POST .../routes/options` `{ domain, options }` | editor | options inside a route, including `maintenance: true` |
+| `GET`/`POST .../error-pages` `{ code, html }` | viewer / editor | custom error pages: static HTML from a short list of tags, at most 48 KB; used after `customErrorPages: true` |
+| `POST .../config` `{ cfZones: { "example.com": "<zone id>" } }` | owner | zone per domain when the workspace's domains live in several zones |
+| `GET .../metrics/prometheus` | viewer | Prometheus text for this workspace |
+| `POST /api/v1/workspaces/{id}/export` `{ passphrase }` | owner | encrypted export |
+| `POST /api/v1/workspaces/{id}/import` `{ export, passphrase }` | platform owner | restore settings, secrets, bans and rules; routes are returned, not assigned |
+| `GET /api/v1/workspaces/{id}/admin-access` | owner | the admin access trail |
+
+## Admin access transparency
+
+The platform owner can open any workspace. Every such request (reads and
+writes, also refused ones) is appended to the workspace's
+`admin-access.log`: time, the owner's user name, method, path, query
+(filters and ranges) and client IP. The workspace owner sees the list on
+the "Yönetici Erişimleri" page. There is no request that edits or deletes
+entries; the file rotates at 10 MB like the audit log. The same entries
+appear on the platform owner's "Platform Denetimi" page.
+
+When the platform owner opens log-like views (access log, sessions,
+decisions) the workspace's notification channels get a notice. Either side
+can switch that notice off (`multiUser.notifyAdminAccess`, workspace
+setting `notifyAdminAccess`); the trail is written regardless.
+
+The dashboard shows "Yönetici modu" in the bar whenever the platform owner
+is inside another workspace.
+
+What this cannot see: anyone with shell access to the machine can read the
+files directly without leaving an entry here.
+
+## Backup, export and restore
+
+- `dasiiproxy backup` / `restore` cover the platform files, the workspace
+  model (`workspaces.json`, `users.json`) and every workspace's routes,
+  bans, rules, settings, sealed secrets and API tokens. Workspace secrets
+  stay sealed inside the backup; `secrets.json` (which holds the key they
+  are sealed with) is in the backup too, so use `--passphrase-stdin`.
+  Access logs, statistics and sessions are not part of a backup.
+- One workspace: `POST /api/v1/workspaces/{id}/export` gives an encrypted
+  document (scrypt + AES-256-GCM, passphrase of at least 12 characters)
+  with its settings, secrets, routes, bans and rules. Deleting a workspace
+  with a passphrase returns such an export as its last answer.
+  `.../import` restores into an existing workspace and hands the routes
+  back for the platform owner to assign.
+- Losing `secrets.json` makes workspace secrets unreadable; they then show
+  as "set, not usable" and must be entered again.
+- `dasiiproxy migrate-storage --to sqlite|json` moves the sessions and
+  statistics of every workspace.
+
+## Migration and going back
+
+`dasiiproxy migrate` (and switching the mode on) writes `workspaces.json`
+and `users.json`: one workspace, `default`, and the platform owner. No
+existing file is moved or rewritten; `--dry-run` reports only; a second run
+changes nothing. To go back to 3.1, switch the mode off and delete the two
+files (and `workspaces/` if you created workspaces). With
+`storage: "sqlite"`, run `dasiiproxy migrate-storage --to json` before
+installing 3.1: the 3.2 table has a workspace column 3.1 does not know.
 
 ## Limits
 
@@ -182,8 +286,10 @@ builds a path into `workspaces/`.
 ## Cross-user leak threat model
 
 Every place where data could cross from one workspace to another, and what
-stops it. `test/leak.test.js` (W5) exercises the API side of this list for
-every endpoint; the other items have their own tests.
+stops it. `test/leak.test.js` walks every endpoint and stream of
+`docs/openapi.yaml` as the members and the token of one workspace against
+another workspace and fails the build when an endpoint is not covered;
+the other items are tested in `test/workspaces*.test.js`.
 
 | # | Surface | Risk | Control |
 | --- | --- | --- | --- |
@@ -195,13 +301,13 @@ every endpoint; the other items have their own tests.
 | 6 | "Neden engellendi?" request id lookup | Guessing or pasting another workspace's request id | Decisions are recorded in the serving workspace's log only; an unknown id answers 404 like any other. |
 | 7 | Metrics | Host names or counts of other workspaces in a scoped view | Each workspace has its own counters. `/metrics` is platform-only; the label is the workspace id only (bounded), never an IP or URL. |
 | 8 | Microcache | A cached answer served for another workspace's host; purge or statistics across workspaces | Keys include the host and a host belongs to one workspace. Purge accepts only hosts of the caller's workspace; statistics are per workspace. |
-| 9 | Error pages | A custom page of one workspace shown on another's host | Pages are looked up through the workspace that owns the host. |
+| 9 | Error pages | A custom page of one workspace shown on another's host; a page that runs script or loads something | Pages are looked up through the workspace that owns the host. A page is accepted only if it is built from a short allowlist of tags and attributes, and it is served with `default-src 'none'`. |
 | 10 | Notifications and outbound webhooks | An alert about workspace A sent to B's channel; a URL shown to a viewer | Each workspace has its own notifier with its own channels; events are raised on the workspace that owns the host. Channel URLs are redacted for viewers and tokens. |
-| 11 | Backups and exports | A workspace export containing platform secrets or other workspaces | A workspace export reads only through the repository context of that workspace; secrets are left out unless the export is encrypted. |
+| 11 | Backups and exports | A workspace export containing platform secrets or other workspaces | A workspace export is built from that workspace's runtime only and is always encrypted with a passphrase. The full backup is the machine owner's (CLI) and keeps workspace secrets sealed. |
 | 12 | CLI | Output mixing workspaces | `--workspace` selects one; the CLI is run by the machine owner, who can read everything anyway. |
 | 13 | Plugins | Hooks see all traffic | Documented: trusted code, platform-only. Hooks get the workspace id. |
 | 14 | Config as code | Applying a document changes another workspace or assigns a domain | One document per workspace, applied to that workspace's stores; routes' domains and upstream targets are refused for non-platform actors. |
-| 15 | Status pages | A status page listing another workspace's routes | Only routes of the workspace that owns the status host can be listed. |
+| 15 | Status pages | A status page listing another workspace's routes, or sitting on another workspace's host | The host must be a sub-domain of an own host and nobody's route or status page; only own routes can be listed. Checked on every write of the setting and again when a request is served; requests to it are recorded in that workspace. |
 | 16 | Rate-limit, session and score stores | One workspace's traffic limiting, identifying or scoring clients of another | Rate-limit tables and dpsession maps are per workspace. Scores are global by decision; the scoped view only answers for clients seen in the workspace. |
 | 17 | Bans and whitelist | A workspace ban blocking another workspace; details of global bans | Workspace lists are consulted only for that workspace's hosts. Global entries are shown without reason or source. |
 | 18 | Rules | A workspace rule matching another workspace's host; `route` action sending traffic to another workspace's upstream | Workspace rules run only for the workspace's hosts; a host scope outside the workspace is rejected at validation; `route` resolves its target in the workspace's own routes. |
@@ -214,4 +320,4 @@ every endpoint; the other items have their own tests.
 | 25 | Login | Learning which user names exist; locking another user out | One answer and equal work for every failure; lockout per user name and per IP, not for the installation. |
 | 26 | Platform owner access | Silent reading of a workspace's data | Every request of the platform owner on another workspace's API writes an entry to that workspace's admin access log (append-only, no delete endpoint), visible to the workspace owner. |
 | 27 | Host assignment | A second workspace claiming a host or a covering wildcard | Host index is unique across workspaces; assignment is a platform-owner action. |
-| 28 | Worker processes | A follower serving with an outdated workspace list | The leader owns the files; followers reload them and receive a reload message after every change. |
+| 28 | Worker processes | A follower serving with an outdated workspace list | The leader owns the files; followers watch the data directory and the workspace directories and reload on every change. A follower's automatic ban inside a workspace is sent to the leader with the workspace id. |

@@ -71,6 +71,25 @@ A bare `cf-ray` header proves nothing and is not used for trust decisions.
    of at least 32 random bytes (`node bin/dasiiproxy.js gen-key`). The key is
    sent as `Authorization: Bearer <key>`, never in the URL.
 
+## Multi-user mode
+
+Off by default. When several people share one installation
+([workspaces.md](workspaces.md)):
+
+- It separates workspaces in the dashboard and the API. It does not
+  separate them on the operating system; the upstream sites are not
+  isolated from each other by dasiiproxy.
+- Who may call what is declared in one table (`src/admin/routes.js`);
+  handlers are built per workspace and can only reach that workspace's
+  stores. `test/leak.test.js` tries every endpoint across workspaces.
+- Workspace secrets are sealed with AES-256-GCM under a key derived from
+  `platformSecret` in `secrets.json`; keep that file (and backups without
+  a passphrase) as safe as before.
+- Plugins see all traffic of all workspaces. Do not enable plugins you did
+  not read.
+- Give each person their own account and ask them to switch on two-step
+  verification; a workspace's security score shows who has not.
+
 ## Reporting vulnerabilities
 
 See `SECURITY.md` (added with the documentation phase). Until then, open a

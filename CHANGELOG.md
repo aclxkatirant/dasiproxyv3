@@ -4,6 +4,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.2.0] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Multi-user mode is
+off by default; with it off the installation behaves like 3.1.
+
 ### Added
 
 - Multi-user mode ("Çoklu Kullanıcı Modu"), off by default

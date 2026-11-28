@@ -128,7 +128,7 @@ test('live: over capacity a low-priority route gets 503 with Retry-After; the sl
         res.end('ok');
     });
     const ctx = await startApp({
-        config: { atr: { enabled: true, capacity: 2, reservedCritical: 1, queueSize: 0, retryAfterSeconds: 9 } },
+        config: { atr: { enabled: true, capacity: 2, reservedCritical: 1, queueSize: 0, retryAfterSeconds: 9, eventLoopShedMs: 60000 } }, // a busy runner must not shed by event-loop delay here
         vhosts: { 'low.test': { port: up.port, priority: 'low' }, 'vip.test': { port: up.port, priority: 'critical' } },
         appOptions: { healthChecks: false },
     });

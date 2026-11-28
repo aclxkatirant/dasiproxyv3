@@ -66,6 +66,20 @@ function waitForPort(port) {
     } else if (!direct) {
         ctx = await startApp({ vhosts: { 'bench.test': String(upstream.port) }, config: JSON.parse(configJson || '{}') });
         port = ctx.ports.proxy;
+        // BENCH_WORKSPACES=N: N workspaces in total (the default one plus N-1
+        // others with five routes each). BENCH_WORKSPACE_HOST=1 moves the
+        // benchmarked host into one of them.
+        const total = Number(process.env.BENCH_WORKSPACES || 1);
+        for (let i = 1; i < total; i++) {
+            const ws = ctx.app.registry.createWorkspace({ name: `Bench ${i}` });
+            ctx.app.workspaces.sync();
+            const rt = ctx.app.workspaces.get(ws.id);
+            for (let j = 0; j < 5; j++) ctx.app.workspaces.setRoute(rt, `w${i}-${j}.bench.test`, String(upstream.port));
+            if (i === 1 && process.env.BENCH_WORKSPACE_HOST) {
+                rt.settings.update({ ipWhitelist: (JSON.parse(configJson || '{}').ipWhitelist || []) });
+                ctx.app.workspaces.setRoute(rt, 'ws.bench.test', String(upstream.port));
+            }
+        }
         if (directArg === 'dashboard') {
             port = ctx.ports.dashboard;
             auth = await login(ctx);

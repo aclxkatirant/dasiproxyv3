@@ -15,9 +15,10 @@ Design: docs/workspaces.md. Tests: test/workspaces*.test.js.
   status pages, backup/restore with workspaces, export/import.
 - W4 dashboard: public/dashboard.js (multi-user block), password-gen.js,
   ui-smoke multi-user walk, test/workspaces-ui.test.js.
+- W5: test/leak.test.js (every route, 2 leaks fixed), overhead check,
+  docs, version 3.2.0.
 
 ## Next
 
-- W5: test/leak.test.js from OpenAPI x-routes, lint sweep, overhead check
-  (1 and 10 workspaces), docs (workspaces, upgrading 3.1 to 3.2, privacy),
-  version 3.2.0, PR ready, merge, tag, release.
+- Release: CI and CodeQL green on the last commit, then mark PR #9 ready,
+  merge to main, tag `v3.2.0`, GitHub release from CHANGELOG.

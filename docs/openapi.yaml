@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dasiiproxy admin API
-  version: 3.1.0
+  version: 3.2.0
   description: |
     API behind the dashboard, served on the dashboard listener
     (127.0.0.1:8081 by default). Authentication is a session cookie
@@ -11,6 +11,13 @@ info:
     matches `Host` when present. Bodies are JSON (`application/json`, at
     most 64 KB). Errors are `{ "error": "<Turkish message>", "code": "<stable code>" }`.
     Admin actions are recorded in the audit log.
+
+    Multi-user mode (off by default, see workspaces.md): every request that
+    works on a workspace also exists as `/api/v1/workspaces/{id}/...` with
+    the role named in `x-role`; the legacy paths mean the default workspace
+    and are the platform owner's. `x-routes` at the end of this document is
+    the complete route table (level, role, token scope). Routes of level
+    `manage` answer 404 while the mode is off and never accept API tokens.
   license:
     name: Apache-2.0
 servers:

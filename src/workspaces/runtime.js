@@ -549,9 +549,10 @@ function createWorkspaces({
         // The status page served on this host name, if a workspace has one.
         // Checked again here, so a setting that got in another way (a file
         // edited by hand) cannot put a page on a host outside the workspace.
+        // Returns the runtime whose status page it is (rt.statusPage answers).
         statusFor(host) {
-            if (ownerOf(host)) return null;
-            for (const rt of runtimes.values()) if (rt.statusPage.matches(host) && rt.vhosts.entries().some(([h]) => host.endsWith(`.${h}`))) return rt.statusPage;
+            if (!host || ownerOf(host)) return null;
+            for (const rt of runtimes.values()) if (rt.statusPage.matches(host) && rt.vhosts.entries().some(([h]) => host.endsWith(`.${h}`))) return rt;
             return null;
         },
         statusHostTaken,

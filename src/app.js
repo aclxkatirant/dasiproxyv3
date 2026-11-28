@@ -762,8 +762,11 @@ function createApp(options = {}) {
             ws.metrics.requestStarted();
             if (ctx.ip) ws.sawClient(ctx.ip);
         }
+        // A workspace's status page lives on a host that is not a route; its
+        // requests belong to that workspace, not to the default one.
+        const statusOwner = !ws && decision.reason === 'host.unknown' ? workspaces.statusFor(ctx.host) : null;
         // A request id resolves only in the workspace that served the request.
-        (ws ? ws.decisions : decisions).record(ctx.requestId, decision, req);
+        (ws || statusOwner || { decisions }).decisions.record(ctx.requestId, decision, req);
         const { ip, host, route } = ctx;
 
         // The dpsession API lives on its own domain, which need not be a vhost.
@@ -773,10 +776,7 @@ function createApp(options = {}) {
         }
         // The public status page also has its own host name (not a route).
         if (decision.reason === 'host.unknown' && statusPage.matches(host)) return statusPage.handle(req, res);
-        if (decision.reason === 'host.unknown') {
-            const wsStatus = workspaces.statusFor(host);
-            if (wsStatus) return wsStatus.handle(req, res);
-        }
+        if (statusOwner) return statusOwner.statusPage.handle(req, res);
         if (decision.action === 'reject') return sendRejection(res, decision);
         // Rule actions: drop closes the socket without an answer; redirect
         // sends the validated location.
@@ -1234,6 +1234,7 @@ function createApp(options = {}) {
     const dashboardServer = createDashboardServer({
         settings,
         auth,
+        sseIntervalMs: options.sseIntervalMs,
         registry,
         accounts,
         repo,

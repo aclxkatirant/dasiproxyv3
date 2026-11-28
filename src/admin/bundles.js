@@ -52,6 +52,17 @@ function defaultBundle(deps) {
             return true;
         },
         prometheusText: () => deps.metrics.prometheus(),
+        // Health checks run for every workspace's routes; the default
+        // workspace's pages show its own (found by test/leak.test.js).
+        health: deps.health && {
+            ...deps.health,
+            snapshot() {
+                const all = deps.health.snapshot();
+                const out = {};
+                for (const host of Object.keys(all)) if (vhosts.get(host)) out[host] = all[host];
+                return out;
+            },
+        },
     };
 }
 

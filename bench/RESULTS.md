@@ -135,3 +135,24 @@ single upstream or generator (a-direct is 10 873 rps), so they cannot show
 the workers' gain. Session churn, which is proxy-bound, scales about 3x.
 Proxy-side metrics (event-loop delay, CPU, RSS) are not collected in worker
 mode.
+
+## v3.2.0: overhead of workspaces (pass-through and attack mix)
+
+Same machine and settings as the V0 check above (5 s, 50 connections), two
+rounds each. `BENCH_WORKSPACES=N` loads N workspaces in total (the default
+one plus N-1 others with five routes each); `BENCH_WORKSPACE_HOST=1` moves
+the benchmarked host into one of them, so the request takes the workspace
+path (workspace whitelist, bans, limiter, rules, metrics, decision log).
+
+| Scenario | 1 workspace | 10 workspaces, default host | 10 workspaces, workspace host |
+|---|---:|---:|---:|
+| a pass-through small (rps) | 2 331 / 2 377 | 2 331 / 2 380 | 2 320 / 2 340 |
+| e attack mix (rps) | 8 675 / 8 746 | 8 499 / 8 671 | 8 698 / 8 910 |
+
+Loading ten workspaces changes nothing measurable for the default
+workspace (0 % on pass-through, 1-2 % on the attack mix, the same size as
+the difference between two rounds). A host that belongs to a workspace
+costs about 1 % on pass-through. Both are under the 3 % limit, so nothing
+was optimised. In-process, without sockets, one pipeline evaluation costs
+11.9 µs with no extra workspace and 12.4 µs with ten (best of seven runs of
+100 000).

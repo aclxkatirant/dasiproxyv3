@@ -16,7 +16,7 @@ Self-hosted reverse proxy and traffic protection for sites behind Cloudflare. No
 
 ## Commands
 
-- `npm test` - node:test, serial, 272 tests at 3.1.0 (270 pass, 2 skipped) (helpers: `test/helpers.js`).
+- `npm test` - node:test, serial (helpers: `test/helpers.js`); `test/leak.test.js` must cover every route.
 - `npm run lint` - syntax, DOM-sink ban, language policy (`scripts/lint.js`).
 - `npm run bench` - local load test. `node server.js` - run.
 - CI: lint, test, `npm audit` on Ubuntu and Windows (Node 22, 24); Docker build; installer checks; CodeQL.
@@ -35,6 +35,6 @@ then update `STATUS.md` (Done / Next / Notes) so a new session can continue.
 - `src/admin/` dashboard server, sessions and CSRF, password, TOTP, API tokens, audit.
 - `src/config/` settings (`config.json` + `secrets.json`, env overrides), vhosts, config as code.
 - `src/storage/` adapter for sessions and stats (JSON default, `node:sqlite` optional).
-- `src/integrations/`, `src/tls/`, `src/cluster/`, `src/plugins/`, `src/status/`,
-  `src/stats/`, `src/logging/`, `src/sessions/`, `src/cli/`, `src/util/`.
+- `src/workspaces/` multi-user mode: registry, runtime (stores per workspace), repository (only code building workspace paths). Routes and roles: `src/admin/routes.js`; after changing it run `node scripts/openapi-sync.js`.
+- `src/integrations/`, `src/tls/`, `src/cluster/`, `src/plugins/`, `src/status/`, `src/stats/`, `src/logging/`, `src/sessions/`, `src/cli/`, `src/util/`.
 - `public/`, `dashboard.html` dashboard UI; `bin/` CLI; `sdk/`; `docs/`; `test/`; `scripts/`; `staticPages/` (generated).
