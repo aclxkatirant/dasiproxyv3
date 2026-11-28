@@ -5,6 +5,12 @@
 //   dasiiproxy set-password      prompt (hidden) and store a scrypt hash
 //   dasiiproxy set-password --stdin   read the password from stdin (scripts)
 //   dasiiproxy gen-key           create a new dpsession API key (shown once)
+//   dasiiproxy status            install summary, and whether the server runs
+//   dasiiproxy add <domain> <port|maintenance>, remove <domain>
+//   dasiiproxy ban <ip|cidr> [--minutes N] [--reason TEXT], unban <ip|cidr>
+//   dasiiproxy backup [--out FILE] [--passphrase-stdin]
+//   dasiiproxy restore <FILE> [--passphrase-stdin]
+//   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
 
 const path = require('path');
@@ -13,6 +19,19 @@ const { createSettings } = require('../src/config/settings');
 const { hashPassword, hashPasswordSync, passwordProblem } = require('../src/admin/password');
 const { generateApiKey } = require('../src/sessions/api');
 const { openTty, readLine, readStdinLine } = require('../src/cli/prompt');
+const cmds = require('../src/cli/commands');
+
+// "--name value" or "--name=value"; undefined when absent.
+function flag(args, name) {
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === `--${name}`) return args[i + 1];
+        if (args[i].startsWith(`--${name}=`)) return args[i].slice(name.length + 3);
+    }
+    return undefined;
+}
+const VALUE_FLAGS = /^--(minutes|reason|out|from)$/;
+const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.test(args[i - 1])));
+const yesNo = (v) => t(v ? 'cli.yes' : 'cli.no');
 
 const dataDir = process.env.DASIIPROXY_DATA_DIR || path.join(__dirname, '..');
 
@@ -60,6 +79,88 @@ async function main(argv) {
     }
     if (cmd === 'set-password') return setPassword(args);
     if (cmd === 'gen-key') return genKey();
+    if (cmd === 'status') {
+        const s = await cmds.status(dataDir);
+        out(t('cli.status', { ...s, running: yesNo(s.running), passwordSet: yesNo(s.passwordSet), twoFactor: yesNo(s.twoFactor) }));
+        return 0;
+    }
+    if (cmd === 'add') {
+        const [domain, port] = positional(args);
+        const r = cmds.addRoute(dataDir, domain, port);
+        if (!r.ok) {
+            out(t(r.error === 'port' ? 'errors.portInvalid' : 'errors.domainInvalid', { domain: String(domain) }));
+            return 1;
+        }
+        out(t('cli.routeAdded', { domain: r.host, port }));
+        out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'remove') {
+        const [domain] = positional(args);
+        if (!cmds.removeRoute(dataDir, domain)) {
+            out(t('errors.domainNotFound'));
+            return 1;
+        }
+        out(t('cli.routeRemoved', { domain }));
+        out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'ban') {
+        const [target] = positional(args);
+        const minutes = Number(flag(args, 'minutes') || 0);
+        if (!Number.isInteger(minutes) || minutes < 0) {
+            out(t('errors.banDuration'));
+            return 1;
+        }
+        const entry = await cmds.ban(dataDir, target, { minutes, reason: flag(args, 'reason') || 'manual' });
+        if (!entry) {
+            out(t('errors.ipRequired'));
+            return 1;
+        }
+        out(t(minutes ? 'cli.bannedFor' : 'cli.banned', { target: entry.target, minutes }));
+        out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'unban') {
+        const [target] = positional(args);
+        if (!(await cmds.unban(dataDir, target))) {
+            out(t('errors.banNotFound'));
+            return 1;
+        }
+        out(t('cli.unbanned', { target }));
+        out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'backup' || cmd === 'restore') {
+        const passphrase = args.includes('--passphrase-stdin') ? await readStdinLine() : undefined;
+        if (cmd === 'backup') {
+            const r = cmds.createBackup(dataDir, { out: flag(args, 'out'), passphrase });
+            out(t(r.encrypted ? 'cli.backupEncrypted' : 'cli.backupPlain', { file: r.file, count: r.files.length }));
+            return 0;
+        }
+        const [file] = positional(args);
+        try {
+            const r = cmds.restoreBackup(dataDir, file, { passphrase });
+            out(t('cli.restored', { count: r.restored.length, safety: r.safetyBackup }));
+            out(t('cli.reloadHint'));
+            return 0;
+        } catch (e) {
+            const key = { PASSPHRASE: 'cli.passphraseRequired', DECRYPT: 'cli.decryptFailed' }[e.code] || 'cli.backupInvalid';
+            out(t(key));
+            return 1;
+        }
+    }
+    if (cmd === 'migrate') {
+        const dryRun = args.includes('--dry-run');
+        const report = cmds.migrate(dataDir, { from: flag(args, 'from') || dataDir, dryRun });
+        for (const st of report.steps) {
+            const { file, action, ...detail } = st;
+            out(t('cli.migrateStep', { file, action: t(`cli.migrateAction.${action}`), detail: JSON.stringify(detail) }));
+        }
+        for (const w of report.warnings) out(t(`cli.migrateWarn.${w.code.replace(/\.(\w)/g, (m, c) => c.toUpperCase())}`, { domain: w.domain || '', keys: (w.keys || []).join(', ') }));
+        out(t(dryRun ? 'cli.migrateDry' : 'cli.migrateDone', { backup: report.backup || '', report: report.reportFile || '' }));
+        return 0;
+    }
     out(t('cli.unknownCommand', { cmd }));
     out(t('cli.usage'));
     return 1;

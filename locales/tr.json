@@ -49,14 +49,42 @@
         "upstreamDown": "Hedef sunucuya ulaşılamıyor."
     },
     "cli": {
-        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  set-password    Panel şifresini ayarlar\n  gen-key         Yeni bir dpsession API anahtarı üretir\n  --help          Bu yardımı gösterir",
+        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
         "unknownCommand": "Bilinmeyen komut: {{cmd}}",
         "passwordPrompt": "Yeni panel şifresi: ",
         "passwordConfirm": "Şifreyi tekrar girin: ",
         "passwordMismatch": "Şifreler eşleşmiyor.",
         "passwordWeak": "Şifre zayıf: {{reason}}",
         "passwordSaved": "Panel şifresi kaydedildi.",
-        "keyGenerated": "Yeni dpsession API anahtarı (yalnızca bir kez gösterilir):\n{{key}}"
+        "keyGenerated": "Yeni dpsession API anahtarı (yalnızca bir kez gösterilir):\n{{key}}",
+        "yes": "evet",
+        "no": "hayır",
+        "status": "dasiiproxy {{version}}\nVeri klasörü: {{dataDir}}\nÇalışıyor: {{running}} (panel {{dashboard}})\nRotalar: {{routes}}  Yasaklar: {{bans}}\nŞifre ayarlı: {{passwordSet}}  İki adımlı doğrulama: {{twoFactor}}\nWAF modu: {{wafMode}}",
+        "routeAdded": "Rota eklendi: {{domain}} → {{port}}",
+        "routeRemoved": "Rota silindi: {{domain}}",
+        "banned": "Kalıcı olarak yasaklandı: {{target}}",
+        "bannedFor": "{{minutes}} dakika yasaklandı: {{target}}",
+        "unbanned": "Yasak kaldırıldı: {{target}}",
+        "reloadHint": "Çalışan sunucu değişikliği otomatik alır; otomatik yenileme kapalıysa: sudo systemctl reload dasiiproxy",
+        "backupPlain": "Yedek alındı ({{count}} dosya): {{file}}\nUyarı: yedek gizli anahtarları içerir ve şifresizdir. Güvenli bir yerde saklayın.",
+        "backupEncrypted": "Şifreli yedek alındı ({{count}} dosya): {{file}}",
+        "restored": "{{count}} dosya geri yüklendi. Önceki durumun yedeği: {{safety}}",
+        "passphraseRequired": "Bu yedek şifreli. Parolayı --passphrase-stdin ile verin.",
+        "decryptFailed": "Yedek açılamadı: parola yanlış ya da dosya bozuk.",
+        "backupInvalid": "Bu dosya geçerli bir dasiiproxy yedeği değil.",
+        "migrateStep": "{{file}}: {{action}} {{detail}}",
+        "migrateAction": {
+            "converted": "dönüştürüldü",
+            "copied": "kopyalandı",
+            "missing": "bulunamadı, atlandı",
+            "dropped": "kullanılmıyor, taşınmadı"
+        },
+        "migrateWarn": {
+            "routeInvalid": "Geçersiz rota atlandı: {{domain}}",
+            "atrRemoved": "Öncelikli yönlendirme (ATR) v3'te kaldırıldı; şu ayarlar yok sayıldı: {{keys}}"
+        },
+        "migrateDry": "Deneme çalıştırması: hiçbir dosya değiştirilmedi.",
+        "migrateDone": "Taşıma tamamlandı.\nYedek: {{backup}}\nRapor: {{report}}"
     },
     "password": {
         "tooShort": "en az 12 karakter olmalı",
