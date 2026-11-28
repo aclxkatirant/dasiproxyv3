@@ -1,372 +1,93 @@
-<!DOCTYPE html>
-<html lang="tr">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>dasiiproxy - panel</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌊</text></svg>">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <link rel="stylesheet" href="/assets/dashboard.css">
-    <script src="/assets/dashboard.js" defer></script>
-</head>
-<body>
+<!doctype html>
+<html lang="tr" data-theme="dark">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta name="color-scheme" content="dark light" />
+        <meta name="referrer" content="no-referrer" />
+        <title>dasiiproxy</title>
+        <link rel="icon" href="/assets/icon.svg" type="image/svg+xml" />
+        <link rel="stylesheet" href="/assets/dashboard.css" />
+        <script src="/assets/dashboard.js" defer></script>
+    </head>
+    <body>
+        <!-- Icon sprite: 16px stroke icons in the Nightgauge style. -->
+        <svg width="0" height="0" class="sr-only" aria-hidden="true" focusable="false">
+            <symbol id="i-mark" viewBox="0 0 18 18"><path d="M9 1a8 8 0 0 1 8 8h-3a5 5 0 0 0-5-5z" /><path d="M9 17a8 8 0 0 1-8-8h3a5 5 0 0 0 5 5z" /><circle cx="9" cy="9" r="2.4" /></symbol>
+            <symbol id="i-overview" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></symbol>
+            <symbol id="i-routes" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="4.5" rx="1" /><rect x="2.5" y="9" width="11" height="4.5" rx="1" /><path d="M5 4.75h.01M5 11.25h.01" /></symbol>
+            <symbol id="i-security" viewBox="0 0 16 16"><path d="M8 1.8 13 3.6v4c0 3.1-2.1 5.4-5 6.6-2.9-1.2-5-3.5-5-6.6v-4z" /><path d="m5.8 8 1.5 1.5 2.9-3" /></symbol>
+            <symbol id="i-sessions" viewBox="0 0 16 16"><circle cx="6" cy="5.5" r="2.2" /><path d="M2 13c.5-2.2 2-3.3 4-3.3s3.5 1.1 4 3.3" /><path d="M10.5 3.5a2.2 2.2 0 0 1 0 4.2M11.5 9.9c1.3.4 2.2 1.5 2.5 3.1" /></symbol>
+            <symbol id="i-bans" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="m4.1 11.9 7.8-7.8" /></symbol>
+            <symbol id="i-logs" viewBox="0 0 16 16"><path d="M4 2.5h6l2.5 2.5v8.5H4z" /><path d="M6 7.5h4.5M6 10h4.5M6 5h2" /></symbol>
+            <symbol id="i-integrations" viewBox="0 0 16 16"><path d="M6 2.5v3M10 2.5v3" /><path d="M4 5.5h8v2.5a4 4 0 0 1-8 0z" /><path d="M8 12v1.5" /></symbol>
+            <symbol id="i-settings" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2" /></symbol>
+            <symbol id="i-audit" viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="11" height="11" rx="2.5" /><path d="m5.5 8 1.8 1.8L10.8 6" /></symbol>
+            <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5" /><path d="m10.5 10.5 3 3" /></symbol>
+            <symbol id="i-chevron" viewBox="0 0 16 16"><path d="m5 6.5 3 3 3-3" /></symbol>
+            <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" /></symbol>
+            <symbol id="i-trash" viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 9h5.8l.6-9" /></symbol>
+            <symbol id="i-edit" viewBox="0 0 16 16"><path d="M10.5 2.5 13.5 5.5 5.5 13.5H2.5v-3z" /></symbol>
+            <symbol id="i-close" viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></symbol>
+            <symbol id="i-check" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="m5.6 8 1.6 1.6 3.2-3.2" /></symbol>
+            <symbol id="i-alert" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3.5M8 10.8h.01" /></symbol>
+            <symbol id="i-pulse" viewBox="0 0 16 16"><path d="M1.5 8.5h3l1.5-4 3 8 1.5-4h4" /></symbol>
+            <symbol id="i-shield-x" viewBox="0 0 16 16"><path d="M8 1.8 13 3.6v4c0 3.1-2.1 5.4-5 6.6-2.9-1.2-5-3.5-5-6.6v-4z" /><path d="m6.2 6.2 3.6 3.6M9.8 6.2 6.2 9.8" /></symbol>
+            <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" /><path d="M8 5v3l2 1.5" /></symbol>
+            <symbol id="i-memory" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1.5" /><path d="M6 6h4v4H6zM6 1.5V3M10 1.5V3M6 13v1.5M10 13v1.5M1.5 6H3M1.5 10H3M13 6h1.5M13 10h1.5" /></symbol>
+            <symbol id="i-logout" viewBox="0 0 16 16"><path d="M6.5 13.5H3.5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1h3" /><path d="m10 5 3 3-3 3M13 8H6.5" /></symbol>
+            <symbol id="i-key" viewBox="0 0 16 16"><circle cx="5.5" cy="10.5" r="3" /><path d="m7.6 8.4 5.4-5.4M11 5l1.5 1.5" /></symbol>
+            <symbol id="i-moon" viewBox="0 0 16 16"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z" /></symbol>
+            <symbol id="i-copy" viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5" /><path d="M3.5 10.5h-1v-8h8v1" /></symbol>
+            <symbol id="i-reload" viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3" /></symbol>
+            <symbol id="i-empty" viewBox="0 0 64 64"><rect x="10" y="14" width="44" height="36" rx="4" /><path d="M10 24h44M18 34h20M18 41h12" /><circle cx="48" cy="44" r="9" /><path d="m54.5 50.5 5 5" /></symbol>
+        </svg>
 
-    <div id="login-overlay" role="dialog" aria-modal="true" aria-labelledby="login-title">
-        <div class="login-card">
-            <div class="brand" id="login-title">
-                <svg viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 28px; height: 28px;" aria-hidden="true">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                </svg> dasiiproxy
+        <a class="skip-link" href="#main" data-i18n="ui.common.skip"></a>
+
+        <section id="login-view" class="login" hidden>
+            <div class="login__glow" aria-hidden="true"></div>
+            <div class="login__dots" aria-hidden="true"></div>
+            <div class="login__card">
+                <div class="brand"><svg width="18" height="18" aria-hidden="true"><use href="#i-mark" /></svg><span>dasiiproxy</span></div>
+                <h1 data-i18n="ui.login.title"></h1>
+                <p class="muted small" data-i18n="ui.login.subtitle"></p>
+                <form id="login-form" novalidate>
+                    <input class="sr-only" type="text" name="username" value="admin" autocomplete="username" tabindex="-1" aria-hidden="true" readonly />
+                    <label class="field">
+                        <span data-i18n="ui.login.password"></span>
+                        <input class="input" id="login-password" type="password" autocomplete="current-password" required />
+                    </label>
+                    <label class="field" id="login-totp-field" hidden>
+                        <span data-i18n="ui.login.totp"></span>
+                        <input class="input" id="login-totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" />
+                    </label>
+                    <p class="login__error" id="login-error" role="alert"></p>
+                    <button class="btn btn--primary" type="submit" data-i18n="ui.login.submit"></button>
+                </form>
             </div>
-            <div class="muted" style="font-size: 0.9rem;">panel erişimi için şifre girin</div>
-            <form id="login-form" style="display: flex; flex-direction: column; gap: 1rem;">
-                <label class="sr-only" for="login-password">şifre</label>
-                <input type="password" id="login-password" class="custom-input" placeholder="şifre" autocomplete="current-password" required>
-                <label class="sr-only" for="login-totp">doğrulama kodu</label>
-                <input type="text" id="login-totp" class="custom-input hidden" placeholder="6 haneli doğrulama kodu" inputmode="numeric" autocomplete="one-time-code" maxlength="6">
-                <div id="login-error" role="alert"></div>
-                <button type="submit" class="btn btn-primary"><i class="fas fa-key" aria-hidden="true"></i> giriş yap</button>
-            </form>
-        </div>
-    </div>
+        </section>
 
-    <div class="grid-overlay"></div>
-    <div class="bg-radial"></div>
-    <div class="orb orb-1"></div>
-    <div class="orb orb-2"></div>
-    <div class="orb orb-3"></div>
-    <div class="scanlines"></div>
-
-    <div class="page">
-        <div class="setup-card" id="dashboard-card">
-
-            <nav class="setup-left" aria-label="ana menü">
-                <div class="brand">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 24px; height: 24px;" aria-hidden="true">
-                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
-                    </svg> dasiiproxy
-                </div>
-
-                <div class="nav-menu">
-                    <button class="nav-item active" type="button" data-step="0"><i class="fas fa-database" aria-hidden="true"></i> genel bakış</button>
-                    <button class="nav-item" type="button" data-step="1"><i class="fas fa-network-wired" aria-hidden="true"></i> rotalar</button>
-                    <button class="nav-item" type="button" data-step="2"><i class="fas fa-shield-halved" aria-hidden="true"></i> güvenlik</button>
-                    <button class="nav-item" type="button" data-step="3"><i class="fas fa-key" aria-hidden="true"></i> oturumlar ve api</button>
-                    <button class="nav-item" type="button" data-step="4"><i class="fas fa-terminal" aria-hidden="true"></i> kayıtlar</button>
-                    <button class="nav-item" type="button" data-step="5"><i class="fas fa-sliders" aria-hidden="true"></i> ayarlar</button>
-
-                    <button class="nav-item" type="button" data-action="logout" style="margin-top: auto; color: #f87171; border: 1px solid rgba(248, 113, 113, 0.2); background: rgba(248, 113, 113, 0.05);">
-                        <i class="fas fa-sign-out-alt" aria-hidden="true"></i> çıkış yap
+        <div id="app-view" class="app" hidden>
+            <aside class="sidebar" data-i18n-label="ui.nav.label">
+                <div class="brand"><svg width="18" height="18" aria-hidden="true"><use href="#i-mark" /></svg><span>dasiiproxy</span></div>
+                <nav class="nav" id="nav"></nav>
+                <div class="profile" id="profile">
+                    <button type="button" class="profile__btn" id="profile-btn" aria-haspopup="menu" aria-expanded="false">
+                        <span class="avatar" aria-hidden="true">DP</span>
+                        <span class="profile__text"><strong data-i18n="ui.profile.name"></strong><small id="profile-version"></small></span>
+                        <svg class="icon icon--14 chev" aria-hidden="true"><use href="#i-chevron" /></svg>
                     </button>
-                    <div id="system-version" class="muted" style="font-size: 0.7rem; padding: 0.5rem 1rem; text-align: center; opacity: 0.6;"></div>
                 </div>
-            </nav>
-
-            <main class="setup-right">
-                <div class="header-top">
-                    <h1 class="page-title" id="page-title">genel bakış</h1>
-                </div>
-
-                <div class="slider-track" id="slider">
-
-                    <!-- STEP 0: OVERVIEW -->
-                    <section class="step" aria-labelledby="page-title">
-                        <div class="dashboard-grid">
-                            <div class="card">
-                                <div class="card-header"><span>toplam istek</span><div class="icon-box"><i class="fas fa-arrow-right-arrow-left" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-requests">—</div>
-                                <div class="card-desc neutral">proxy açıldığından beri</div>
-                            </div>
-                            <div class="card">
-                                <div class="card-header"><span>yapay zekâ botu engellemeleri</span><div class="icon-box" style="color: #f87171; background: rgba(248, 113, 113, 0.1);"><i class="fas fa-robot" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-aibots">—</div>
-                                <div class="card-desc neutral" id="stat-aibots-desc"></div>
-                            </div>
-                            <div class="card">
-                                <div class="card-header"><span>oturumlar</span><div class="icon-box" style="color: #34d399; background: rgba(52, 211, 153, 0.1);"><i class="fas fa-fingerprint" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-sessions">—</div>
-                                <div class="card-desc neutral">kayıtlı dpsession sayısı</div>
-                            </div>
-                            <div class="card">
-                                <div class="card-header"><span>rotalar</span><div class="icon-box" style="color: #a855f7; background: rgba(168, 85, 247, 0.1);"><i class="fas fa-network-wired" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-routes">—</div>
-                                <div class="card-desc neutral">tanımlı alan adı</div>
-                            </div>
-                            <div class="card">
-                                <div class="card-header"><span>ort. yanıt süresi</span><div class="icon-box" style="color: #fbbf24; background: rgba(251, 191, 36, 0.1);"><i class="fas fa-bolt" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-latency">—</div>
-                                <div class="card-desc neutral" id="stat-latency-desc"></div>
-                            </div>
-                            <div class="card">
-                                <div class="card-header"><span>çalışma süresi</span><div class="icon-box" style="color: #60a5fa; background: rgba(96, 165, 250, 0.1);"><i class="fas fa-clock" aria-hidden="true"></i></div></div>
-                                <div class="card-value" id="stat-uptime">—</div>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- STEP 1: ROUTES -->
-                    <section class="step">
-                        <p class="step-desc">proxy edilecek alan adlarını ve yerel portları yönetin.</p>
-
-                        <form class="card" id="vhost-form" style="margin-bottom: 1.25rem;">
-                            <div class="card-header" style="margin-bottom: 1rem;"><span style="color: #fff; font-weight: 600;">yeni rota ekle</span></div>
-                            <div style="display: flex; gap: 0.8rem;">
-                                <label class="sr-only" for="vhost-domain">alan adı</label>
-                                <input type="text" id="vhost-domain" class="custom-input" placeholder="alan adı (örn. api.ornek.com)" style="flex: 2;" required>
-                                <label class="sr-only" for="vhost-port">port</label>
-                                <input type="text" id="vhost-port" class="custom-input" placeholder="port (örn. 8080)" inputmode="numeric" style="flex: 1;" required>
-                                <button class="btn btn-primary" type="submit" aria-label="rota ekle"><i class="fas fa-plus" aria-hidden="true"></i></button>
-                            </div>
-                        </form>
-
-                        <div class="card notice-card hidden" id="dashboard-access-card" style="margin-bottom: 1.25rem;">
-                            <div class="notice-title">panele bir alan adı üzerinden erişin</div>
-                            <div class="notice-text">
-                                örneğin <span class="notice-highlight">panel.alanadiniz.com</span> ekleyip panel portuna yönlendirin.
-                                panel varsayılan olarak yalnızca <span class="notice-highlight">127.0.0.1</span> adresini dinler.
-                            </div>
-                        </div>
-
-                        <div class="card notice-card hidden" id="cloudflare-setup-card" style="margin-bottom: 1.25rem; border-color: rgba(246, 130, 31, 0.22);">
-                            <div class="notice-title">yeni rotaları cloudflare dns'e otomatik ekleyin</div>
-                            <div class="notice-text" style="margin-bottom: 1rem;">
-                                cloudflare token, zone id ve sunucu ip bilgilerini girerseniz yeni alan adları <span class="notice-highlight">proxy'li (turuncu bulut)</span> A kaydı olarak oluşturulur.
-                            </div>
-                            <button class="btn btn-primary" type="button" data-step="5"><i class="fas fa-sliders" aria-hidden="true"></i> ayarlara git</button>
-                        </div>
-
-                        <div class="card table-card" style="padding-bottom: 0;">
-                            <div class="card-header"><span>aktif rotalar</span></div>
-                            <table class="data-table">
-                                <thead><tr><th scope="col">alan adı</th><th scope="col">hedef</th><th scope="col">işlem</th></tr></thead>
-                                <tbody id="vhosts-body"></tbody>
-                            </table>
-                        </div>
-                    </section>
-
-                    <!-- STEP 2: SECURITY -->
-                    <section class="step">
-                        <p class="step-desc">güvenlik ve davranış seçenekleri.</p>
-                        <div class="card">
-                            <div class="toggle-wrapper">
-                                <div>
-                                    <div style="font-weight: 600; color: #fff;" id="lbl-logs">erişim kayıtları</div>
-                                    <div class="desc-text">izin verilen isteklerin ip ve adreslerini günlük dosyaya yazar. değişiklik yeniden başlatmada uygulanır.</div>
-                                </div>
-                                <label class="switch"><input type="checkbox" data-config="enableAccessLogs" aria-labelledby="lbl-logs"><span class="slider"></span></label>
-                            </div>
-                            <div class="toggle-wrapper">
-                                <div>
-                                    <div style="font-weight: 600; color: #fff;" id="lbl-pages">özel hata sayfaları</div>
-                                    <div class="desc-text">açıksa dasiiproxy'nin hata sayfaları gösterilir, kapalıysa hedef sunucunun yanıtı geçer.</div>
-                                </div>
-                                <label class="switch"><input type="checkbox" data-config="preferDefaultStaticPages" aria-labelledby="lbl-pages"><span class="slider"></span></label>
-                            </div>
-                            <div class="toggle-wrapper">
-                                <div>
-                                    <div style="font-weight: 600; color: #fff;" id="lbl-ai">yapay zekâ botlarını engelle</div>
-                                    <div class="desc-text">gptbot gibi tarayıcıları reddeder. dikkat: şu an googlebot ve bingbot da engellenir.</div>
-                                </div>
-                                <label class="switch"><input type="checkbox" data-config="blockAIBots" aria-labelledby="lbl-ai"><span class="slider"></span></label>
-                            </div>
-                            <div class="toggle-wrapper">
-                                <div>
-                                    <div style="font-weight: 600; color: #fff;" id="lbl-cf">yalnızca cloudflare trafiği</div>
-                                    <div class="desc-text">açıkken yalnızca cloudflare ip aralıklarından gelen istekler kabul edilir.</div>
-                                </div>
-                                <label class="switch"><input type="checkbox" data-config="requireCloudflare" aria-labelledby="lbl-cf"><span class="slider"></span></label>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- STEP 3: SESSIONS & API -->
-                    <section class="step">
-                        <p class="step-desc">dpsession rest api ayarları ve ziyaretçi oturumları.</p>
-
-                        <div class="card">
-                            <div class="toggle-wrapper" style="background: transparent; border: none; padding: 0; margin-bottom: 1.5rem;">
-                                <div>
-                                    <div style="font-weight: 600; color: #fff;" id="lbl-api">dpsession rest api</div>
-                                    <div class="desc-text">alan adı ve anahtar ayarlanmadan api çalışmaz.</div>
-                                </div>
-                                <label class="switch"><input type="checkbox" data-config="enableDpSessionApi" aria-labelledby="lbl-api"><span class="slider"></span></label>
-                            </div>
-
-                            <div class="form-group">
-                                <label class="form-label" for="api-key-output">api anahtarı</label>
-                                <div class="desc-text" id="api-key-state" style="margin-bottom: 0.5rem;"></div>
-                                <div style="display: flex; gap: 0.8rem;">
-                                    <input type="text" id="api-key-output" class="custom-input key-output" readonly placeholder="yeni anahtar üretildiğinde yalnızca bir kez burada gösterilir">
-                                    <button class="btn btn-ghost" type="button" data-action="rotate-key"><i class="fas fa-sync-alt" aria-hidden="true"></i> yeni anahtar</button>
-                                </div>
-                                <div class="desc-text">istekler <span class="mono">Authorization: Bearer &lt;anahtar&gt;</span> başlığıyla gönderilmelidir.</div>
-                            </div>
-
-                            <form class="form-group" id="api-domain-form" style="margin-bottom: 0;">
-                                <label class="form-label" for="api-domain">api alan adı</label>
-                                <div style="display: flex; align-items: center; gap: 0.8rem;">
-                                    <input type="text" id="api-domain" class="custom-input" placeholder="api.ornek.com">
-                                    <span class="muted" style="font-size: 0.85rem;">/dpsession/api/</span>
-                                    <button class="btn btn-primary" type="submit"><i class="fas fa-save" aria-hidden="true"></i> kaydet</button>
-                                </div>
-                            </form>
-                        </div>
-
-                        <div class="card table-card" style="margin-top: 1.5rem;">
-                            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-                                <span>dpsession listesi</span>
-                                <form class="search-bar" id="session-search-form" role="search" style="width: 250px;">
-                                    <i class="fas fa-search" aria-hidden="true"></i>
-                                    <label class="sr-only" for="session-search">oturum ara</label>
-                                    <input type="search" id="session-search" placeholder="id veya ip ara...">
-                                </form>
-                            </div>
-                            <table class="data-table" id="sessions-table">
-                                <thead><tr><th scope="col">ip adresi</th><th scope="col">oturum kimliği</th><th scope="col">durum ve işlem</th></tr></thead>
-                                <tbody id="sessions-body"></tbody>
-                            </table>
-                            <div style="display: flex; justify-content: space-between; align-items: center; padding: 1rem 1.5rem;">
-                                <div class="muted" style="font-size: 0.85rem;" id="session-info"></div>
-                                <div style="display: flex; gap: 0.5rem;">
-                                    <button class="btn btn-ghost btn-small" type="button" data-action="sessions-prev">&laquo; önceki</button>
-                                    <button class="btn btn-ghost btn-small" type="button" data-action="sessions-next">sonraki &raquo;</button>
-                                </div>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- STEP 4: LOGS -->
-                    <section class="step">
-                        <p class="step-desc">erişim ve sistem kayıtları.</p>
-                        <div style="display: flex; gap: 1rem; margin-bottom: 1rem;" role="tablist">
-                            <button class="btn btn-primary" type="button" role="tab" data-log-type="access" id="btn-access-logs" aria-selected="true">erişim kayıtları</button>
-                            <button class="btn btn-ghost" type="button" role="tab" data-log-type="system" id="btn-system-logs" aria-selected="false">sistem kayıtları</button>
-                        </div>
-                        <div class="card" style="padding: 1.25rem;">
-                            <div class="log-box" id="log-container" role="log" aria-live="polite"></div>
-                            <div style="display: flex; justify-content: flex-end; margin-top: 1rem;">
-                                <button class="btn btn-ghost" type="button" data-action="refresh-logs"><i class="fas fa-sync-alt" aria-hidden="true"></i> yenile</button>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- STEP 5: SETTINGS -->
-                    <section class="step">
-                        <p class="step-desc">genel sunucu ve entegrasyon ayarları.</p>
-
-                        <form class="card" id="webhook-form" style="margin-bottom: 1.5rem;">
-                            <label class="form-label" for="discord-webhook" style="font-size: 0.95rem; color: #fff;">discord webhook (isteğe bağlı)</label>
-                            <div class="desc-text" id="discord-webhook-state" style="margin-bottom: 1rem;"></div>
-                            <div style="display: flex; gap: 0.8rem;">
-                                <input type="password" id="discord-webhook" class="custom-input" placeholder="https://discord.com/api/webhooks/..." autocomplete="off">
-                                <button class="btn btn-ghost btn-icon" type="submit" aria-label="webhook kaydet"><i class="fas fa-save" aria-hidden="true"></i></button>
-                                <button class="btn btn-ghost btn-icon" type="button" data-action="clear-webhook" aria-label="webhook sil"><i class="fas fa-trash" aria-hidden="true"></i></button>
-                            </div>
-                        </form>
-
-                        <div class="card" style="margin-bottom: 1.5rem; border-color: rgba(245, 158, 11, 0.25);">
-                            <div class="form-label" style="font-size: 0.95rem; color: #fff;">bakım modu</div>
-                            <div class="desc-text" style="margin-bottom: 1rem;">açıkken yalnızca beyaz listedeki ip'ler sitelere ulaşabilir.</div>
-                            <div class="toggle-wrapper" style="margin-bottom: 1rem;">
-                                <span style="font-size: 0.95rem; color: #a1a1aa;" id="lbl-maint">bakım modunu etkinleştir</span>
-                                <label class="switch"><input type="checkbox" data-config="maintenanceMode" aria-labelledby="lbl-maint"><span class="slider"></span></label>
-                            </div>
-                        </div>
-
-                        <div class="card" style="margin-bottom: 1.5rem; border-color: rgba(34, 197, 94, 0.25);">
-                            <div class="form-label" style="font-size: 0.95rem; color: #fff;">beyaz liste</div>
-                            <div class="desc-text" style="margin-bottom: 1rem;">beyaz listedeki ip'ler hız sınırı, kara liste ve bakım modundan muaftır.</div>
-                            <form style="display: flex; gap: 0.8rem; margin-bottom: 1rem;" id="whitelist-form">
-                                <label class="sr-only" for="whitelist-ip-input">ip adresi</label>
-                                <input type="text" id="whitelist-ip-input" class="custom-input" placeholder="örnek: 1.2.3.4">
-                                <button class="btn btn-primary" type="submit" style="border-radius: 12px;"><i class="fas fa-plus" aria-hidden="true"></i> ekle</button>
-                            </form>
-                            <div id="whitelist-summary" class="desc-text" style="margin-bottom: 0.8rem;"></div>
-                            <div id="whitelist-list" style="display: flex; flex-wrap: wrap; gap: 0.5rem;"></div>
-                        </div>
-
-                        <form class="card" id="cf-form" style="margin-bottom: 1.5rem; border-color: rgba(246, 130, 31, 0.3);">
-                            <div class="form-label" style="font-size: 0.95rem; color: #fff;"><i class="fab fa-cloudflare" style="color: #f6821f; margin-right: 5px;" aria-hidden="true"></i>cloudflare dns</div>
-                            <div class="desc-text" style="margin-bottom: 1rem;">yeni eklenen rotalar cloudflare dns'e proxy'li kayıt olarak eklenir.</div>
-                            <a href="https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" target="_blank" rel="noreferrer noopener" class="notice-highlight" style="display: inline-flex; align-items: center; gap: 0.4rem; margin-bottom: 1rem; text-decoration: none; font-size: 0.82rem;">
-                                <i class="fas fa-arrow-up-right-from-square" aria-hidden="true"></i> cloudflare api bilgilerini nereden alırım?
-                            </a>
-                            <div class="toggle-wrapper" style="margin-bottom: 1rem;">
-                                <span style="font-size: 0.95rem; color: #a1a1aa;" id="lbl-cfdns">cloudflare dns özelliğini aç</span>
-                                <label class="switch"><input type="checkbox" data-config="enableCloudflare" aria-labelledby="lbl-cfdns"><span class="slider"></span></label>
-                            </div>
-                            <label class="sr-only" for="cf-api-token">api token</label>
-                            <input type="password" id="cf-api-token" class="custom-input" placeholder="api token" autocomplete="off" style="margin-bottom: 1rem;">
-                            <label class="sr-only" for="cf-zone-id">zone id</label>
-                            <input type="text" id="cf-zone-id" class="custom-input" placeholder="zone id" autocomplete="off" style="margin-bottom: 1rem;">
-                            <label class="sr-only" for="cf-server-ip">sunucu ip</label>
-                            <input type="text" id="cf-server-ip" class="custom-input" placeholder="sunucu public ip" style="margin-bottom: 1.5rem;">
-                            <button class="btn btn-primary" type="submit" style="width: 100%; border-radius: 12px;"><i class="fas fa-save" aria-hidden="true"></i> cloudflare ayarlarını kaydet</button>
-                        </form>
-
-                        <form class="card" id="password-form" style="margin-bottom: 1.5rem;">
-                            <div class="form-label" style="font-size: 0.95rem; color: #fff;">panel şifresi</div>
-                            <div class="desc-text" style="margin-bottom: 1rem;">şifre değişince diğer tüm oturumlar kapanır. en az 12 karakter.</div>
-                            <label class="sr-only" for="pw-current">mevcut şifre</label>
-                            <input type="password" id="pw-current" class="custom-input" placeholder="mevcut şifre" autocomplete="current-password" style="margin-bottom: 1rem;" required>
-                            <label class="sr-only" for="pw-new">yeni şifre</label>
-                            <input type="password" id="pw-new" class="custom-input" placeholder="yeni şifre" autocomplete="new-password" style="margin-bottom: 1rem;" required minlength="12">
-                            <button class="btn btn-primary" type="submit" style="width: 100%; border-radius: 12px;"><i class="fas fa-lock" aria-hidden="true"></i> şifreyi değiştir</button>
-                        </form>
-
-                        <div class="card" style="margin-bottom: 1.5rem;">
-                            <div class="form-label" style="font-size: 0.95rem; color: #fff;">iki adımlı doğrulama (totp)</div>
-                            <div class="desc-text" id="totp-state" style="margin-bottom: 1rem;"></div>
-                            <div id="totp-setup" class="hidden" style="margin-bottom: 1rem;">
-                                <div class="desc-text">bu anahtarı doğrulama uygulamanıza ekleyin, ardından üretilen kodu girin:</div>
-                                <input type="text" id="totp-secret" class="custom-input key-output" readonly style="margin: 0.5rem 0;">
-                                <input type="text" id="totp-uri" class="custom-input key-output" readonly style="margin-bottom: 0.5rem;">
-                            </div>
-                            <form style="display: flex; gap: 0.8rem;" id="totp-form">
-                                <label class="sr-only" for="totp-code">doğrulama kodu</label>
-                                <input type="text" id="totp-code" class="custom-input" placeholder="6 haneli kod" inputmode="numeric" maxlength="6">
-                                <input type="password" id="totp-password" class="custom-input hidden" placeholder="şifre (kapatmak için)" autocomplete="current-password">
-                                <button class="btn btn-ghost" type="button" data-action="totp-setup" id="btn-totp-setup">kurulumu başlat</button>
-                                <button class="btn btn-primary" type="submit" id="btn-totp-submit">etkinleştir</button>
-                            </form>
-                        </div>
-                    </section>
-
-                </div>
+            </aside>
+            <main id="main" class="work" tabindex="-1">
+                <div class="work__glow" aria-hidden="true"></div>
+                <div class="work__inner" id="page" aria-live="off"></div>
             </main>
+            <nav class="bottom-nav" id="bottom-nav" data-i18n-label="ui.nav.label"></nav>
         </div>
-    </div>
 
-    <div class="modal-overlay" id="session-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-        <div class="modal-card">
-            <div class="modal-header">
-                <div class="modal-title" id="modal-title">oturum ayrıntıları</div>
-                <button class="modal-close" type="button" data-action="close-modal" aria-label="kapat"><i class="fas fa-times" aria-hidden="true"></i></button>
-            </div>
-            <div class="modal-content">
-                <div class="modal-section">
-                    <div class="modal-section-title">oturum kimliği</div>
-                    <div class="modal-info-box" id="modal-sid" style="color: var(--primary);"></div>
-                </div>
-                <div class="modal-section">
-                    <div class="modal-section-title">ip adresi</div>
-                    <div style="display: flex; gap: 1rem;">
-                        <div class="modal-info-box" id="modal-ip" style="flex: 1;"></div>
-                        <a href="#" id="modal-checkhost" target="_blank" rel="noreferrer noopener" class="btn btn-ghost"><i class="fas fa-external-link-alt" aria-hidden="true"></i> check-host</a>
-                    </div>
-                </div>
-                <div class="modal-section">
-                    <div class="modal-section-title">user-agent</div>
-                    <div class="modal-info-box" id="modal-ua"></div>
-                </div>
-                <div class="modal-section">
-                    <div class="modal-section-title">son istekler (erişim kaydı)</div>
-                    <div class="modal-info-box" id="modal-history" style="max-height: 200px; overflow-y: auto; font-size: 0.75rem; white-space: pre-wrap;"></div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-</body>
+        <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+        <div id="layer"></div>
+    </body>
 </html>

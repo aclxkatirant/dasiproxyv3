@@ -53,17 +53,16 @@ const STATIC_FILES = {
     '/assets/dashboard.css': { file: 'public/dashboard.css', type: 'text/css; charset=utf-8' },
     '/assets/dashboard.js': { file: 'public/dashboard.js', type: 'text/javascript; charset=utf-8' },
     '/assets/tr.json': { file: 'locales/tr.json', type: 'application/json; charset=utf-8' },
+    '/assets/icon.svg': { file: 'public/icon.svg', type: 'image/svg+xml' },
 };
 
-// Dashboard page policy: only same-origin scripts, no inline script at all.
-// style-src still allows inline style attributes used by the current markup
-// and the two CDNs it loads; both go away with the Phase 6 UI (self-hosted).
+// Dashboard page policy: same-origin scripts and styles only, no inline
+// script or style, no third-party requests (fonts are local or system).
 const CSP = [
     "default-src 'none'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdnjs.cloudflare.com",
-    "font-src https://fonts.gstatic.com https://cdnjs.cloudflare.com",
-    "img-src 'self' data:",
+    "style-src 'self'",
+    "img-src 'self'",
     "connect-src 'self'",
     "base-uri 'none'",
     "form-action 'self'",

@@ -10,7 +10,11 @@ const ROOT = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(ROOT, 'dashboard.html'), 'utf8');
 const js = fs.readFileSync(path.join(ROOT, 'public', 'dashboard.js'), 'utf8');
 
-test('dashboard.html has no inline scripts or inline event handlers', () => {
+test('dashboard.html has no inline styles, scripts, event handlers or third-party URLs', () => {
+    assert.doesNotMatch(html, /\sstyle\s*=/i, 'inline style attribute');
+    assert.doesNotMatch(html, /<style[\s>]/i, 'inline style block');
+    assert.doesNotMatch(html, /https?:\/\/(?!www\.w3\.org)/i, 'third-party URL');
+    assert.match(html, /<html lang="tr"/);
     const scripts = html.match(/<script\b[^>]*>/gi) || [];
     for (const tag of scripts) assert.match(tag, /\ssrc="\/assets\//, `inline script: ${tag}`);
     assert.doesNotMatch(html, /<script\b[^>]*>[^<\s]/i, 'script tag with inline body');
@@ -51,13 +55,16 @@ test('the page is served with a strict script CSP and security headers', async (
     const csp = res.headers['content-security-policy'];
     const scriptSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('script-src'));
     assert.equal(scriptSrc, "script-src 'self'");
+    const styleSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('style-src'));
+    assert.equal(styleSrc, "style-src 'self'");
+    assert.doesNotMatch(csp, /https?:/, 'no third-party origins');
     assert.match(csp, /frame-ancestors 'none'/);
     assert.equal(res.headers['x-content-type-options'], 'nosniff');
     assert.equal(res.headers['x-frame-options'], 'DENY');
 });
 
 test('static assets are served; anything else is 404', async () => {
-    for (const p of ['/assets/dashboard.js', '/assets/dashboard.css', '/assets/tr.json']) {
+    for (const p of ['/assets/dashboard.js', '/assets/dashboard.css', '/assets/tr.json', '/assets/icon.svg']) {
         assert.equal((await request(ctx.ports.dashboard, { path: p })).status, 200, p);
     }
     for (const p of ['/assets/../config.json', '/config.json', '/secrets.json', '/classic', '/assets/x.js']) {

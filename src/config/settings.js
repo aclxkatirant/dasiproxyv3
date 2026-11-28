@@ -58,6 +58,7 @@ const DEFAULTS = {
     maxBodyBytes: 100 * 1024 * 1024,
     maxWebSocketsPerIp: 50,
     metricsAllowLoopback: true,
+    timezone: 'Europe/Istanbul',
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -193,6 +194,16 @@ const WRITABLE = {
     maxWebSocketsPerIp: int(1, 100000),
     // secrets writable from the UI (the dpsession key only via rotation)
     cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
+    metricsToken: pattern(/^[A-Za-z0-9_-]{32,200}$/),
+    timezone: (field, v) => {
+        if (typeof v !== 'string' || v.length > 64) throw new ValidationError(field);
+        try {
+            new Intl.DateTimeFormat('tr-TR', { timeZone: v });
+        } catch {
+            throw new ValidationError(field);
+        }
+        return v;
+    },
     discordWebhook,
 };
 
