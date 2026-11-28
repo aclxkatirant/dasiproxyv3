@@ -1,0 +1,132 @@
+# Configuration reference
+
+All state lives in the data directory: `DASIIPROXY_DATA_DIR`, by default the
+code directory (`/var/lib/dasiiproxy` for systemd installs, `/data` in
+Docker). Settings can be changed in the dashboard, with the CLI, or by
+editing the files; with `hotDomainDetect` on, file edits apply within a
+second, otherwise run `systemctl reload dasiiproxy` (SIGHUP).
+
+Every write through the dashboard API is validated against an allow-list
+with types and ranges. Unknown keys are rejected.
+
+## Files
+
+| File | Mode | Content |
+| --- | --- | --- |
+| `config.json` | 0600 | Settings below (no secrets). Start from `config.example.json`. |
+| `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`. |
+| `vhosts.json` | 0600 | Routes, see below. |
+| `blacklist.json` | 0600 | Bans: `[{ "target", "reason", "source", "createdAt", "expiresAt" }]`. A plain v2 list of IPs also loads. |
+| `dpsessions.json` | 0600 | Fingerprint to session ID map. |
+| `stats.json` | 0600 | Hourly traffic history (30 days). |
+| `audit.log` | 0600 | Admin actions, JSON lines; rotates to `audit.log.1` at 10 MB. |
+| `cloudflare-ips.json` | | Last fetched Cloudflare ranges (refreshed daily). |
+| `logs/access-YYYY-MM-DD.log` | 0640 | Access log of allowed requests. |
+| `backups/` | 0600 | `dasiiproxy backup`, and automatic copies before restore and migrate. |
+
+## Settings (`config.json`)
+
+### Trust and network
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `requireCloudflare` | bool | `true` | Refuse requests that did not come through Cloudflare (403). |
+| `cloudflareTunnelProxies` | CIDR[] | `[]` | Addresses of a local `cloudflared`; `CF-Connecting-IP` is trusted from them. |
+| `trustedProxies` | CIDR[] | `[]` | Other proxies in front (nginx, LB). Only the last `X-Forwarded-For` hop is trusted. |
+| `cloudflareRanges` | CIDR[] | bundled | Override the Cloudflare range list. |
+| `cloudflareIpRefresh` | bool | `true` | Fetch the Cloudflare ranges daily. |
+| `dashboardHost` | string | `127.0.0.1` | Dashboard bind address. Keep it on loopback and use an SSH tunnel. |
+| `dashboardPort` | int | `8081` | Dashboard port. |
+| `dashboardCookieSecure` | `auto`/bool | `auto` | `Secure` cookie flag; `auto` sets it for HTTPS requests. |
+| `metricsAllowLoopback` | bool | `true` | `/metrics` without a token for direct local scrapers. |
+| `timezone` | IANA zone | `Europe/Istanbul` | Time zone for dates in the dashboard and alerts. |
+
+### Abuse protection
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `rateLimit` | `{limit, window}` | `{120, 60000}` | Requests per window (ms) per client (IPv4 address or IPv6 /64). Over the limit: 429. |
+| `rateLimitBanMultiplier` | int 0-1000 | `5` | Above `limit x multiplier` the client is banned for 10 min, then 1 h, then 24 h (strikes remembered for 24 h). `0` disables auto-bans. |
+| `ipWhitelist` | IP/CIDR[] | `[]` | Skips blacklist, rate limit, honeypots and global maintenance. |
+| `wafMode` | `block`/`monitor`/`off` | `block` | URL WAF: traversal, dotfiles, system files, SQLi, XSS, PHP injection, null bytes. `monitor` only logs. |
+| `honeypotEnabled` | bool | `true` | Scanner paths (`/wp-login.php`, `/phpmyadmin`, `/.git/config`, ...) answer 403. |
+| `honeypotBanMinutes` | int | `60` | Temporary ban for a honeypot hit. Requests from browsers (`Sec-Fetch-Site`) are never banned. `0`: 403 only. |
+| `honeypotPaths` | path[] | built-in list | Replace the honeypot path list. |
+| `botPolicy` | object | `{}` | `{ "ai-training" \| "ai-search" \| "seo-tools" \| "search-engines": "allow" \| "block" }`. |
+| `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
+| `verifySearchBots` | bool | `true` | Verify Googlebot, Bingbot, Applebot, YandexBot and PetalBot by reverse and forward DNS; confirmed fakes get 403. |
+| `allowedMethods` | string[] | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | Global method allow-list (405 with `Allow`). |
+| `minUserAgentLength` | int 0-64 | `5` | Shorter User-Agents get 403. |
+| `maxBodyBytes` | int | `104857600` | Request body limit (413), enforced while streaming. |
+| `maxWebSocketsPerIp` | int | `50` | Open WebSocket connections per client IP. |
+| `maintenanceMode` | bool | `false` | Global 503 page, except for whitelisted IPs and a route that points at the dashboard. |
+
+### Logging and operations
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enableAccessLogs` | bool | `true` | Write the access log. |
+| `accessLogRetentionDays` | int | `14` | Delete older access logs. `0` keeps all. |
+| `hotDomainDetect` | bool | `true` | Reload files when they change on disk. |
+| `preferDefaultStaticPages` | bool | `true` | Replace upstream HTML and plain-text error bodies with the dasiiproxy pages; JSON passes through. |
+
+### Integrations
+
+| Key | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `enableCloudflare` | bool | `false` | Create a proxied DNS record when a route is added (skipped if one exists); delete the records dasiiproxy created when the route is removed. |
+| `cfZoneId` | 32 hex | `""` | Cloudflare zone. The token (`cfApiToken`, secret) needs only `Zone.DNS:Edit` on this zone. |
+| `serverPublicIp` | IPv4 | `""` | Content of the A record. Detected at start when empty. |
+| `serverPublicIpv6` | IPv6 | `""` | Content of an AAAA record (optional). |
+| `enableDpSessionApi` | bool | `false` | dpsession ban API; needs `dpSessionApiDomain` and a key. |
+| `dpSessionApiDomain` | host | `""` | Host name the API answers on. |
+
+## Secrets
+
+Never put secrets in `config.json`; v2 files are migrated automatically.
+Secrets live in `secrets.json` (0600) or come from the environment, which
+wins and cannot be changed from the dashboard:
+
+| Environment variable | Secret |
+| --- | --- |
+| `DASIIPROXY_DPSESSION_API_KEY` | dpsession API key (at least 43 characters, from `dasiiproxy gen-key`) |
+| `DASIIPROXY_CF_API_TOKEN` | Cloudflare API token |
+| `DASIIPROXY_DISCORD_WEBHOOK` | Discord webhook URL (`https://discord.com/api/webhooks/...`) |
+| `DASIIPROXY_METRICS_TOKEN` | Bearer token for `/metrics` |
+| `DASIIPROXY_ADMIN_PASSWORD` | Used once by `setup.js --non-interactive` to set the password |
+
+## Other environment variables
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DASIIPROXY_DATA_DIR` | code directory | Data directory. |
+| `DASIIPROXY_PROXY_PORT` / `_HOST` | `80` / `0.0.0.0` | Proxy listener. |
+| `DASIIPROXY_DASHBOARD_PORT` / `_HOST` | from config | Dashboard listener. |
+| `DASIIPROXY_LOG_FORMAT` | `text` | `json` for one JSON object per line. |
+| `DASIIPROXY_LOG_LEVEL` | `info` | `warn` or `error` to print less. |
+| `DASIIPROXY_REPO`, `DASIIPROXY_REF` | this repo, `main` | `install.sh`: source and tag/branch/commit to install. |
+
+## Routes (`vhosts.json`)
+
+```json
+{
+  "example.com": "3000",
+  "old.example.com": "maintenance",
+  "api.example.com": { "port": 3001, "timeoutMs": 300000, "errorPages": "passthrough" },
+  "blog.example.com": { "port": 3002, "honeypot": false }
+}
+```
+
+Host names are lower-cased and the trailing dot removed. The target is
+always `127.0.0.1:<port>`. Per-route options:
+
+| Option | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `methods` | string[] | global | Allowed methods for this route. |
+| `minUserAgentLength` | 0-64 | global | `0` allows health checks without a User-Agent. |
+| `errorPages` | `replace`/`passthrough` | global | Replace upstream error pages or pass them through. |
+| `frameOptions` | `DENY`/`SAMEORIGIN`/`off` | `DENY` | `X-Frame-Options` added when the upstream sends none. |
+| `timeoutMs` | 1000-3600000 | 60000 | Upstream timeout (raise for long downloads or SSE). |
+| `wsIdleMs` | 1000-86400000 | 600000 | WebSocket idle timeout. |
+| `maxBodyBytes` | bytes | global | Body limit for this route. |
+| `honeypot` | bool | `true` | `false` for sites that really serve e.g. `/wp-login.php`. |

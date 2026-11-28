@@ -1,0 +1,75 @@
+# Changelog
+
+All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
+
+## 3.0.0 - 2026-11-28
+
+A rewrite-level release: from "a proxy with filters" to a self-hosted
+traffic-protection and routing platform. See [docs/upgrade.md](docs/upgrade.md).
+
+### Security
+
+- Client IP is trusted from Cloudflare edge ranges (bundled, refreshed
+  daily, overridable) or a configured `cloudflared` only; spoofed
+  `CF-Connecting-IP`/`cf-ray` from other peers is ignored. `requireCloudflare`
+  (default on), `trustedProxies` for nginx/LB setups.
+- Dashboard: scrypt password hash, session cookies (HttpOnly, SameSite=Strict,
+  Secure on HTTPS), CSRF tokens, login throttling per IP (/64) and account,
+  optional TOTP with replay protection, bound to 127.0.0.1, no CORS, strict
+  CSP without inline script or style, no third-party requests.
+- Secrets moved to `secrets.json` (0600) or environment variables; the API
+  only reports whether they are set. Settings writes are allow-listed and
+  validated.
+- dpsession API: Bearer key of at least 32 random bytes, constant-time
+  comparison, rate limited, runs after the security checks.
+- Route validation (port 1-65535 or `maintenance`, host names), `Map`
+  storage, WebSocket upgrades go through the same checks as HTTP.
+- Installer runs the service as an unprivileged user with
+  `CAP_NET_BIND_SERVICE`; code directory root-owned; Docker image non-root.
+- Audit log of every admin action, with secret redaction in all logs.
+
+### Added
+
+- Explainable decisions: every request has a trace; look it up by the
+  request ID printed on error pages, and test made-up requests (what-if).
+- Bans with reason, source and expiry, CIDR ranges, CIDR whitelist,
+  escalating temporary auto-bans (10 min, 1 h, 24 h).
+- Honeypot paths with temporary bans (browser requests never banned).
+- Bot policy per category (AI training, AI search, SEO tools, search
+  engines) with reverse-DNS verification of search crawlers.
+- WAF rewrite: named rules, double decoding, normalisation, linear-time
+  patterns, monitor mode.
+- Upstream health checks with a circuit breaker; Discord alerts when a
+  target goes down and when it is back.
+- Metrics: live connections, rolling p50/p95/p99, 1 h to 30 d history,
+  Prometheus `/metrics`, `/healthz`, `/readyz`, security posture score.
+- New Turkish dashboard on the Nightgauge design: overview with live data
+  over SSE, routes, security, sessions, bans, logs, integrations, settings,
+  audit log, command palette, dark and light themes, responsive.
+- New error pages (halftone numeral, request ID), generated from `tr.json`.
+- CLI: `status`, `add`, `remove`, `ban`, `unban`, `backup`/`restore`
+  (optionally AES-256-GCM encrypted), `migrate` (v2 to v3, with dry run
+  and report), `set-password`, `gen-key`.
+- systemd unit, PM2 file, Dockerfile and compose file, `SIGHUP` reload.
+- Cloudflare: no duplicate records, AAAA support, cleanup on route removal.
+- Zero-dependency lint enforcing the language policy and the DOM-sink ban;
+  GitHub Actions (lint, test, audit, Docker, shellcheck), CodeQL, Dependabot.
+
+### Changed
+
+- `http-proxy` replaced by a `node:http` forwarder with keep-alive agents:
+  Host preserved, `X-Forwarded-For` set to the verified IP, 502/504 mapping,
+  per-route timeouts, body limits enforced while streaming.
+- Upstream JSON errors pass through; HTML and text error bodies are replaced.
+- Rate limit reads `rateLimit` from the config; IPv6 counted per /64.
+- `blockAIBots` no longer blocks Googlebot, Bingbot or Applebot.
+- PUT, PATCH and DELETE allowed by default; methods and minimum User-Agent
+  length configurable per route.
+- Atomic, debounced writes for all state; access log as one stream per day
+  with retention; hot reload watches the directory.
+- English README and documentation; all user-facing text in `locales/tr.json`.
+
+### Removed
+
+- The unfinished priority router (ATR) and its settings.
+- `/classic` dashboard, `?auth=` login, plaintext passwords.

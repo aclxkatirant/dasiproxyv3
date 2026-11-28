@@ -1,26 +1,42 @@
 # dasiiproxy
 
-A small reverse proxy for sites behind Cloudflare. It maps domains to local
-ports, filters abusive traffic and has a local admin dashboard. One Node.js
-process, no npm dependencies.
+A self-hosted reverse proxy and traffic-protection layer for sites behind
+Cloudflare. It maps domains to local ports, filters abusive traffic, explains
+every block, and comes with a Turkish admin dashboard. One Node.js process,
+no runtime dependencies.
+
+```
+ visitors ──► Cloudflare ──► dasiiproxy :80 ──► 127.0.0.1:3000  shop.example.com
+               (TLS, WAF,      │ trusted IP      127.0.0.1:3001  api.example.com
+                cache)         │ bans, rate limit 127.0.0.1:3002  blog.example.com
+                               │ WAF, bots, honeypots
+                               │ health checks
+                               └─ dashboard 127.0.0.1:8081 (SSH tunnel)
+```
 
 ## Features
 
-- **Virtual hosts:** `example.com -> 127.0.0.1:3000`, per-route options
-  (methods, timeouts, body limit, error pages, X-Frame-Options), maintenance
-  mode per route or global. HTTP and WebSocket.
-- **Trusted client IP:** `CF-Connecting-IP` is only trusted from Cloudflare
-  edge addresses (ranges refreshed daily) or a local `cloudflared`. Direct
-  hits are refused by default (`requireCloudflare`).
-- **Abuse protection:** sliding-window rate limit per IP (IPv6 per /64),
-  escalating temporary bans (10 min, 1 h, 24 h), blacklist with CIDR ranges
-  and expiry, CIDR whitelist, URL WAF with a monitor mode, optional AI
-  crawler blocking (search engines are not blocked).
-- **Dashboard:** bound to `127.0.0.1:8081`. scrypt password, optional TOTP
-  2FA, CSRF protection, strict CSP.
-- **Operations:** atomic state writes, hot reload of config files, `SIGHUP`
-  reload, daily access logs with retention, Discord alerts, optional
-  Cloudflare DNS record creation for new domains.
+- **Routing.** Domain to local port, per-route timeouts, methods, body
+  limits, error pages and maintenance mode. HTTP and WebSocket.
+- **Trusted client IP.** `CF-Connecting-IP` is only trusted from Cloudflare
+  edge addresses (ranges refreshed daily) or a local `cloudflared`; direct
+  hits are refused by default.
+- **Abuse protection.** Sliding-window rate limit (IPv6 per /64), escalating
+  temporary bans, bans and whitelist with CIDR ranges and expiry, URL WAF
+  with a monitor mode, honeypot paths, bot policy per category with
+  reverse-DNS verification of search crawlers.
+- **"Why was this blocked?"** Every request records the checks it passed
+  through. Paste the request ID from an error page into the dashboard to see
+  the trace, or test a made-up request against the current rules.
+- **Health and metrics.** Upstream health checks with a circuit breaker,
+  Discord alerts on down and recovery, live and historical traffic, latency
+  percentiles, Prometheus `/metrics`, `/healthz`, `/readyz`, a security
+  posture score.
+- **Dashboard.** Turkish, responsive, dark and light, live over SSE.
+  scrypt password, optional TOTP, CSRF protection, strict CSP, audit log.
+- **Operations.** Atomic state writes, hot reload, `SIGHUP` reload, daily
+  access logs with retention, encrypted backups, v2 migration, Cloudflare
+  DNS records for new routes.
 
 ## Install
 
@@ -34,79 +50,77 @@ sudo bash install.sh
 
 Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
 Re-running the script updates the install; a failed start rolls back. Pin a
-release with `DASIIPROXY_REF=<tag>`.
+release with `DASIIPROXY_REF=v3.0.0`.
+
+Docker:
+
+```sh
+docker compose up -d
+docker compose run --rm dasiiproxy node bin/dasiiproxy.js set-password
+```
+
+The container listens on 8080 (mapped to 80) as a non-root user; the
+dashboard is published on the host's loopback only.
 
 Windows (PM2): run `install.ps1` from an elevated PowerShell.
 
-Manual:
+Manual: `node setup.js` (wizard), then `node server.js`. Node.js 22 or newer.
 
-```sh
-node setup.js              # interactive wizard: password, options
-node server.js
+## First steps
+
+1. Open the dashboard through a tunnel:
+   `ssh -L 8081:127.0.0.1:8081 user@server`, then http://127.0.0.1:8081.
+2. Add a route: Rotalar → Rota ekle, or `dasiiproxy add example.com 3000`.
+3. Point the domain at the server in Cloudflare (proxied), or let dasiiproxy
+   create the record (Entegrasyonlar → Cloudflare).
+4. Firewall ports 80/443 to Cloudflare's ranges, or use Cloudflare Tunnel.
+5. Turn on two-step verification (Ayarlar).
+
+## CLI
+
+```
+dasiiproxy status | add <domain> <port> | remove <domain>
+dasiiproxy ban <ip|cidr> [--minutes N] [--reason TEXT] | unban <ip|cidr>
+dasiiproxy backup [--out FILE] [--passphrase-stdin] | restore <FILE>
+dasiiproxy migrate [--from V2_DIR] [--dry-run]
+dasiiproxy set-password | gen-key
 ```
 
-Requires Node.js 22 or newer.
+## Documentation
 
-## Dashboard access
+- [Configuration reference](docs/configuration.md): every setting, route
+  option and environment variable.
+- [Security model and hardening checklist](docs/security.md)
+- [Operations, monitoring and troubleshooting](docs/operations.md)
+- [Admin API (OpenAPI)](docs/openapi.yaml)
+- [Upgrading from v2](docs/upgrade.md)
+- [Privacy notes (KVKK/GDPR)](docs/privacy.md)
+- [Benchmarks](bench/RESULTS.md) and the [v3 report](docs/v3-report.md)
+- [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md)
 
-The dashboard listens on `127.0.0.1` only. From your machine:
+## FAQ
 
-```sh
-ssh -L 8081:127.0.0.1:8081 user@server
-# then open http://127.0.0.1:8081
-```
+**Why is the dashboard only on 127.0.0.1?** It controls your traffic; an SSH
+tunnel keeps it off the internet. Set `dashboardHost` only if you put it
+behind your own TLS and access control.
 
-Change the password with `node bin/dasiiproxy.js set-password`.
+**Can I run it without Cloudflare?** Yes: set `requireCloudflare: false`.
+Client IPs then come from the socket (or `trustedProxies`).
 
-## Files
-
-All state lives in the data directory (`DASIIPROXY_DATA_DIR`, default: the
-code directory).
-
-| File | Content |
-| --- | --- |
-| `config.json` | Settings (no secrets). See `config.example.json`. |
-| `secrets.json` | Password hash, TOTP secret, API tokens (mode 0600). |
-| `vhosts.json` | `{"example.com": "3000"}` or `{"example.com": {"port": 3000, "timeoutMs": 30000}}`. `"maintenance"` serves a 503. |
-| `blacklist.json` | Bans: `[{"target": "1.2.3.0/24", "reason": "...", "expiresAt": null}]`. A plain IP list also works. |
-| `logs/access-YYYY-MM-DD.log` | Access log, if enabled. |
-
-Secrets can also come from the environment: `DASIIPROXY_DPSESSION_API_KEY`,
-`DASIIPROXY_CF_API_TOKEN`, `DASIIPROXY_DISCORD_WEBHOOK`. Ports:
-`DASIIPROXY_PROXY_PORT`, `DASIIPROXY_PROXY_HOST`, `DASIIPROXY_DASHBOARD_PORT`,
-`DASIIPROXY_DASHBOARD_HOST`.
-
-## Main settings
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `requireCloudflare` | `true` | Refuse requests that did not come through Cloudflare. |
-| `cloudflareTunnelProxies` | `[]` | Addresses of a local `cloudflared` (e.g. `127.0.0.1`). |
-| `trustedProxies` | `[]` | Other proxies in front (nginx, load balancer). |
-| `rateLimit` | `{limit: 120, window: 60000}` | Requests per window (ms) per client. |
-| `rateLimitBanMultiplier` | `5` | Ban a client above `limit x multiplier`. `0` disables auto-bans. |
-| `ipWhitelist` | `[]` | IPs or CIDR ranges that skip blacklist and rate limit. |
-| `wafMode` | `block` | `block`, `monitor` (log only) or `off`. |
-| `blockAIBots` | `false` | Block AI crawlers (GPTBot, ClaudeBot, CCBot, ...). |
-| `hotDomainDetect` | `true` | Reload files when they change on disk. |
-| `enableAccessLogs` | `true` | Write access logs. |
-| `accessLogRetentionDays` | `14` | Delete older access logs. `0` keeps all. |
-| `maxBodyBytes` | `104857600` | Request body limit (per route too). |
-| `maintenanceMode` | `false` | Global 503 except for whitelisted IPs. |
-
-Reload after editing files by hand: `sudo systemctl reload dasiiproxy`.
-
-## Security
-
-See [docs/security.md](docs/security.md) for the trust model and a
-hardening checklist.
+**Do I need a database?** No. State is a few small JSON files, written
+atomically; all in-memory tables are bounded.
 
 ## Development
 
 ```sh
 npm test        # node:test, no dependencies
-npm run bench   # local load test, see bench/RESULTS.md
+npm run lint    # syntax, DOM-sink ban, language policy
+npm run bench   # local load test
+node scripts/build-error-pages.js   # after editing errorPages in tr.json
 ```
+
+Code, comments and docs are English; everything users see is Turkish and
+lives in `locales/tr.json`.
 
 ## License
 

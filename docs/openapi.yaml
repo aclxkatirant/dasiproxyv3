@@ -1,0 +1,215 @@
+openapi: 3.1.0
+info:
+  title: dasiiproxy admin API
+  version: 3.0.0
+  description: |
+    API behind the dashboard, served on the dashboard listener
+    (127.0.0.1:8081 by default). Authentication is a session cookie
+    (`dasii_sid`, HttpOnly, SameSite=Strict) from `POST /api/login`.
+    Every state-changing request needs the `X-CSRF-Token` header with the
+    token returned by login or `GET /api/session`, and an `Origin` that
+    matches `Host` when present. Bodies are JSON (`application/json`, at
+    most 64 KB). Errors are `{ "error": "<Turkish message>", "code": "<stable code>" }`.
+    Admin actions are recorded in the audit log.
+  license:
+    name: Apache-2.0
+servers:
+  - url: http://127.0.0.1:8081
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: dasii_sid
+    csrf:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+    metricsToken:
+      type: http
+      scheme: bearer
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string, description: Turkish message for the UI }
+        code: { type: string, example: auth.invalidPassword }
+        field: { type: string, description: Present for validation errors }
+    Ban:
+      type: object
+      properties:
+        target: { type: string, example: 203.0.113.0/24 }
+        reason: { type: string }
+        source: { type: string, enum: [manual, rateLimit, honeypot, dpsession] }
+        createdAt: { type: integer, description: Unix ms }
+        expiresAt: { type: [integer, 'null'], description: Unix ms; null is permanent }
+    TraceStep:
+      type: object
+      properties:
+        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot] }
+        result: { type: string, enum: [pass, match, skip, monitor] }
+        detail: { type: string }
+    Decision:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        time: { type: integer }
+        ip: { type: string }
+        host: { type: string }
+        method: { type: string }
+        path: { type: string }
+        userAgent: { type: string }
+        action: { type: string, enum: [proxy, reject] }
+        status: { type: [integer, 'null'] }
+        reason: { type: [string, 'null'], example: waf.blocked }
+        rule: { type: [string, 'null'], example: traversal }
+        websocket: { type: boolean }
+        trace: { type: array, items: { $ref: '#/components/schemas/TraceStep' } }
+security:
+  - session: []
+    csrf: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      security: []
+      responses: { '200': { description: '{ "status": "ok" }' } }
+  /readyz:
+    get:
+      summary: Readiness probe (both listeners up)
+      security: []
+      responses: { '200': { description: ready }, '503': { description: starting } }
+  /metrics:
+    get:
+      summary: Prometheus metrics
+      description: Open to direct loopback scrapers (no forwarding headers), dashboard sessions, or `Authorization: Bearer <metricsToken>`.
+      security: [{}, { metricsToken: [] }, { session: [] }]
+      responses: { '200': { description: text/plain; version=0.0.4 }, '401': { description: unauthorized } }
+  /api/session:
+    get:
+      summary: Session state and CSRF token
+      security: []
+      responses:
+        '200':
+          description: '{ authenticated, csrfToken, passwordSet, totpEnabled }'
+  /api/login:
+    post:
+      summary: Log in
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, required: [password], properties: { password: { type: string }, totp: { type: string, pattern: '^[0-9]{6}$' } } }
+      responses:
+        '200': { description: '{ success, csrfToken } and Set-Cookie' }
+        '401': { description: 'auth.invalidPassword, auth.totpRequired, auth.invalidTotp' }
+        '429': { description: 'auth.locked: 5 failures per IP (/64) or 20 per account in 15 min' }
+  /api/logout: { post: { summary: End this session, responses: { '200': { description: ok } } } }
+  /api/password:
+    post:
+      summary: Change the password (ends all other sessions)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { currentPassword: { type: string }, newPassword: { type: string, minLength: 12 } } } } } }
+      responses: { '200': { description: '{ success, csrfToken }' }, '400': { description: password.weak }, '401': { description: auth.invalidPassword } }
+  /api/2fa/setup: { post: { summary: Start TOTP setup, responses: { '200': { description: '{ secret, otpauthUrl }' } } } }
+  /api/2fa/enable:
+    post:
+      summary: Confirm TOTP with a code
+      requestBody: { content: { application/json: { schema: { type: object, properties: { code: { type: string } } } } } }
+      responses: { '200': { description: ok }, '400': { description: auth.invalidTotp } }
+  /api/2fa/disable:
+    post:
+      summary: Turn TOTP off (password and current code)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { password: { type: string }, code: { type: string } } } } } }
+      responses: { '200': { description: ok } }
+  /api/summary:
+    get:
+      summary: Everything the overview needs (first load)
+      responses: { '200': { description: '{ version, uptime, cpus, config, vhosts, whitelist, posture, live }' } }
+  /api/events:
+    get:
+      summary: Server-sent events; `summary` every 3 s
+      description: The session is re-checked on every push; streams end after logout or 1 hour. At most 10 streams.
+      responses: { '200': { description: text/event-stream }, '429': { description: events.tooMany } }
+  /api/status: { get: { summary: Process status (legacy overview numbers), responses: { '200': { description: ok } } } }
+  /api/metrics: { get: { summary: Live and rolling-window metrics, responses: { '200': { description: snapshot } } } }
+  /api/metrics/history:
+    get:
+      summary: Traffic history
+      parameters: [{ name: range, in: query, schema: { type: string, enum: [1h, 24h, 7d, 30d] } }]
+      responses: { '200': { description: '[{ t, requests, blocked, errors }]' } }
+  /api/posture: { get: { summary: Security posture checks and score, responses: { '200': { description: '{ score, checks: [{ id, ok, weight }] }' } } } }
+  /api/config:
+    get: { summary: Settings; secrets only as { set, source }, responses: { '200': { description: ok } } }
+    post:
+      summary: Change settings (allow-listed keys, validated, all or nothing)
+      requestBody: { content: { application/json: { schema: { type: object, description: 'Any writable key, see docs/configuration.md' } } } }
+      responses: { '200': { description: '{ success, config }' }, '400': { description: validation } }
+  /api/reload: { post: { summary: Re-read config, secrets, vhosts and blacklist from disk, responses: { '200': { description: ok } } } }
+  /api/vhosts: { get: { summary: Routes, responses: { '200': { description: ok } } } }
+  /api/vhosts/add:
+    post:
+      summary: Add or update a route (existing per-route options are kept)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string }, port: { oneOf: [{ type: integer, minimum: 1, maximum: 65535 }, { const: maintenance }] } } } } } }
+      responses: { '200': { description: '{ success, vhosts }' }, '400': { description: 'vhost.domain, vhost.port' } }
+  /api/vhosts/delete:
+    post:
+      summary: Remove a route
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string } } } } } }
+      responses: { '200': { description: ok }, '404': { description: vhost.notFound } }
+  /api/whitelist: { get: { summary: Whitelist entries, responses: { '200': { description: ok } } } }
+  /api/whitelist/add:
+    post:
+      summary: Whitelist an IP or CIDR
+      requestBody: { content: { application/json: { schema: { type: object, properties: { ip: { type: string } } } } } }
+      responses: { '200': { description: '{ success, whitelist }' } }
+  /api/whitelist/delete:
+    post:
+      summary: Remove a whitelist entry
+      requestBody: { content: { application/json: { schema: { type: object, properties: { ip: { type: string } } } } } }
+      responses: { '200': { description: ok } }
+  /api/bans: { get: { summary: Active bans, responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Ban' } } } } } } } }
+  /api/bans/add:
+    post:
+      summary: Ban an IP or CIDR
+      requestBody: { content: { application/json: { schema: { type: object, properties: { target: { type: string }, reason: { type: string, maxLength: 200 }, durationMinutes: { type: integer, minimum: 0, maximum: 525600, description: 0 is permanent } } } } } }
+      responses: { '200': { description: '{ success, bans }' }, '400': { description: 'ip.invalid, ban.duration' } }
+  /api/bans/remove:
+    post:
+      summary: Lift a ban
+      requestBody: { content: { application/json: { schema: { type: object, properties: { target: { type: string } } } } } }
+      responses: { '200': { description: '{ success, bans }' }, '404': { description: ban.notFound } }
+  /api/blacklist: { get: { summary: Ban targets only (v2 shape), responses: { '200': { description: ok } } } }
+  /api/decisions:
+    get:
+      summary: Recent request decisions, newest first
+      parameters:
+        - { name: blocked, in: query, schema: { type: string, enum: ['1'] } }
+        - { name: search, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, maximum: 200 } }
+      responses: { '200': { description: ok, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Decision' } } } } } }
+  /api/decision:
+    get:
+      summary: One decision with its trace, by request ID ("why was this blocked?")
+      parameters: [{ name: id, in: query, required: true, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: ok, content: { application/json: { schema: { $ref: '#/components/schemas/Decision' } } } }, '404': { description: decision.notFound } }
+  /api/decisions/test:
+    post:
+      summary: What-if: run the current rules on a made-up request (dry run, nothing counted or banned)
+      requestBody: { content: { application/json: { schema: { type: object, required: [ip, host], properties: { ip: { type: string }, host: { type: string }, url: { type: string }, method: { type: string }, userAgent: { type: string } } } } } }
+      responses: { '200': { description: '{ action, status, reason, rule, trace }' } }
+  /api/sessions/list:
+    get:
+      summary: dpsession sessions, paginated (20 per page)
+      parameters: [{ name: page, in: query, schema: { type: integer } }, { name: search, in: query, schema: { type: string } }]
+      responses: { '200': { description: '{ items: [{ fingerprint, sid, ip, isBanned }], total, page, totalPages }' } }
+  /api/sessions/ban: { post: { summary: Ban the IP of a session, responses: { '200': { description: ok } } } }
+  /api/sessions/unban: { post: { summary: Lift the ban of a session IP, responses: { '200': { description: ok } } } }
+  /api/sessions/logs: { get: { summary: Access-log lines of one session (today), responses: { '200': { description: ok } } } }
+  /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
+  /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
+  /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/audit:
+    get:
+      summary: Audit log, newest first
+      parameters: [{ name: limit, in: query, schema: { type: integer, maximum: 500 } }]
+      responses: { '200': { description: '[{ time, event, ip, detail }]' } }

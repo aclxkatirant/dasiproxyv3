@@ -54,3 +54,47 @@ Same machine and settings as the baseline.
   Cloudflare check runs first. To profile in Phase 8 (cheap rejection, P11).
 - Pass-through is still ~4x slower than direct; candidates for Phase 8 profiling:
   per-request settings/list key building in the IP resolver, header copying, logging.
+
+## v3.0.0 final
+
+Same machine, but it was noticeably busier during this run: the direct
+(no proxy) numbers are about 35 % lower than in the runs above. Compare
+the proxy against direct within one run (the "% of direct" column).
+
+| Scenario | rps | p50 | p95 | p99 | ELD p99 | RSS | errors | % of direct |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| a pass-through small | 1 813 | 25.5 | 40.1 | 62.2 | 25.8 | 92 | 0 | 23 % |
+| a-direct (no proxy) | 7 755 | 5.9 | 10.1 | 16.1 | 14.5 | 57 | 0 | |
+| b 100 KB response | 1 161 | 41.0 | 61.0 | 100.0 | 36.0 | 115 | 0 | 32 % |
+| b-direct (no proxy) | 3 673 | 13.6 | 18.8 | 23.5 | 13.5 | 54 | 0 | |
+| c POST 10 KB | 1 575 | 30.6 | 39.8 | 50.7 | 24.4 | 124 | 0 | |
+| e attack mix (all blocked) | 7 879 | 6.1 | 8.8 | 12.5 | 18.3 | 120 | 0 | 102 % of a-direct |
+| f session churn | 2 116 | 22.5 | 29.7 | 42.9 | 23.7 | 127 | 0 | |
+
+Per P-item (measured with `node bench/run.js <scenario>`):
+
+| Item | Result |
+| --- | --- |
+| P1 check order, P2 sessions | Done. Session churn: 146 rps (v2) -> 2 000-3 000 rps; event loop stays under 30 ms p99. |
+| P3 access log stream | Done (one write stream per day). |
+| P4 log amplification | Done: leveled logger, block logs aggregated per 10 s, details in the decision log. |
+| P5 keep-alive agents, P6 pre-resolved targets | Done. Pass-through share of direct: 11 % (v2) -> 23-25 %. |
+| P7, P12 prebuilt error pages | Done: templates pre-split into Buffers. |
+| P8 constants, UA cache | Done: UA classification cached (5 000 entries), regexes at module scope. |
+| P9 rate limiter | Done: sliding window, bounded table, IPv6 /64. |
+| P10 IP lists | Done with `net.BlockList` (CIDR) and Maps; a radix trie was not needed at the tested sizes. |
+| P11 cheap rejection | Done: banned clients, scanners and direct hits get a short body. Attack mix: 3 123 -> 7 879 rps, as fast as the direct upstream. |
+| P13 event-loop metrics | Done: `dasiiproxy_event_loop_delay_p99_seconds`, shown in the dashboard. |
+| P14 server tuning | Done: keep-alive 75 s, header/request timeouts, `maxHeadersCount`. OS limits documented in docs/operations.md. |
+| P16 bounded memory | Done for every table (sessions, bans, rate limiter, decisions, UA cache, alerts, audit). A 1-hour soak was not run. |
+| P19 backpressure | Done: `stream.pipeline` both ways, upstream aborted when the client leaves. |
+| P20 circuit breaker | Done: a down target answers 502 at once. |
+| P23 dashboard API | Done: one `/api/summary` plus SSE instead of polling five endpoints. |
+| P25, P26 rendering | Done: DOM updates without HTML strings, no blur effects, reduced motion respected, polling stops in hidden tabs. |
+| P15 multi-core, P17 microcache, P18 compression/HTTP2, P21-P22 SQLite | Not done; see docs/v3-report.md. |
+
+No CPU profile (`--cpu-prof`) was recorded for this run. The remaining
+pass-through cost is expected to sit in the `node:http` client and server
+themselves and in the per-request decision trace and metrics objects; a
+profile should confirm this before more tuning. Beyond that, the next step
+is P15 (several worker processes).
