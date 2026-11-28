@@ -34,8 +34,16 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 
 ## Next
 
-- S7: dasiiATR 2 (`src/proxy/atr.js`): priority classes, quotas, queues,
-  shedding; `migrate` converts priority_sites.json.
+- S6 cache-poisoning fixes done (2a36780): GET-only fill, scheme in key,
+  query order kept, rewritten requests bypass, rule headers on hits.
+- S7 in progress: `src/proxy/atr.js` and its wiring (app, admin
+  `/api/v1/atr`, settings `atr`, route `priority`/`maxConcurrent`, migrate
+  priority_sites.json) are committed, off by default. Still to do:
+  `test/atr.test.js` (reservation, queue limits, shedding order, timeout,
+  release, e2e 503 + Retry-After, settings validation, migrate), dashboard
+  controls (Rotalar priority/quota, Genel Bakis load line, global panel;
+  strings in `ui.atr`), docs/atr.md, config.example, configuration.md,
+  openapi `/api/v1/atr`, CHANGELOG. Then check CI and continue S8.
 
 ## Notes
 
