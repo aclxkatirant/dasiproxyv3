@@ -77,6 +77,21 @@ function parsePort(value) {
     return n >= 1 && n <= 65535 ? n : null;
 }
 
+// v2 format "3000" / "maintenance", or { "port": 3000, ...options }.
+function parseEntry(value) {
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const { port: rawPort, ...rest } = value;
+        const options = parseOptions(rest);
+        if (options === null) return null;
+        // With an upstream list the port is optional (it is the first upstream's).
+        if (rawPort === undefined && options.upstreams) return { port: options.upstreams.find((u) => !u.backup).port || 0, options };
+        const port = parsePort(rawPort);
+        return port === null ? null : { port, options };
+    }
+    const port = parsePort(value);
+    return port === null ? null : { port, options: {} };
+}
+
 function createVhostStore({ file, log }) {
     let routes = new Map();
 
@@ -88,21 +103,6 @@ function createVhostStore({ file, log }) {
         const first = upstreams.find((u) => !u.backup) || upstreams[0];
         const effectivePort = first.port || port || 0;
         return { maintenance: false, port: effectivePort, options, methods, upstreams, canary: routeCanary(options), target: { host: first.host || '127.0.0.1', port: effectivePort } };
-    }
-
-    // v2 format "3000" / "maintenance", or { "port": 3000, ...options }.
-    function parseEntry(value) {
-        if (value && typeof value === 'object' && !Array.isArray(value)) {
-            const { port: rawPort, ...rest } = value;
-            const options = parseOptions(rest);
-            if (options === null) return null;
-            // With an upstream list the port is optional (it is the first upstream's).
-            if (rawPort === undefined && options.upstreams) return { port: options.upstreams.find((u) => !u.backup).port || 0, options };
-            const port = parsePort(rawPort);
-            return port === null ? null : { port, options };
-        }
-        const port = parsePort(value);
-        return port === null ? null : { port, options: {} };
     }
 
     function load() {
@@ -197,4 +197,4 @@ function createVhostStore({ file, log }) {
     };
 }
 
-module.exports = { normalizeHost, parsePort, parseOptions, createVhostStore, MAINTENANCE };
+module.exports = { normalizeHost, parsePort, parseOptions, parseEntry, createVhostStore, MAINTENANCE };

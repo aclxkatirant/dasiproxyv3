@@ -12,6 +12,7 @@
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 //   dasiiproxy attack on|off|auto|status
+//   dasiiproxy config export [--out FILE] | validate FILE | diff FILE | apply FILE [--dry-run]
 //   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
 
@@ -171,6 +172,43 @@ async function main(argv) {
         }
         out(t(`cli.upstreamDone.${sub === 'drain' && args.includes('--undrain') ? 'undrain' : sub}`, { domain, target }));
         out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'config') {
+        const [sub, file] = positional(args);
+        if (sub === 'export') {
+            const text = `${JSON.stringify(cmds.configExport(dataDir), null, 2)}\n`;
+            const target = flag(args, 'out');
+            if (target) {
+                require('fs').writeFileSync(target, text, { mode: 0o600 });
+                out(t('cli.configExported', { file: target }));
+            } else process.stdout.write(text);
+            return 0;
+        }
+        if (!['validate', 'diff', 'apply'].includes(sub) || !file) {
+            out(t('cli.configUsage'));
+            return 1;
+        }
+        const dryRun = args.includes('--dry-run');
+        const r = sub === 'validate' ? cmds.configCheck(dataDir, file) : sub === 'diff' ? cmds.configDiff(dataDir, file) : cmds.configApply(dataDir, file, { dryRun });
+        if (r.error) {
+            out(t(`cli.configError.${r.error.split('.')[1]}`, { file }));
+            return 1;
+        }
+        if (!r.check.ok) {
+            for (const e of r.check.errors) out(t('cli.configInvalid', { path: e.path, code: e.code }));
+            return 1;
+        }
+        if (sub === 'validate') {
+            out(t('cli.configValid'));
+            return 0;
+        }
+        if (!r.changes.length) out(t('cli.configNoChanges'));
+        for (const c of r.changes) out(t('cli.configChange', { section: c.section, key: c.key, change: t(`cli.configChanges.${c.change}`) }));
+        if (sub === 'apply' && !dryRun) {
+            out(t('cli.configApplied', { backup: r.backupDir }));
+            out(t('cli.reloadHint'));
+        }
         return 0;
     }
     if (cmd === 'attack') {

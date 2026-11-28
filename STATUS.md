@@ -46,10 +46,13 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S10: notifier rewrite (channels, quiet hours, digest), `src/integrations/
   cfbans.js`, DNS status, Entegrasyonlar panels, docs/notifications.md
 
+- S11: `src/admin/tokens.js`, `src/integrations/webhooks.js`, `sdk/`,
+  `src/config/ascode.js` + CLI `config`, `src/plugins/loader.js`, Ayarlar
+  panels, docs/automation.md
+
 ## Next
 
-- S11: scoped API tokens, outbound webhooks, `sdk/` client, config-as-code
-  (export/validate/diff/apply), plugin system (trusted code).
+- S12: status page; first-run web wizard.
 
 ## Notes
 

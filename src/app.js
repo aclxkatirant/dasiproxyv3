@@ -20,6 +20,9 @@ const { createMicrocache } = require('./proxy/cache');
 const { createAtr } = require('./proxy/atr');
 const { createTlsManager } = require('./tls/manager');
 const { createBanSync } = require('./integrations/cfbans');
+const { createTokenStore } = require('./admin/tokens');
+const { createWebhooks } = require('./integrations/webhooks');
+const { createPluginHost } = require('./plugins/loader');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -75,11 +78,23 @@ function createApp(options = {}) {
     // the leader writes.
     const clusterRole = options.cluster || null;
     const follower = Boolean(clusterRole && clusterRole.role === 'follower');
+    // Outbound webhooks (leader / single process only). Set up below once
+    // settings exist; events before that are dropped.
+    let webhooks = null;
+    let pluginHost = null;
+    const emitEvent = (event, data) => {
+        if (webhooks) webhooks.emit(event, data);
+        if (pluginHost) pluginHost.emit(event, data);
+    };
     const NO_WRITER = { schedule() {}, flush: () => Promise.resolve() };
 
     const settings = createSettings({ dataDir, env: options.env || process.env, log, hashLegacyPassword: hashPasswordSync });
     settings.load();
     const cfg = () => settings.get();
+    if (!follower) webhooks = createWebhooks({ getConfig: cfg, log, ...(options.webhookSend ? { send: options.webhookSend } : {}) });
+    // Trusted plugins (off by default); every worker loads them.
+    pluginHost = createPluginHost({ dataDir, getConfig: cfg, getPublicConfig: () => settings.publicView(), log });
+    pluginHost.load();
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
 
@@ -220,6 +235,7 @@ function createApp(options = {}) {
     const pendingBans = new Map(); // target -> { opts, at }
     function storeBan(target, opts) {
         const entry = banStore.ban(target, opts);
+        if (!follower && entry) emitEvent('ban.created', { target, source: opts.source || 'manual', reason: opts.reason || '' });
         if (follower && entry) {
             pendingBans.set(target, { opts, at: Date.now() });
             clusterRole.send({ type: 'ban', target, opts });
@@ -661,6 +677,14 @@ function createApp(options = {}) {
         threatScore.observe(ip, req);
         if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
+        if (pluginHost.active()) {
+            const blocked = pluginHost.checkRequest({ ip, host, method: req.method, path: req.url, headers: req.headers });
+            if (blocked) {
+                metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
+                return sendError(res, blocked.status, ctx);
+            }
+        }
+
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
         // Circuit breaker: a target known to be down fails fast.
@@ -954,7 +978,9 @@ function createApp(options = {}) {
             }
             return;
         }
-        if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') banStore.ban(msg.target, msg.opts);
+        if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') {
+            if (banStore.ban(msg.target, msg.opts)) emitEvent('ban.created', { target: msg.target, source: String(msg.opts.source || ''), reason: String(msg.opts.reason || '') });
+        }
         else if (msg.type === 'hello') broadcastAttack();
         else if (msg.type === 'snapshot' && Number.isInteger(msg.slot)) {
             const { window: w, ...rest } = msg;
@@ -990,6 +1016,9 @@ function createApp(options = {}) {
     }
 
     const auth = createAuth();
+    // API tokens are read and written by the leader (the dashboard owner).
+    const tokens = createTokenStore({ file: path.join(dataDir, 'api-tokens.json'), log });
+    if (!follower) writers.push(tokens);
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
     authSweep.unref();
     timers.push(authSweep);
@@ -1014,6 +1043,15 @@ function createApp(options = {}) {
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
         tls: tlsManager,
+        plugins: pluginHost,
+        tokens,
+        dataDir,
+        vhostsFile: vhostsPath,
+        reloadVhosts: () => reloadVhosts(),
+        webhooks,
+        // Dashboard/API changes (audit events) go to outbound webhooks; manual
+        // bans are emitted by storeBan already.
+        onEvent: (event, data) => event !== 'ban.created' && emitEvent(event, data),
         banSync,
         cloudflare,
         notifier,

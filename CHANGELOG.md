@@ -53,6 +53,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Scoped API tokens (hashed at rest, expiry, revoke, audit), outbound
+  webhooks (signed, retried), `sdk/` client, config as code (`dasiiproxy
+  config export|validate|diff|apply` and `/api/v1/config/*`), trusted plugin
+  system (`plugins`, off by default).
 - Notification center: Discord, Telegram and HMAC-signed webhooks, routing
   by event and severity, dedup, quiet hours with digest, test button;
   certificate expiry alerts.

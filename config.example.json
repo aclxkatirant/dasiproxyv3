@@ -109,5 +109,10 @@
                 "minSeverity": "info"
             }
         ]
+    },
+    "webhooks": [],
+    "plugins": {
+        "enabled": false,
+        "list": []
     }
 }

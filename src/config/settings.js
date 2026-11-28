@@ -71,6 +71,8 @@ const DEFAULTS = {
     workers: 1, // read at startup (server.js); a change needs a restart
     https: { enabled: false },
     cloudflareBanSync: { enabled: false, mode: 'dry-run' },
+    plugins: { enabled: false, list: [] },
+    webhooks: [],
     acme: { enabled: false },
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
@@ -426,6 +428,42 @@ const WRITABLE = {
             } else throw new ValidationError(`${field}.${k}`);
         }
         return out;
+    },
+    // Trusted plugins from <dataDir>/plugins (read at startup).
+    plugins: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (k === 'list') {
+                if (!Array.isArray(v.list) || v.list.length > 20 || !v.list.every((n) => typeof n === 'string' && /^[a-z0-9][a-z0-9_-]{0,40}$/.test(n))) throw new ValidationError(`${field}.list`);
+                out.list = [...new Set(v.list)];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    webhooks: (field, v) => {
+        if (!Array.isArray(v) || v.length > 20) throw new ValidationError(field);
+        const ids = new Set();
+        return v.map((h, i) => {
+            const f = `${field}.${i}`;
+            if (!h || typeof h !== 'object' || !/^[a-z0-9_-]{1,32}$/.test(String(h.id)) || ids.has(h.id)) throw new ValidationError(`${f}.id`);
+            ids.add(h.id);
+            let u;
+            try {
+                u = new URL(String(h.url));
+            } catch {
+                throw new ValidationError(`${f}.url`);
+            }
+            if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${f}.url`);
+            const out = { id: h.id, url: u.toString(), enabled: h.enabled === undefined ? true : bool(`${f}.enabled`, h.enabled) };
+            if (h.events !== undefined) {
+                if (!Array.isArray(h.events) || h.events.length > 50 || !h.events.every((e) => typeof e === 'string' && /^(\*|[a-z0-9]+(\.[a-z0-9*]+)*)$/i.test(e))) throw new ValidationError(`${f}.events`);
+                out.events = h.events;
+            }
+            for (const key of Object.keys(h)) if (!['id', 'url', 'enabled', 'events'].includes(key)) throw new ValidationError(`${f}.${key}`);
+            return out;
+        });
     },
     notifications: (field, v) => {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);

@@ -327,4 +327,47 @@ function attackStatus(dataDir) {
     return st && typeof st === 'object' ? st : null;
 }
 
-module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };
+// Config as code on the data directory (src/config/ascode.js).
+function ascodeStores(dataDir) {
+    const { createRuleStore } = require('../rules/store');
+    const { loadLocale } = require('../i18n');
+    const settings = settingsFor(dataDir);
+    const ruleStore = createRuleStore({
+        file: path.join(dataDir, 'rules.json'),
+        historyFile: path.join(dataDir, 'rules-history.json'),
+        log: quiet,
+        validateOptions: () => ({ messageKeys: Object.keys(loadLocale('tr').proxy.ruleMessages || {}), normalizeHost }),
+    });
+    ruleStore.load();
+    return { settings, ruleStore, vhostsFile: path.join(dataDir, 'vhosts.json') };
+}
+function currentDoc(stores) {
+    return require('../config/ascode').exportDoc(stores);
+}
+function configExport(dataDir) {
+    return currentDoc(ascodeStores(dataDir));
+}
+// Reads and checks a document; returns { doc, check, stores } or { error }.
+function configCheck(dataDir, file) {
+    let doc;
+    try {
+        doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+        return { error: e.code === 'ENOENT' ? 'ascode.missing' : 'ascode.json' };
+    }
+    const stores = ascodeStores(dataDir);
+    return { doc, stores, check: require('../config/ascode').validateDoc(doc, stores) };
+}
+function configDiff(dataDir, file) {
+    const r = configCheck(dataDir, file);
+    if (r.error || !r.check.ok) return r;
+    return { ...r, changes: require('../config/ascode').diffDoc(currentDoc(r.stores), r.check.clean) };
+}
+function configApply(dataDir, file, { dryRun = false } = {}) {
+    const r = configDiff(dataDir, file);
+    if (r.error || !r.check.ok || dryRun) return r;
+    const done = require('../config/ascode').apply({ clean: r.check.clean, ...r.stores, dataDir, author: 'cli' });
+    return { ...r, ...done };
+}
+
+module.exports = { configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

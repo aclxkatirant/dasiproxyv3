@@ -13,7 +13,9 @@ const { canonicalIp } = require('../security/ip');
 const { normalizeTarget } = require('../security/bans');
 const { safeEqual } = require('../sessions/api');
 const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
-const { ValidationError } = require('../config/settings');
+const { ValidationError, SECRET_KEYS } = require('../config/settings');
+const { scopeFor } = require('./tokens');
+const ascode = require('../config/ascode');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
 
@@ -45,6 +47,9 @@ const AUDIT_EVENTS = {
     'POST /api/v1/cache/purge': 'cache.purged',
     'POST /api/v1/workers/restart': 'workers.restarted',
     'POST /api/v1/certs': 'certs.imported',
+    'POST /api/v1/tokens': 'tokens.created',
+    'POST /api/v1/config/apply': 'config.applied',
+    'POST /api/v1/tokens/revoke': 'tokens.revoked',
     'POST /api/v1/cloudflare/bans/sync': 'cloudflare.banSync',
     'POST /api/v1/cloudflare/dns/sync': 'cloudflare.dnsSync',
     'POST /api/v1/notify/test': 'notify.tested',
@@ -178,7 +183,7 @@ function createDashboardServer(deps) {
         if (err instanceof HttpError) {
             // Close the connection after an oversized body instead of reading it all.
             const extra = err.status === 413 ? { Connection: 'close' } : {};
-            return send(res, err.status, { error: err.message, code: err.code }, extra);
+            return send(res, err.status, { error: err.message, code: err.code, ...(Array.isArray(err.details) ? { details: err.details.slice(0, 50) } : {}) }, extra);
         }
         if (err instanceof RuleError) {
             const status = err.code === 'rule.notFound' || err.code === 'rule.version.notFound' ? 404 : 400;
@@ -384,8 +389,10 @@ function createDashboardServer(deps) {
         },
 
         'GET /api/config': () => settings.publicView(),
-        'POST /api/config': async ({ req }) => {
+        'POST /api/config': async ({ req, token }) => {
             const body = await readBody(req);
+            // Secrets only with a dashboard session or an admin token.
+            if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
             const changed = settings.update(body);
             log.info('[CONFIG] updated via dashboard:', changed.join(', '));
             return { success: true, config: settings.publicView() };
@@ -602,6 +609,40 @@ function createDashboardServer(deps) {
         // Microcache statistics and purge (by route, optionally by path prefix).
         'GET /api/v1/cache': () => deps.microcache.stats(),
         'GET /api/v1/atr': () => deps.atr.status(),
+        // Config as code (src/config/ascode.js).
+        'GET /api/v1/config/export': () => ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore }),
+        'POST /api/v1/config/validate': async ({ req }) => {
+            const { errors, ok } = ascode.validateDoc((await readBody(req)).doc, { ruleStore: deps.ruleStore });
+            return { ok, errors };
+        },
+        'POST /api/v1/config/apply': async ({ req }) => {
+            const body = await readBody(req);
+            const check = ascode.validateDoc(body.doc, { ruleStore: deps.ruleStore });
+            if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
+            const changes = ascode.diffDoc(ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore }), check.clean);
+            if (body.dryRun === true) return { ok: true, dryRun: true, changes };
+            const done = ascode.apply({ clean: check.clean, settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore, dataDir: deps.dataDir, author: 'api' });
+            if (check.clean.vhosts && deps.reloadVhosts) deps.reloadVhosts();
+            return { ok: true, changes, backup: path.basename(done.backupDir) };
+        },
+        'GET /api/v1/plugins': () => ({ enabled: Boolean((cfg().plugins || {}).enabled), plugins: deps.plugins ? deps.plugins.status() : [] }),
+        'GET /api/v1/webhooks': () => (deps.webhooks ? deps.webhooks.status() : { hooks: [], queued: 0, recent: [] }),
+        // API tokens (dashboard session only; tokens cannot manage tokens).
+        'GET /api/v1/tokens': () => ({ tokens: deps.tokens.list(), scopes: require('./tokens').SCOPES }),
+        'POST /api/v1/tokens': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ...deps.tokens.create({ name: body.name, scopes: body.scopes, expiresDays: body.expiresDays }) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('tokens.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/tokens/revoke': async ({ req }) => {
+            const body = await readBody(req);
+            if (!deps.tokens.revoke(String(body.id || ''))) throw new HttpError(404, 'tokens.notFound', t('errors.tokens_notFound'));
+            return { success: true };
+        },
         // Cloudflare ban sync: status and plan; sync runs the plan (applies it
         // only when cloudflareBanSync.mode is "apply" and apply is true).
         'GET /api/v1/cloudflare/bans': () => deps.banSync.status(),
@@ -927,7 +968,9 @@ function createDashboardServer(deps) {
         const ip = clientIp(req);
         const session = auth.getSession(req);
         const key = `${req.method} ${pathname}`;
-        const ctx = { req, res, url, ip, session };
+        // Bearer API token (only when there is no session cookie).
+        const token = !session && deps.tokens && req.headers.authorization ? deps.tokens.verify(req.headers.authorization) : null;
+        const ctx = { req, res, url, ip, session, token };
 
         try {
             if (req.method !== 'GET' && req.method !== 'HEAD' && !originAllowed(req)) {
@@ -946,14 +989,20 @@ function createDashboardServer(deps) {
                     const known = [...Object.keys(routes), ...Object.keys(publicRoutes)].some((k) => k.endsWith(` ${pathname}`));
                     throw new HttpError(known ? 405 : 404, known ? 'method' : 'notFound', t('errors.notFound'));
                 }
-                if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
-                if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
-                    throw new HttpError(403, 'csrf', t('errors.csrf'));
+                if (token) {
+                    // Tokens send no cookies, so CSRF does not apply; the scope does.
+                    if (!deps.tokens.allows(token, scopeFor(key))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+                } else {
+                    if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
+                    if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
+                        throw new HttpError(403, 'csrf', t('errors.csrf'));
+                    }
                 }
             }
             const result = await handler(ctx);
             const event = AUDIT_EVENTS[key];
-            if (event && deps.audit) deps.audit.record(event, ip, auditDetail(key, req.parsedBody));
+            if (event && deps.audit) deps.audit.record(event, ip, token ? { ...(auditDetail(key, req.parsedBody) || {}), token: token.id } : auditDetail(key, req.parsedBody));
+            if (event && deps.onEvent) deps.onEvent(event, { ip, ...(auditDetail(key, req.parsedBody) || {}) });
             if (!res.headersSent) send(res, 200, result);
         } catch (err) {
             if (key === 'POST /api/login' && deps.audit && err.code !== 'auth.locked') deps.audit.recordFailure(ip, err.code || 'error');

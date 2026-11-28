@@ -47,7 +47,14 @@
         "cloudflare_notConfigured": "Cloudflare API anahtarı ya da Zone ID eksik.",
         "notify_unknownChannel": "Bildirim kanalı bulunamadı.",
         "notify_notConfigured": "Kanal yapılandırılmamış (adres, anahtar ya da sohbet kimliği eksik).",
-        "vhostNotFound": "Rota bulunamadı."
+        "vhostNotFound": "Rota bulunamadı.",
+        "tokens_scope": "Bu API anahtarının bu işlem için yetkisi yok.",
+        "tokens_name": "Anahtar adı gerekli (en fazla 64 karakter).",
+        "tokens_scopes": "En az bir geçerli yetki seçin.",
+        "tokens_expires": "Geçerlilik 1-3650 gün olmalı.",
+        "tokens_limit": "En fazla 50 API anahtarı olabilir.",
+        "tokens_notFound": "API anahtarı bulunamadı.",
+        "ascode_invalid": "Yapılandırma belgesi geçersiz."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -199,7 +206,23 @@
             "remove": "Hedef Sunucu çıkarıldı: {{domain}} → {{target}}",
             "drain": "Hedef Sunucu boşaltılıyor (yeni istek almaz): {{target}}",
             "undrain": "Hedef Sunucu yeniden istek alıyor: {{target}}"
-        }
+        },
+        "configUsage": "Kullanım: dasiiproxy config export [--out DOSYA] | validate DOSYA | diff DOSYA | apply DOSYA [--dry-run]",
+        "configExported": "Yapılandırma yazıldı: {{file}}",
+        "configError": {
+            "missing": "Dosya bulunamadı: {{file}}",
+            "json": "Dosya geçerli JSON değil: {{file}}"
+        },
+        "configInvalid": "Hata: {{path}} ({{code}})",
+        "configValid": "Yapılandırma geçerli.",
+        "configNoChanges": "Değişiklik yok.",
+        "configChange": "{{section}} · {{key}}: {{change}}",
+        "configChanges": {
+            "added": "eklenecek",
+            "removed": "silinecek",
+            "changed": "değişecek"
+        },
+        "configApplied": "Uygulandı. Önceki dosyalar: {{backup}}"
     },
     "password": {
         "tooShort": "en az 12 karakter olmalı",
@@ -882,7 +905,10 @@
             "certs_acmeRequested": "ACME sertifikası istendi",
             "cloudflare_banSync": "Cloudflare yasakları eşitlendi",
             "cloudflare_dnsSync": "Cloudflare DNS kayıtları eşitlendi",
-            "notify_tested": "Test bildirimi gönderildi"
+            "notify_tested": "Test bildirimi gönderildi",
+            "tokens_created": "API anahtarı oluşturuldu",
+            "tokens_revoked": "API anahtarı iptal edildi",
+            "config_applied": "Yapılandırma belgesi uygulandı"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1305,6 +1331,59 @@
                 "foreign": "Elle eklenmiş",
                 "failed": "Okunamadı",
                 "off": "Cloudflare kapalı"
+            }
+        },
+        "tokens": {
+            "title": "API anahtarları",
+            "hint": "Otomasyon ve SDK için yetkisi sınırlı anahtarlar. Anahtar yalnızca bir kez gösterilir; sunucuda yalnızca özeti saklanır.",
+            "empty": "Henüz API anahtarı yok.",
+            "name": "Ad",
+            "days": "Geçerlilik (gün)",
+            "daysHint": "Boş: süresiz.",
+            "scopesTitle": "Yetkiler",
+            "scopes": {
+                "read": "Tüm okumalar",
+                "bans_write": "Yasak ekle/kaldır",
+                "routes_write": "Rotalar ve Hedef Sunucular",
+                "rules_write": "Kural Motoru",
+                "cache_write": "Önbellek temizleme",
+                "attack_write": "Saldırı Modu",
+                "config_write": "Ayarlar (gizli anahtarlar hariç)",
+                "admin": "Tümü (parola, 2FA ve anahtar yönetimi hariç)"
+            },
+            "create": "Anahtar oluştur",
+            "createdTitle": "API anahtarı",
+            "createdBody": "Bu anahtarı şimdi kopyalayın; bir daha gösterilmeyecek.",
+            "revoke": "{{name}} anahtarını iptal et",
+            "revokeTitle": "Anahtar iptal edilsin mi?",
+            "revokeBody": "{{name}} anahtarını kullanan otomasyonlar çalışmayı bırakır.",
+            "expired": "Süresi doldu",
+            "expires": "Bitiş: {{when}}",
+            "noExpiry": "Süresiz",
+            "lastUsed": "Son kullanım: {{when}}",
+            "neverUsed": "Hiç kullanılmadı"
+        },
+        "ascode": {
+            "title": "Kod olarak yapılandırma",
+            "hint": "Ayarları (gizli anahtarlar hariç), rotaları ve kuralları tek bir JSON belgesi olarak indirin; git'te saklayın ve başka sunuculara CLI ya da API ile uygulayın.",
+            "export": "Yapılandırmayı indir",
+            "commands": "dasiiproxy config diff site.json · dasiiproxy config apply site.json"
+        },
+        "automation": {
+            "title": "Webhook'lar ve eklentiler",
+            "hint": "Giden webhook'lar ve eklentiler config.json üzerinden tanımlanır; burada durumları görünür.",
+            "webhooks": "Giden webhook'lar",
+            "noWebhooks": "Tanımlı webhook yok.",
+            "deliveries": "{{ok}} teslim · {{failed}} başarısız · {{queued}} kuyrukta",
+            "plugins": "Eklentiler",
+            "noPlugins": "Eklenti yüklü değil.",
+            "pluginOn": "Çalışıyor",
+            "pluginOff": "Hatalar yüzünden kapatıldı",
+            "pluginErrors": {
+                "missing": "Dosya bulunamadı",
+                "name": "Geçersiz ad",
+                "noSetup": "setup() yok",
+                "setup": "Yüklenemedi"
             }
         }
     },

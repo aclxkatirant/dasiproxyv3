@@ -1971,6 +1971,25 @@ textarea {
     }
 }
 
+/* API token scopes */
+.checks {
+    border: 0;
+    padding: 0;
+    margin: var(--space-3, 12px) 0;
+    display: grid;
+    gap: var(--space-2, 8px);
+}
+.checks legend {
+    font-weight: 600;
+    margin-bottom: var(--space-2, 8px);
+}
+.check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2, 8px);
+}
+
 /* Sertifikalar: one line per certificate */
 .cert-row {
     display: flex;

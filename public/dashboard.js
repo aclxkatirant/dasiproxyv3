@@ -505,6 +505,105 @@
         return box;
     }
 
+    // API tokens: create (shown once), list, revoke.
+    function tokensBox() {
+        const box = h('div', {}, [skeleton(1)]);
+        async function draw() {
+            let r;
+            try {
+                r = await api('GET', '/api/v1/tokens');
+            } catch (e) {
+                return clear(box).append(errorState(e));
+            }
+            clear(box);
+            if (!r.tokens.length) box.append(h('p', { class: 'muted', text: t('ui.tokens.empty') }));
+            for (const tk of r.tokens) {
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.tokens.revoke', { name: tk.name }) } }, [icon('trash')]);
+                rm.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.tokens.revokeTitle'), body: t('ui.tokens.revokeBody', { name: tk.name }), confirm: t('ui.common.remove') }))) return;
+                    try {
+                        await api('POST', '/api/v1/tokens/revoke', { id: tk.id });
+                        draw();
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                box.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { text: tk.name }), h('div', { class: 'muted data', text: tk.scopes.join(', ') })]),
+                        chip(tk.expired ? t('ui.tokens.expired') : tk.expiresAt ? t('ui.tokens.expires', { when: when(tk.expiresAt) }) : t('ui.tokens.noExpiry'), tk.expired ? 'alert' : ''),
+                        h('span', { class: 'muted', text: tk.lastUsedAt ? t('ui.tokens.lastUsed', { when: when(tk.lastUsedAt) }) : t('ui.tokens.neverUsed') }),
+                        rm,
+                    ])
+                );
+            }
+            const name = input({ spellcheck: 'false', placeholder: 'ci-deploy', 'aria-label': t('ui.tokens.name') });
+            const days = input({ type: 'number', min: 1, max: 3650, placeholder: '90', 'aria-label': t('ui.tokens.days') });
+            const boxes = r.scopes.map((sc) => {
+                const cb = h('input', { attrs: { type: 'checkbox', value: sc, checked: sc === 'read' } });
+                return h('label', { class: 'check' }, [cb, h('span', { class: 'data', text: sc }), h('small', { class: 'muted', text: t(`ui.tokens.scopes.${sc.replace(':', '_')}`) })]);
+            });
+            const form = h('form', { attrs: { novalidate: true } }, [
+                h('div', { class: 'form-grid' }, [field('ui.tokens.name', name), field('ui.tokens.days', days, 'ui.tokens.daysHint')]),
+                h('fieldset', { class: 'checks' }, [h('legend', { text: t('ui.tokens.scopesTitle') }), ...boxes]),
+                h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.tokens.create'), attrs: { type: 'submit' } })]),
+            ]);
+            onSubmit(form, async () => {
+                const scopes = boxes.map((b) => b.querySelector('input')).filter((cb) => cb.checked).map((cb) => cb.value);
+                const res = await api('POST', '/api/v1/tokens', { name: name.value.trim(), scopes, expiresDays: days.value ? Number(days.value) : undefined });
+                showOnce({ title: t('ui.tokens.createdTitle'), body: t('ui.tokens.createdBody'), value: res.token });
+                draw();
+            });
+            box.append(form);
+        }
+        draw();
+        return box;
+    }
+
+    // Config as code: download the current document; apply happens via API/CLI.
+    function ascodeBox() {
+        const dl = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.ascode.export'), attrs: { type: 'button' } });
+        dl.addEventListener('click', async () => {
+            try {
+                const doc = await api('GET', '/api/v1/config/export');
+                const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+                const a = h('a', { attrs: { href: URL.createObjectURL(blob), download: 'dasiiproxy-config.json' } });
+                document.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            } catch (e) {
+                fail(e);
+            }
+        });
+        return h('div', {}, [h('p', { class: 'muted data', text: t('ui.ascode.commands') }), h('div', { class: 'form-actions' }, [dl])]);
+    }
+
+    // Outbound webhooks and plugins: read-only status.
+    function automationBox() {
+        const box = h('div', {}, [skeleton(2)]);
+        Promise.all([api('GET', '/api/v1/webhooks'), api('GET', '/api/v1/plugins')])
+            .then(([w, p]) => {
+                clear(box);
+                box.append(h('h3', { class: 'card__title', text: t('ui.automation.webhooks') }));
+                if (!w.hooks.length) box.append(h('p', { class: 'muted', text: t('ui.automation.noWebhooks') }));
+                for (const hk of w.hooks) box.append(h('div', { class: 'cert-row' }, [h('strong', { class: 'grow data', text: hk.id }), h('span', { class: 'muted data', text: hk.events.join(', ') })]));
+                if (w.hooks.length) box.append(h('div', { class: 'chips' }, [chip(t('ui.automation.deliveries', { ok: num(w.delivered || 0), failed: num(w.failed || 0), queued: num(w.queued || 0) }), w.failed ? 'warn' : 'ok')]));
+                box.append(h('h3', { class: 'card__title', text: t('ui.automation.plugins') }));
+                if (!p.enabled || !p.plugins.length) box.append(h('p', { class: 'muted', text: t('ui.automation.noPlugins') }));
+                for (const pl of p.plugins) {
+                    box.append(
+                        h('div', { class: 'cert-row' }, [
+                            h('strong', { class: 'grow data', text: `${pl.name}${pl.version ? ` ${pl.version}` : ''}` }),
+                            chip(pl.loaded ? (pl.disabled ? t('ui.automation.pluginOff') : t('ui.automation.pluginOn')) : t(`ui.automation.pluginErrors.${(pl.error || 'plugins.setup').split('.')[1]}`), pl.loaded && !pl.disabled ? 'ok' : 'alert'),
+                        ])
+                    );
+                }
+            })
+            .catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
     // Cluster workers: one line per worker and a rolling restart button.
     function workersBox() {
         const box = h('div', {}, [skeleton(1)]);
@@ -2046,6 +2145,9 @@
                     ]),
                     panel('ui.atr.globalTitle', null, [atrSettings(c)]),
                     panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
+                    panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()]),
+                    panel('ui.ascode.title', 'ui.ascode.hint', [ascodeBox()]),
+                    panel('ui.automation.title', 'ui.automation.hint', [automationBox()]),
                     panel('ui.settings.logsTitle', null, [
                         toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
                         toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),

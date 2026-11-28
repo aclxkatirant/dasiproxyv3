@@ -148,6 +148,10 @@ function createRuleStore({ file, historyFile, log, validateOptions = () => ({}),
         },
         versions: () => history.map((h) => ({ version: h.version, time: h.time, author: h.author, summary: h.summary, rules: h.rules.length })).reverse(),
         version: (v) => history.find((h) => h.version === v) || null,
+        // Replaces the whole set (config-as-code apply); validated as a whole.
+        replace(set, author) {
+            return commit({ rules: (set && set.rules) || [], builtinPriority: (set && set.builtinPriority) || {} }, author, 'config apply');
+        },
         rollback(v, author) {
             const target = history.find((h) => h.version === v);
             if (!target) throw new RuleError('rule.version.notFound', 'version');

@@ -246,6 +246,41 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/tokens:
+    get:
+      summary: API tokens (never the secret) and the known scopes; dashboard session only
+      responses: { '200': { description: '{ tokens: [{ id, name, scopes, createdAt, expiresAt, lastUsedAt, expired }], scopes }' } }
+    post:
+      summary: Create a token; the token is returned once; dashboard session only
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, scopes], properties: { name: { type: string }, scopes: { type: array, items: { type: string } }, expiresDays: { type: integer } } } } } }
+      responses: { '200': { description: '{ success, token, record }' }, '400': { description: 'tokens.name, tokens.scopes, tokens.expires, tokens.limit' } }
+  /api/v1/tokens/revoke:
+    post:
+      summary: Revoke a token; dashboard session only
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '404': { description: tokens.notFound } }
+  /api/v1/webhooks:
+    get:
+      summary: Outbound webhooks, counters and the last 50 deliveries
+      responses: { '200': { description: '{ hooks, queued, delivered, failed, dropped, recent }' } }
+  /api/v1/plugins:
+    get:
+      summary: Loaded plugins and their state
+      responses: { '200': { description: '{ enabled, plugins: [{ name, version, file, loaded, error, errors, disabled, hooks }] }' } }
+  /api/v1/config/export:
+    get:
+      summary: Config-as-code document (settings without secrets, routes, rules)
+      responses: { '200': { description: '{ dasiiproxy: config, version, exportedAt, settings, vhosts, rules }' } }
+  /api/v1/config/validate:
+    post:
+      summary: Validate a config document
+      requestBody: { content: { application/json: { schema: { type: object, properties: { doc: { type: object } } } } } }
+      responses: { '200': { description: '{ ok, errors: [{ path, code }] }' } }
+  /api/v1/config/apply:
+    post:
+      summary: Apply a config document (dryRun returns the changes only); backs up first
+      requestBody: { content: { application/json: { schema: { type: object, properties: { doc: { type: object }, dryRun: { type: boolean } } } } } }
+      responses: { '200': { description: '{ ok, changes, backup }' }, '400': { description: 'ascode.invalid with details' } }
   /api/v1/notify:
     get:
       summary: Notification center counters and channels

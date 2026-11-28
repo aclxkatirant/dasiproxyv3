@@ -89,6 +89,8 @@ with types and ranges. Unknown keys are rejected.
 | `cfZoneId` | 32 hex | `""` | Cloudflare zone. The token (`cfApiToken`, secret) needs only `Zone.DNS:Edit` on this zone. |
 | `serverPublicIp` | IPv4 | `""` | Content of the A record. Detected at start when empty. |
 | `serverPublicIpv6` | IPv6 | `""` | Content of an AAAA record (optional). |
+| `webhooks` | array | `[]` | Outbound webhooks `[{ id, url (https), enabled, events }]`, signed with `notifyWebhookSecret`. See [automation.md](automation.md). |
+| `plugins` | object | `{ enabled: false, list: [] }` | Trusted plugins from `<data dir>/plugins/` (read at startup). See [automation.md](automation.md). |
 | `cloudflareBanSync` | object | `{ enabled: false, mode: 'dry-run' }` | Mirror long bans into Cloudflare IP Access Rules: `enabled`, `mode` (`dry-run` or `apply`), `minMinutes` (60), `maxRules` (500), `intervalMinutes` (10). See [notifications.md](notifications.md). |
 | `notifications` | object | one Discord channel | Notification center: `cooldownMinutes` (5), `digestMinutes` (60), `quietHours` `{ enabled, start, end }`, `channels` `[{ id, type: discord, telegram or webhook, enabled, events, minSeverity, chatId, url }]`. See [notifications.md](notifications.md). |
 | `enableDpSessionApi` | bool | `false` | dpsession ban API; needs `dpSessionApiDomain` and a key. |
