@@ -42,13 +42,16 @@ function connectionTokens(headers) {
 // array, the format of message.rawHeaders.
 // RFC 9110 field-name token; anything else is dropped, never forwarded.
 const FIELD_NAME = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
+// Names that would address object internals if a header map were ever turned
+// into a plain object downstream; never forwarded in either direction.
+const FORBIDDEN_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 function stripHopByHop(headers) {
     const out = new Map();
     const extra = new Set(connectionTokens(headers));
     for (const [k, v] of Object.entries(headers)) {
         const key = k.toLowerCase();
-        if (!FIELD_NAME.test(key) || HOP_BY_HOP.has(key) || extra.has(key)) continue;
+        if (!FIELD_NAME.test(key) || FORBIDDEN_NAMES.has(key) || HOP_BY_HOP.has(key) || extra.has(key)) continue;
         out.set(key, v);
     }
     return out;
