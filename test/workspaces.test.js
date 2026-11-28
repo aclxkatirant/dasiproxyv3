@@ -545,3 +545,21 @@ test('multi-user on: a locked owner can still log in from loopback (the way back
         await ctx.close();
     }
 });
+
+test('multi-user on: the per-user lock is not lifted by a whitelisted or relayed loopback address', async () => {
+    const ctx = await startApp({ config: { multiUser: { enabled: true }, ipWhitelist: ['203.0.113.77'] } });
+    const dash = ctx.ports.dashboard;
+    try {
+        for (let i = 0; i < USER_MAX_FAILS; i++) await request(dash, { method: 'POST', path: '/api/login', headers: { 'cf-connecting-ip': `198.51.100.${i + 1}`, 'cf-ray': 'x' }, body: { username: 'admin', password: 'wrong' } });
+        const ok = { username: 'admin', password: TEST_PASSWORD };
+        // Whitelisted client address: still locked.
+        assert.equal((await request(dash, { method: 'POST', path: '/api/login', headers: { 'cf-connecting-ip': '203.0.113.77', 'cf-ray': 'x' }, body: ok })).status, 401);
+        // Loopback socket, but relayed (forwarding headers): still locked.
+        for (const h of [{ 'x-forwarded-for': '127.0.0.1' }, { forwarded: 'for=127.0.0.1' }, { 'x-real-ip': '127.0.0.1' }, { 'cf-connecting-ip': '127.0.0.1' }]) {
+            assert.equal((await request(dash, { method: 'POST', path: '/api/login', headers: h, body: ok })).status, 401, JSON.stringify(h));
+        }
+        assert.equal((await request(dash, { method: 'POST', path: '/api/login', body: ok })).status, 200);
+    } finally {
+        await ctx.close();
+    }
+});

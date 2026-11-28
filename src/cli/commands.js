@@ -18,6 +18,7 @@ const { createLogger } = require('../logging/logger');
 const { version } = require('../../package.json');
 const { migrateWorkspaces } = require('../workspaces/migrate');
 const { createRegistry } = require('../workspaces/registry');
+const { createRepository } = require('../workspaces/repository');
 
 const quiet = createLogger({ silent: true });
 
@@ -353,7 +354,13 @@ function attackStatus(dataDir) {
 // choice in config.json. The server must be stopped.
 function migrateStorageCmd(dataDir, to) {
     const { migrateStorage } = require('../storage');
-    const r = migrateStorage({ dataDir, to });
+    // Every workspace's sessions and statistics move with the default ones.
+    const repo = createRepository({ dataDir });
+    const workspaces = repo.listIds().map((id) => {
+        const ctx = repo.context(id);
+        return { id, fileOf: (name) => repo.file(ctx, name === 'dpsessions' ? 'sessions' : 'stats') };
+    });
+    const r = migrateStorage({ dataDir, to, workspaces });
     settingsFor(dataDir).update({ storage: to });
     return r;
 }

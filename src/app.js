@@ -49,6 +49,8 @@ const { hashPasswordSync, verifyPassword } = require('./admin/password');
 const { createRepository } = require('./workspaces/repository');
 const { createRegistry } = require('./workspaces/registry');
 const { createAccounts } = require('./workspaces/accounts');
+const { createWorkspaces } = require('./workspaces/runtime');
+const { ensurePlatformSecret } = require('./workspaces/migrate');
 const { t, loadLocale } = require('./i18n');
 const { version } = require('../package.json');
 
@@ -182,9 +184,12 @@ function createApp(options = {}) {
 
     // Followers stay silent: health and attack events are also seen by the
     // leader, so one alert goes out per cluster.
-    const notifier = follower ? { notify() {}, tick() {}, test: () => ({ ok: false, code: 'notify.notConfigured' }), status: () => null } : createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
+    const notifier = follower ? { notify() {}, tick() {}, test: () => ({ ok: false, code: 'notify.notConfigured' }), status: () => null } : createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone, ...(options.notifierPost ? { post: options.notifierPost } : {}) });
     {
-        const timer = setInterval(() => notifier.tick(), 60000);
+        const timer = setInterval(() => {
+            notifier.tick();
+            workspaces.tick();
+        }, 60000);
         timer.unref();
         timers.push(timer);
     }
@@ -318,6 +323,8 @@ function createApp(options = {}) {
         setInterval(() => {
             limiter.sweep();
             banStore.sweep();
+            globalLimiter.sweep();
+            workspaces.sweep();
         }, 30000)
     );
 
@@ -330,14 +337,59 @@ function createApp(options = {}) {
     const vhosts = createVhostStore({ file: vhostsPath, log });
     vhosts.load();
 
+    // ---- Workspaces besides the default one (multi-user mode) ----
+    // Each has its own stores (src/workspaces/runtime.js). They are served
+    // whether the mode is on or off: the switch only gates logins and the
+    // management API. Runtimes are made by workspaces.sync(), further down,
+    // once the things they share (storage, bot verifier, scores) exist.
+    const workerCount = clusterRole ? Math.max(1, Number((options.env || process.env).DASIIPROXY_WORKERS) || cfg().workers || 1) : 1;
+    // One high per-client limit above the per-workspace limits; it never bans.
+    const globalLimiter = createRateLimiter({ getSettings: () => ({ rateLimit: (cfg().multiUser || {}).globalRateLimit, rateLimitBanMultiplier: 0 }) });
+    const workspaces = createWorkspaces({
+        repo,
+        registry,
+        log,
+        follower,
+        defaultVhosts: vhosts,
+        workerCount,
+        getPlatformConfig: cfg,
+        getPlatformSecret() {
+            if (!cfg().platformSecret && !follower) ensurePlatformSecret(settings);
+            return cfg().platformSecret;
+        },
+        getStorage: () => storage,
+        getRuleDeps: () => ({
+            botVerifier,
+            getScore: (ip) => threatScore.get(ip),
+            validateOptions: () => ({ messageKeys: Object.keys(loadLocale('tr').proxy.ruleMessages || {}) }),
+        }),
+        hooks: {
+            cloudflareBaseUrl: options.cloudflareBaseUrl,
+            notifierOptions: options.notifierPost ? { post: options.notifierPost } : undefined,
+            rateFactor() {
+                const e = attack.effects();
+                return e && Number.isFinite(e.rateLimitFactor) && e.rateLimitFactor > 0 && e.rateLimitFactor < 1 ? e.rateLimitFactor : null;
+            },
+            onBan(rt, target, opts) {
+                log.warn('[AUTO BAN]', target, `${Math.round((opts.durationMs || 0) / 60000)} min`, rt.id);
+                if (follower) clusterRole.send({ type: 'ban', workspace: rt.id, target, opts });
+            },
+            onRuleLog: (rt, id, ctx) => logBlock({ reason: `rule.log:${id}` }, ctx),
+            onNewSession: () => attackWindow.newSessions++,
+        },
+    });
+
     // Active + passive upstream health; alerts on down/up transitions.
     const health = createHealth({
-        vhosts,
+        // Every workspace's routes are health-checked.
+        vhosts: workspaces.allRoutes,
         intervalMs: options.healthIntervalMs || 30000,
         onUpstream: (u, ok) => balancer.setActive(u, ok),
         onChange(host, status) {
             log.warn('[HEALTH]', host, status);
-            notifier.notify(status === 'down' ? 'upstream.down' : 'upstream.up', host, status === 'down' ? t('notify.upstreamDown') : null);
+            // The alert goes to the channels of the workspace that owns the host.
+            const owner = workspaces.byHost(host);
+            (owner ? owner.notifier : notifier).notify(status === 'down' ? 'upstream.down' : 'upstream.up', host, status === 'down' ? t('notify.upstreamDown') : null);
         },
     });
 
@@ -349,8 +401,8 @@ function createApp(options = {}) {
             [path.basename(vhostsPath)]: () => reloadVhosts(),
             [path.basename(blacklistPath)]: () => reloadBans(),
             'rules.json': () => ruleStore.load(),
-            'workspaces.json': () => registry.load(),
-            'users.json': () => registry.load(),
+            'workspaces.json': () => reloadWorkspaces(),
+            'users.json': () => reloadWorkspaces(),
             'attack-control.json': () => follower || readAttackControl(),
             [path.basename(settings.paths.configPath)]: () => {
                 try {
@@ -378,6 +430,23 @@ function createApp(options = {}) {
                 log.error('[WATCH ERROR]', dir, e.message);
             }
         }
+        // Workspace directories: changes made by hand, by the CLI or (for a
+        // follower) by the leader.
+        let wsTimer = null;
+        const w = workspaces.watch(() => {
+            if (!cfg().hotDomainDetect && !follower) return;
+            clearTimeout(wsTimer);
+            wsTimer = setTimeout(() => {
+                workspaces.reloadFiles();
+                reloadVhosts();
+            }, 200);
+        });
+        if (w) watchers.push({ close: () => { w.close(); clearTimeout(wsTimer); } });
+    }
+    function reloadWorkspaces() {
+        registry.load();
+        const { removed } = workspaces.sync();
+        for (const id of removed) microcache.forgetOwner(id);
     }
 
     // ---- dpsession: fingerprint -> session UUID ----
@@ -442,7 +511,12 @@ function createApp(options = {}) {
         onError: (e) => log.error('[STATS] save failed:', e.message),
     });
     writers.push(metricsWriter);
-    timers.push(setInterval(() => metricsWriter.schedule(), 5 * 60 * 1000));
+    timers.push(
+        setInterval(() => {
+            metricsWriter.schedule();
+            workspaces.saveStats();
+        }, 5 * 60 * 1000)
+    );
 
     const dpSessionApi = createDpSessionApi({
         getConfig: cfg,
@@ -547,6 +621,8 @@ function createApp(options = {}) {
         },
     });
     timers.push(setInterval(() => ruleEngine.sweep(), 60000));
+    // Everything a workspace runtime shares now exists.
+    workspaces.sync();
 
     // Ring buffer of recent request summaries (no bodies) for rule dry runs.
     const SAMPLE_MAX = 2000;
@@ -583,10 +659,13 @@ function createApp(options = {}) {
         lists,
         vhosts,
         rateLimiter,
+        workspaces,
+        globalLimiter: { isLimited: (ip) => globalLimiter.hit(ip).limited },
         getConfig: cfg,
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
+            if (ctx.ws) ctx.ws.metrics.requestBlocked(decision.reason, ctx.ip);
             if (ctx.ip && decision.reason !== 'score.ban' && decision.reason !== 'score.rateLimit') threatScore.signalForReason(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
         },
@@ -645,8 +724,13 @@ function createApp(options = {}) {
         metrics.requestStarted();
         let proxied = false;
         let finishedHost = null;
+        // The workspace runtime that owns the host; null for the default workspace.
+        let ws = null;
         res.once('close', () => {
-            metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
+            // Platform totals count every request; per-host numbers of another
+            // workspace are kept only in that workspace's own metrics.
+            metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, ws ? null : finishedHost, proxied);
+            if (ws) ws.metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
             if (proxied) {
                 attackWindow.proxied++;
                 if (res.statusCode >= 500) attackWindow.s5xx++;
@@ -663,7 +747,13 @@ function createApp(options = {}) {
         const ctx = decision.ctx;
         ctx.requestId = crypto.randomUUID();
         res.setHeader('X-Request-Id', ctx.requestId);
-        decisions.record(ctx.requestId, decision, req);
+        ws = ctx.ws || null;
+        if (ws) {
+            ws.metrics.requestStarted();
+            if (ctx.ip) ws.sawClient(ctx.ip);
+        }
+        // A request id resolves only in the workspace that served the request.
+        (ws ? ws.decisions : decisions).record(ctx.requestId, decision, req);
         const { ip, host, route } = ctx;
 
         // The dpsession API lives on its own domain, which need not be a vhost.
@@ -688,16 +778,21 @@ function createApp(options = {}) {
         const declared = Number(req.headers['content-length'] || 0);
         if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
 
-        const dpSessionId = getDpSession(ip, req);
+        // Sessions and access logs live with the workspace that owns the host.
+        const dpSessionId = ws ? ws.sessions.get(ip, req) : getDpSession(ip, req);
         ctx.sessionId = dpSessionId;
         ctx.routeHost = targetHost;
         threatScore.observe(ip, req);
-        if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
+        if (cfg().enableAccessLogs) {
+            if (!ws) logRequest(ip, req.method, host, req.url, dpSessionId);
+            else if (ws.settings.get().enableAccessLogs) ws.logRequest(ip, req.method, host, req.url, dpSessionId);
+        }
 
         if (pluginHost.active()) {
-            const blocked = pluginHost.checkRequest({ ip, host, method: req.method, path: req.url, headers: req.headers });
+            const blocked = pluginHost.checkRequest({ ip, host, method: req.method, path: req.url, headers: req.headers, workspaceId: ws ? ws.id : 'default' });
             if (blocked) {
                 metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
+                if (ws) ws.metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
                 return sendError(res, blocked.status, ctx);
             }
         }
@@ -708,7 +803,7 @@ function createApp(options = {}) {
         if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
         ctx.compress = compressionFor(target, ctx);
         const scheme = ctx.client && ctx.client.viaCloudflare ? (/"scheme":"http"/.test(String(req.headers['cf-visitor'] || '')) ? 'http' : 'https') : req.socket.encrypted ? 'https' : 'http';
-        const cached = microcache.lookup(req, target, targetHost, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides) });
+        const cached = microcache.lookup(req, target, targetHost, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides), owner: ws ? ws.id : null, budget: ws ? ws.meta.quotas.cacheMB * 1048576 : 0 });
         if (cached) {
             ctx.cacheHeader = cached.settings.header;
             if (cached.type === 'hit') {
@@ -731,11 +826,22 @@ function createApp(options = {}) {
 
         // Admission (dasiiATR) before forwarding. Cache hits never take a slot.
         function admitAndForward() {
+            // Connection quota of the workspace (0: none).
+            if (ws) {
+                if (!ws.acquire()) {
+                    if (ctx.cacheCapture) ctx.cacheCapture.abort();
+                    metrics.requestBlocked('workspace.connections', ip);
+                    ws.metrics.requestBlocked('workspace.connections', ip);
+                    return sendError(res, 503, ctx, { 'Retry-After': '1' });
+                }
+                res.once('close', ws.release);
+            }
             const adm = atr.admit(targetHost, target);
             const go = (a) => {
                 if (a && !a.ok) {
                     if (ctx.cacheCapture) ctx.cacheCapture.abort();
                     metrics.requestBlocked(`atr.${a.reason}`, ip);
+                    if (ws) ws.metrics.requestBlocked(`atr.${a.reason}`, ip);
                     return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
                 }
                 if (a) res.once('close', a.release);
@@ -760,7 +866,7 @@ function createApp(options = {}) {
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
         decision.ctx.requestId = crypto.randomUUID();
-        decisions.record(decision.ctx.requestId, decision, req);
+        (decision.ctx.ws ? decision.ctx.ws.decisions : decisions).record(decision.ctx.requestId, decision, req);
         const reject = (status) =>
             socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         if (decision.action === 'reject') return reject(decision.status);
@@ -847,8 +953,11 @@ function createApp(options = {}) {
     // are gone.
     function reloadVhosts() {
         vhosts.load();
+        // A host that now exists in the default workspace leaves the index.
+        workspaces.reindex();
         const keep = new Set();
-        for (const [, r] of vhosts.entries()) {
+        for (const [, r] of workspaces.allRoutes.entries()) {
+            if (!r) continue;
             if (r.maintenance) continue;
             for (const u of r.upstreams) keep.add(u.key);
             if (r.canary) keep.add(r.canary.upstream.key);
@@ -995,7 +1104,11 @@ function createApp(options = {}) {
             }
             return;
         }
-        if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') {
+        if (msg.type === 'ban' && typeof msg.workspace === 'string' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') {
+            // A follower's automatic ban inside a workspace.
+            const rt = workspaces.get(msg.workspace);
+            if (rt) rt.bans.ban(msg.target, msg.opts);
+        } else if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') {
             if (banStore.ban(msg.target, msg.opts)) emitEvent('ban.created', { target: msg.target, source: String(msg.opts.source || ''), reason: String(msg.opts.reason || '') });
         }
         else if (msg.type === 'hello') broadcastAttack();
@@ -1070,6 +1183,7 @@ function createApp(options = {}) {
         registry,
         accounts,
         repo,
+        workspaces,
         lists,
         vhosts,
         dpSessions: sessionsView,
@@ -1221,7 +1335,8 @@ function createApp(options = {}) {
         reloadVhosts();
         reloadBans();
         ruleStore.load();
-        registry.load();
+        reloadWorkspaces();
+        workspaces.reloadFiles();
         if (!follower) readAttackControl();
         log.info('[RELOAD] configuration reloaded');
     }
@@ -1244,11 +1359,12 @@ function createApp(options = {}) {
         await stopped;
         metricsWriter.schedule();
         await Promise.all(writers.map((w) => w.flush()));
+        await workspaces.close();
         storage.close();
         metrics.close();
     }
 
-    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, registry, accounts, repo, getConfig: cfg };
+    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, registry, accounts, repo, workspaces, pipeline, getConfig: cfg };
 }
 
 module.exports = { createApp };

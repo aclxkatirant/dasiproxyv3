@@ -187,6 +187,35 @@ function createDashboardServer(deps) {
         return ipResolver.resolve(req).ip || 'unknown';
     }
 
+    // A connection made on the machine itself, not relayed by anything:
+    // the socket peer is loopback and no forwarding header is present.
+    function directLoopback(req) {
+        const relayed = req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers.forwarded || req.headers['x-real-ip'];
+        return !relayed && LOOPBACK.has(canonicalIp(req.socket.remoteAddress));
+    }
+
+    // Per-workspace series for the platform's /metrics. The only label is
+    // the workspace id (at most 200 values); never a host, IP or URL.
+    function workspaceMetrics() {
+        const list = deps.workspaces ? deps.workspaces.list() : [];
+        if (!list.length) return '';
+        const series = [
+            ['dasii_workspace_requests_total', 'counter', 'Requests received for hosts of the workspace.', (m) => m.totals.requests],
+            ['dasii_workspace_blocked_total', 'counter', 'Requests rejected for hosts of the workspace.', (m) => m.totals.blocked],
+            ['dasii_workspace_proxied_total', 'counter', 'Requests forwarded for hosts of the workspace.', (m) => m.totals.proxied],
+            ['dasii_workspace_errors_total', 'counter', '5xx answers for hosts of the workspace.', (m) => m.totals.errors],
+        ];
+        const snaps = list.map((rt) => [rt.id, rt.metrics.snapshot(), rt]);
+        const lines = [];
+        for (const [name, type, help, pick] of series) {
+            lines.push(`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`);
+            for (const [id, m] of snaps) lines.push(`${name}{workspace="${id}"} ${pick(m) || 0}`);
+        }
+        lines.push('# HELP dasii_workspace_in_flight Requests being forwarded for the workspace.', '# TYPE dasii_workspace_in_flight gauge');
+        for (const [id, , rt] of snaps) lines.push(`dasii_workspace_in_flight{workspace="${id}"} ${rt.inFlight()}`);
+        return lines.join('\n') + '\n';
+    }
+
     // /metrics: a dashboard session, Bearer metricsToken, or a direct local
     // scraper. Requests relayed by the proxy (a vhost pointing at the
     // dashboard) arrive from loopback too, but always carry X-Forwarded-For.
@@ -379,7 +408,9 @@ function createDashboardServer(deps) {
                 // A user name other than the owner's is only accepted while
                 // multi-user mode is on. Every failure gets the same answer
                 // and costs the same work.
-                const r = await accounts.verify(username, String(body.password || ''), { exempt: trusted });
+                // Only a direct local connection (SSH tunnel, console) gets past
+                // a per-user lock; a resolved or whitelisted address does not.
+                const r = await accounts.verify(username, String(body.password || ''), { exempt: directLoopback(req) });
                 if (!r.ok || (!on && r.userId !== OWNER_USER)) {
                     log.warn('[LOGIN] failed from', ip);
                     throw new HttpError(401, badCode, t(badCode));
@@ -517,7 +548,7 @@ function createDashboardServer(deps) {
                 headers: { host, 'user-agent': str(body.userAgent, 1024) || '' },
                 socket: { remoteAddress: ip },
             };
-            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true } });
+            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, workspace: null });
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
         },
         'GET /api/metrics/history': ({ url }) => {
@@ -654,7 +685,7 @@ function createDashboardServer(deps) {
             if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
             const fake = { url, method, headers: cleanHeaders(r.headers, host), socket: { remoteAddress: ip } };
             const matched = [];
-            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched });
+            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched, workspace: null });
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace, matched };
         },
         // Replay recent traffic (summaries only) against a candidate set.
@@ -670,8 +701,8 @@ function createDashboardServer(deps) {
             for (const s of list) {
                 const fake = { url: s.url, method: s.method, headers: s.headers, socket: {} };
                 const matched = [];
-                const now = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client });
-                const then = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched });
+                const now = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client, workspace: null });
+                const then = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched, workspace: null });
                 baseline[now.action]++;
                 final[then.action]++;
                 if (now.action !== then.action || now.status !== then.status) changed++;
@@ -1122,7 +1153,7 @@ function createDashboardServer(deps) {
         if (pathname === '/metrics') {
             if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : '') + (deps.atr ? deps.atr.prometheus() : ''));
+            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : '') + (deps.atr ? deps.atr.prometheus() : '') + workspaceMetrics());
         }
 
         if (!pathname.startsWith('/api/')) {

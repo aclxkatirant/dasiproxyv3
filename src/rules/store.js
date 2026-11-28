@@ -31,7 +31,7 @@ function createRuleStore({ file, historyFile, log, validateOptions = () => ({}),
     // Validates a whole candidate set; returns the clean state or throws.
     function clean(rules, builtinPriority) {
         if (!Array.isArray(rules)) throw new RuleError('rule.set', 'rules');
-        if (rules.length > maxRules) throw new RuleError('rule.set.tooMany', 'rules');
+        if (rules.length > (typeof maxRules === 'function' ? maxRules() : maxRules)) throw new RuleError('rule.set.tooMany', 'rules');
         const opts = validateOptions();
         const seen = new Set();
         const out = rules.map((r, i) => {

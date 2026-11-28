@@ -411,14 +411,16 @@ function compileRule(rule) {
 }
 
 // Sorted, ready-to-run list from user rules and built-in packs.
-function compileSet(rules, config, builtinPriority = {}) {
-    const entries = builtinEntries(config, builtinPriority);
+// builtins: false gives a set of user rules only (a workspace's own rules;
+// the built-in packs run once, in the platform's set).
+function compileSet(rules, config, builtinPriority = {}, { builtins = true } = {}) {
+    const entries = builtins ? builtinEntries(config, builtinPriority) : [];
     for (const rule of rules) if (rule.enabled) entries.push(compileRule(rule));
     entries.sort((a, b) => a.priority - b.priority || (a.id < b.id ? -1 : 1));
     return { entries, usesRate: entries.some((e) => e.usesRate) };
 }
 
-function createRuleEngine({ getConfig, getRuleSet, vhosts, botVerifier, onHoneypot, onWafMatch, onRuleLog, getScore, getSessionAge, now = () => Date.now() }) {
+function createRuleEngine({ getConfig, getRuleSet, vhosts, botVerifier, onHoneypot, onWafMatch, onRuleLog, getScore, getSessionAge, builtins = true, now = () => Date.now() }) {
     const rate = createRateWindows({ now });
     const hits = createHitCounters({ now });
     const limiters = new Map(); // rule id -> Map(key -> { start, count })
@@ -433,7 +435,7 @@ function createRuleEngine({ getConfig, getRuleSet, vhosts, botVerifier, onHoneyp
         if (config !== cacheConfig || set.version !== cacheVersion) {
             cacheConfig = config;
             cacheVersion = set.version;
-            compiled = compileSet(set.rules, config, set.builtinPriority);
+            compiled = compileSet(set.rules, config, set.builtinPriority, { builtins });
             const keep = new Set(compiled.entries.map((e) => e.id));
             hits.forget(keep);
             for (const id of limiters.keys()) if (!keep.has(id)) limiters.delete(id);
@@ -545,7 +547,7 @@ function createRuleEngine({ getConfig, getRuleSet, vhosts, botVerifier, onHoneyp
         evaluate: (req, ctx, opts, step) => run(current(), req, ctx, opts, step),
         // Evaluation with another rule set (test and dry run); never live.
         evaluateWith: (set, req, ctx, opts, step) => run(set, req, ctx, { ...opts, dryRun: true }, step),
-        compile: (rules, builtinPriority) => compileSet(rules, getConfig(), builtinPriority),
+        compile: (rules, builtinPriority) => compileSet(rules, getConfig(), builtinPriority, { builtins }),
         entries: () => current().entries,
         hits: (id) => hits.get(id),
         sweep() {

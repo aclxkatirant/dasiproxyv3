@@ -15,6 +15,14 @@
 // request blocked?" in the dashboard. evaluate(req, { dryRun, client }) runs
 // the same checks for the what-if tester without counting toward rate
 // limits or banning anyone; { ruleSet } swaps in a candidate rule set.
+//
+// Workspaces (multi-user mode): a host owned by a workspace other than the
+// default one is checked against that workspace's whitelist, bans, rate
+// limiter and rules, after the platform's global lists and before / after
+// the platform's rules respectively. The default workspace and unknown
+// hosts take exactly the v3.1 path. { workspace } confines a what-if run to
+// one workspace (a runtime, or null for the default workspace): hosts of
+// other workspaces then look unknown.
 
 const { normalizeHost } = require('../config/vhosts');
 const { DEFAULT_METHODS, DEFAULT_HONEYPOTS } = require('../rules/builtin');
@@ -22,7 +30,7 @@ const { DEFAULT_METHODS, DEFAULT_HONEYPOTS } = require('../rules/builtin');
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
 function createPipeline(deps) {
-    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample, scorePolicy } = deps;
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample, scorePolicy, workspaces, globalLimiter } = deps;
 
     function evaluate(req, opts = {}) {
         const dryRun = Boolean(opts.dryRun);
@@ -43,7 +51,7 @@ function createPipeline(deps) {
             return done(reject(400, 'ip.invalid'));
         }
         step('ip', 'pass', client.viaCloudflare ? 'cloudflare' : 'direct');
-        const whitelisted = lists.isWhitelisted(ip);
+        let whitelisted = lists.isWhitelisted(ip);
         if (whitelisted) step('whitelist', 'match');
 
         if (!whitelisted && lists.isBlacklisted(ip)) {
@@ -66,13 +74,44 @@ function createPipeline(deps) {
         }
         step('host', 'pass', ctx.host);
 
+        // The workspace that owns the host: one Map lookup. undefined for the
+        // default workspace and for unknown hosts.
+        const ws = workspaces ? workspaces.byHost(ctx.host) : undefined;
+        if (opts.workspace !== undefined && (ws || null) !== opts.workspace) {
+            step('route', 'match');
+            return done(reject(404, 'host.unknown'));
+        }
+        if (ws) {
+            ctx.ws = ws;
+            ctx.workspaceId = ws.id;
+            if (!whitelisted && ws.isWhitelisted(ip)) {
+                whitelisted = true;
+                step('whitelist', 'match', 'workspace');
+            }
+            if (!whitelisted && ws.isBanned(ip)) {
+                step('blacklist', 'match', 'workspace');
+                return done(reject(403, 'blacklist'));
+            }
+        }
+
         if (whitelisted || dryRun) step('rateLimit', 'skip');
-        else if (rateLimiter.isLimited(ip)) {
+        else if (ws) {
+            // Per workspace and client, under one high platform-wide limit.
+            if (globalLimiter && globalLimiter.isLimited(ip)) {
+                step('rateLimit', 'match', 'global');
+                return done(reject(429, 'rateLimit'));
+            }
+            if (ws.limiter.hit(ip).limited) {
+                step('rateLimit', 'match');
+                return done(reject(429, 'rateLimit'));
+            }
+            step('rateLimit', 'pass');
+        } else if (rateLimiter.isLimited(ip)) {
             step('rateLimit', 'match');
             return done(reject(429, 'rateLimit'));
         } else step('rateLimit', 'pass');
 
-        ctx.route = vhosts.get(ctx.host);
+        ctx.route = ws ? ws.vhosts.get(ctx.host) : vhosts.get(ctx.host);
         const routeIsDashboard = ctx.route && ctx.route.port === dashboardPort();
         if (config.maintenanceMode && !whitelisted && !routeIsDashboard) {
             step('maintenance', 'match', 'global');
@@ -85,10 +124,25 @@ function createPipeline(deps) {
         }
         step('route', 'pass', ctx.route.maintenance ? 'maintenance' : String(ctx.route.port));
 
-        if (recordSample && !dryRun) recordSample(req, ctx, whitelisted);
+        if (ws) {
+            if (ws.suspended()) {
+                step('workspace', 'match', 'suspended');
+                return done(reject(503, 'workspace.suspended'));
+            }
+            // Soft requests-per-second budget of the workspace (quota).
+            if (!dryRun && !whitelisted && ws.overBudget()) {
+                step('workspace', 'match', 'budget');
+                return done(reject(503, 'workspace.busy'));
+            }
+            if (!dryRun) ws.recordSample(req, ctx, whitelisted);
+        } else if (recordSample && !dryRun) recordSample(req, ctx, whitelisted);
 
+        // Platform rules and built-in packs first, on every host; then the
+        // workspace's own rules. A candidate set ({ ruleSet }) replaces the
+        // set of the level it was compiled for.
         const ruleOpts = { whitelisted, dryRun, matched: opts.matched };
-        const decision = opts.ruleSet ? rules.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : rules.evaluate(req, ctx, ruleOpts, step);
+        let decision = opts.ruleSet && !ws ? rules.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : rules.evaluate(req, ctx, ruleOpts, step);
+        if (!decision && ws) decision = opts.ruleSet ? ws.ruleEngine.evaluateWith(opts.ruleSet, req, ctx, ruleOpts, step) : ws.ruleEngine.evaluate(req, ctx, ruleOpts, step);
         if (decision) return done(decision);
 
         // Threat score policy (whitelisted clients are exempt).
