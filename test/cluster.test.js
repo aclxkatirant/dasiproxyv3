@@ -141,6 +141,13 @@ test('supervisor: bans sent while the leader is away are replayed to the new lea
     assert.equal(replay.target, '203.0.113.5');
     assert.equal(replay.opts.durationMs, 55000);
     assert.equal(newLead.sent.at(-1).type, 'hello'); // then it announces its attack state
+    // An unban from the leader removes it from the replay list and reaches followers.
+    f2.say({ type: 'ban', target: '203.0.113.6', opts: { durationMs: 60000 } });
+    newLead.say({ type: 'unban', target: '203.0.113.6' });
+    assert.deepEqual(f2.sent.at(-1), { type: 'unban', target: '203.0.113.6' });
+    newLead.sent.length = 0;
+    newLead.say({ type: 'hello', slot: 1 });
+    assert.deepEqual(newLead.sent.filter((m) => m.type === 'ban').map((m) => m.target), ['203.0.113.5']);
     t += 11 * 60 * 1000; // older than the replay window
     newLead.say({ type: 'hello', slot: 1 });
     assert.equal(newLead.sent.filter((m) => m.type === 'ban').length, 1);
@@ -156,6 +163,16 @@ test('follower: a reload of blacklist.json does not drop bans the leader has not
         fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), '[]'); // the leader's older file
         ctx.app.reload();
         assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 403);
+        // Once the leader's file had it, a later disappearance (an unban) is respected.
+        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), JSON.stringify([{ target: '198.51.100.20', source: 'honeypot', reason: 'honeypot', createdAt: Date.now(), expiresAt: Date.now() + 60000 }]));
+        ctx.app.reload();
+        fs.writeFileSync(path.join(ctx.dataDir, 'blacklist.json'), '[]');
+        ctx.app.reload();
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 200);
+        // An explicit unban from the leader clears a pending ban too.
+        assert.equal((await request(ctx.ports.proxy, { path: '/wp-login.php', headers: cfHeaders('a.test') })).status, 403);
+        role.deliver({ type: 'unban', target: '198.51.100.20' });
+        assert.equal((await request(ctx.ports.proxy, { headers: cfHeaders('a.test') })).status, 200);
     } finally {
         await ctx.close();
         await up.close();

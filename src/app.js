@@ -210,8 +210,9 @@ function createApp(options = {}) {
         if (!follower) return;
         const t = Date.now();
         for (const [target, p] of pendingBans) {
-            if (t - p.at > 60000) pendingBans.delete(target);
-            else if (!banStore.get(target)) banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
+            // Seen in the leader's file: confirmed; a later disappearance is an unban.
+            if (t - p.at > 60000 || banStore.get(target)) pendingBans.delete(target);
+            else banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
         }
     }
     banStore.load();
@@ -242,7 +243,12 @@ function createApp(options = {}) {
             const entry = storeBan(ip, opts);
             return Boolean(entry) && entry !== before;
         },
-        unban: (ip) => banStore.remove(ip),
+        unban(ip) {
+            const removed = banStore.remove(ip);
+            // The supervisor forgets the ban and every follower drops it.
+            if (removed && clusterRole && !follower) clusterRole.send({ type: 'unban', target: ip });
+            return removed;
+        },
     };
 
     const limiter = createRateLimiter({
@@ -887,6 +893,10 @@ function createApp(options = {}) {
         if (msg.type === 'reload') return reload();
         if (follower) {
             if (msg.type === 'attack') attack.mirror(msg);
+            else if (msg.type === 'unban' && typeof msg.target === 'string') {
+                pendingBans.delete(msg.target);
+                banStore.remove(msg.target);
+            }
             return;
         }
         if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') banStore.ban(msg.target, msg.opts);

@@ -52,6 +52,11 @@ function createSupervisor({ cluster, count, env = {}, log = console, readyTimeou
             if (msg.type === 'ban') rememberBan(msg);
             return send(leader(), msg);
         }
+        if (msg.type === 'unban' && slot === 1 && typeof msg.target === 'string') {
+            for (let i = recentBans.length - 1; i >= 0; i--) if (recentBans[i].msg.target === msg.target) recentBans.splice(i, 1);
+            for (const [s, e] of slots) if (s !== 1) send(e.worker, msg);
+            return;
+        }
         if (msg.type === 'attack' && slot === 1) {
             lastAttack = msg;
             for (const [s, e] of slots) if (s !== 1) send(e.worker, msg);
