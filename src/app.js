@@ -174,9 +174,12 @@ function createApp(options = {}) {
         isBlacklisted: (ip) => banStore.isBanned(ip),
         blacklistArray: () => banStore.list().map((e) => e.target),
         blacklistEntries: () => banStore.list(),
+        // true when a new or longer ban was stored. banStore.ban never shortens
+        // a ban; a range covering the IP does not stop an exact entry.
         ban(ip, opts) {
-            if (banStore.isBanned(ip) && !(opts && opts.durationMs)) return false;
-            return Boolean(banStore.ban(ip, opts));
+            const before = banStore.get(ip);
+            const entry = banStore.ban(ip, opts);
+            return Boolean(entry) && entry !== before;
         },
         unban: (ip) => banStore.remove(ip),
     };

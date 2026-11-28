@@ -65,3 +65,19 @@ test('a full table evicts old keys instead of clearing everything', () => {
     for (let i = 0; i < 150; i++) rl.hit(`10.0.${i >> 8}.${i & 255}`);
     assert.ok(rl.size() <= 100);
 });
+
+test('a permanent ban replaces a temporary one; a covering range does not block an exact ban', () => {
+    const dir = makeDataDir();
+    const store = createBanStore({ file: path.join(dir, 'blacklist.json'), log });
+    store.ban('198.51.100.9', { source: 'rateLimit', durationMs: 60000 });
+    const before = store.get('198.51.100.9');
+    const after = store.ban('198.51.100.9');
+    assert.notEqual(after, before);
+    assert.equal(after.expiresAt, null);
+    store.ban('10.0.0.0/8');
+    assert.equal(store.get('10.1.2.3'), null);
+    assert.ok(store.ban('10.1.2.3'));
+    store.remove('10.0.0.0/8');
+    assert.equal(store.isBanned('10.1.2.3'), true);
+    fs.rmSync(dir, { recursive: true, force: true });
+});

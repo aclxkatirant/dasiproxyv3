@@ -173,7 +173,13 @@ function createBanStore({ file, log, now = () => Date.now() }) {
         return [...exact.values(), ...ranges.values()];
     }
 
-    return { load, isBanned, ban, remove, sweep, list, flush: () => writer.flush(), size: () => exact.size + ranges.size };
+    // Exact entry for a target (IP or range), ignoring covering ranges.
+    function get(value) {
+        const target = normalizeTarget(value);
+        return (target && (exact.get(target) || ranges.get(target))) || null;
+    }
+
+    return { load, isBanned, get, ban, remove, sweep, list, flush: () => writer.flush(), size: () => exact.size + ranges.size };
 }
 
 module.exports = { createBanStore, normalizeTarget, MAX_AUTO_BANS };
