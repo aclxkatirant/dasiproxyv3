@@ -141,3 +141,9 @@ dist
 vite.config.js.timestamp-*
 vite.config.ts.timestamp-*
 .vite/
+# dasiiproxy runtime state (never commit)
+/dpsessions.json
+/visit_stats.json
+/priority_sites.json
+/secrets.json
+/data/

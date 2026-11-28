@@ -1,13 +1,18 @@
 {
   "name": "dasiiproxy",
   "version": "2.0.0",
-  "description": "dasiiproxy v2.0 - basit ve gelişmiş reverse-proxy",
-  "license": "ISC",
+  "description": "dasiiproxy - self-hosted reverse proxy and traffic protection for sites behind Cloudflare",
+  "license": "Apache-2.0",
   "author": "dasii",
   "type": "commonjs",
   "main": "server.js",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "node server.js"
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
   },
   "dependencies": {
     "http-proxy": "^1.18.1"
