@@ -50,7 +50,7 @@ function createLogger({ ringSize = 200, silent = false, sink = console, format =
         // Control characters (CR/LF included) are replaced so a request
         // value can never forge an extra log line.
         const message = redact(formatArgs(args).replace(ANSI, ''))
-            .replace(/\n|\r/g, ' ')
+            .replace(/\n|\r/g, '')
             .replace(/[\u0000-\u001f\u007f]+/g, ' ');
         const time = new Date().toISOString();
         recent.push({ time, type, message });
