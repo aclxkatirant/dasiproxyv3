@@ -12,6 +12,7 @@
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
 //   dasiiproxy attack on|off|auto|status
+//   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
 
 const path = require('path');
@@ -30,7 +31,7 @@ function flag(args, name) {
     }
     return undefined;
 }
-const VALUE_FLAGS = /^--(minutes|reason|out|from)$/;
+const VALUE_FLAGS = /^--(minutes|reason|out|from|weight)$/;
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.test(args[i - 1])));
 const yesNo = (v) => t(v ? 'cli.yes' : 'cli.no');
 
@@ -150,6 +151,27 @@ async function main(argv) {
             out(t(key));
             return 1;
         }
+    }
+    if (cmd === 'upstream') {
+        const [sub, domain, target] = positional(args);
+        if (!['add', 'remove', 'drain'].includes(sub) || !domain || !target) {
+            out(t('cli.upstreamUsage'));
+            return 1;
+        }
+        const r = cmds.upstreamChange(dataDir, domain, sub, target, {
+            weight: flag(args, 'weight') ? Number(flag(args, 'weight')) : undefined,
+            backup: args.includes('--backup'),
+            https: args.includes('--https'),
+            insecure: args.includes('--insecure'),
+            undrain: args.includes('--undrain'),
+        });
+        if (!r.ok) {
+            out(t(`cli.upstreamErrors.${r.error}`));
+            return 1;
+        }
+        out(t(`cli.upstreamDone.${sub === 'drain' && args.includes('--undrain') ? 'undrain' : sub}`, { domain, target }));
+        out(t('cli.reloadHint'));
+        return 0;
     }
     if (cmd === 'attack') {
         const [sub] = positional(args);

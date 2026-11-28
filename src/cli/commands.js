@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const http = require('http');
 const { createSettings } = require('../config/settings');
 const { createVhostStore, normalizeHost, parsePort } = require('../config/vhosts');
+const { parseTarget, cleanUpstream } = require('../proxy/upstreams');
 const { createBanStore, normalizeTarget } = require('../security/bans');
 const { hashPasswordSync } = require('../admin/password');
 const { writeFileAtomicSync } = require('../util/atomic-write');
@@ -260,6 +261,46 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
     return report;
 }
 
+// ---- upstreams ----
+// add: turns a single-port route into an upstream list on first use.
+// Returns { ok, error? } with error 'domain' | 'target' | 'notFound' | 'last'.
+function upstreamChange(dataDir, domain, op, targetText, { weight, backup, https: tls, insecure, undrain } = {}) {
+    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+    store.load();
+    const route = store.get(normalizeHost(domain));
+    if (!route || route.maintenance) return { ok: false, error: 'domain' };
+    const target = parseTarget(targetText);
+    if (!target) return { ok: false, error: 'target' };
+    const strip = (u) => {
+        const { key, label, canary, ...rest } = u;
+        void key;
+        void label;
+        void canary;
+        return rest;
+    };
+    const list = route.upstreams.map(strip);
+    const same = (u) => (u.socket ? u.socket === target.socket : u.host === target.host && u.port === target.port);
+    const i = list.findIndex(same);
+    if (op === 'add') {
+        const u = cleanUpstream({ ...target, weight: weight || 1, ...(backup ? { backup: true } : {}), ...(tls ? { protocol: 'https' } : {}), ...(tls && insecure ? { rejectUnauthorized: false } : {}) });
+        if (!u) return { ok: false, error: 'target' };
+        if (i >= 0) list[i] = u;
+        else list.push(u);
+    } else if (op === 'remove') {
+        if (i < 0) return { ok: false, error: 'notFound' };
+        list.splice(i, 1);
+        if (!list.some((u) => !u.backup)) return { ok: false, error: 'last' };
+    } else if (op === 'drain') {
+        if (i < 0) return { ok: false, error: 'notFound' };
+        if (undrain) delete list[i].drain;
+        else list[i].drain = true;
+    }
+    const r = store.setOptions(domain, { ...route.options, upstreams: list });
+    if (!r.ok) return { ok: false, error: 'target' };
+    store.save();
+    return { ok: true, upstreams: list.length };
+}
+
 // ---- attack mode control ----
 // The running server owns the state machine; the CLI asks for a change by
 // writing attack-control.json (picked up by hot reload or SIGHUP) and reads
@@ -274,4 +315,4 @@ function attackStatus(dataDir) {
     return st && typeof st === 'object' ? st : null;
 }
 
-module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, STATE_FILES };
+module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

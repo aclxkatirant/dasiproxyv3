@@ -15,6 +15,7 @@ const { createMetrics } = require('./stats/metrics');
 const { createDecisionLog } = require('./stats/decisions');
 const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
+const { createBalancer } = require('./proxy/balancer');
 const { createNotifier } = require('./integrations/notifier');
 const { createCloudflareClient } = require('./integrations/cloudflare');
 const { createRuleStore } = require('./rules/store');
@@ -129,7 +130,9 @@ function createApp(options = {}) {
 
     const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
 
+    const balancer = createBalancer();
     const forwarder = createForwarder({
+        balancer,
         log,
         shouldReplace,
         errorResponse: (res, status, ctx) => sendError(res, status, ctx),
@@ -204,6 +207,7 @@ function createApp(options = {}) {
     const health = createHealth({
         vhosts,
         intervalMs: options.healthIntervalMs || 30000,
+        onUpstream: (u, ok) => balancer.setActive(u, ok),
         onChange(host, status) {
             log.warn('[HEALTH]', host, status);
             notifier.notify(status === 'down' ? 'upstream.down' : 'upstream.up', host, status === 'down' ? t('notify.upstreamDown') : null);
@@ -215,7 +219,7 @@ function createApp(options = {}) {
     // hotDomainDetect is read per event so it can be switched at runtime.
     function startWatchers() {
         const reloaders = {
-            [path.basename(vhostsPath)]: () => vhosts.load(),
+            [path.basename(vhostsPath)]: () => reloadVhosts(),
             [path.basename(blacklistPath)]: () => banStore.load(),
             'rules.json': () => ruleStore.load(),
             'attack-control.json': () => readAttackControl(),
@@ -550,13 +554,15 @@ function createApp(options = {}) {
         if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
 
         const dpSessionId = getDpSession(ip, req);
+        ctx.sessionId = dpSessionId;
+        ctx.routeHost = targetHost;
         threatScore.observe(ip, req);
         if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
         // Circuit breaker: a target known to be down fails fast.
-        if (health.isDown(targetHost)) return sendError(res, 502, ctx);
+        if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
         proxied = true;
         forwarder.web(req, res, target, ctx);
     });
@@ -607,7 +613,8 @@ function createApp(options = {}) {
             if (n <= 0) wsPerIp.delete(ip);
             else wsPerIp.set(ip, n);
         });
-        if (health.isDown(decision.ctx.routeOverrideHost || decision.ctx.host)) return reject(502);
+        decision.ctx.routeHost = decision.ctx.routeOverrideHost || decision.ctx.host;
+        if (health.isDown(decision.ctx.routeHost) || balancer.routeDown(decision.ctx.routeOverride || decision.ctx.route)) return reject(502);
         forwarder.ws(req, socket, head, decision.ctx.routeOverride || decision.ctx.route, decision.ctx);
     });
 
@@ -616,6 +623,20 @@ function createApp(options = {}) {
 
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
+    // Reload routes and drop agents and balancer state of upstreams that
+    // are gone.
+    function reloadVhosts() {
+        vhosts.load();
+        const keep = new Set();
+        for (const [, r] of vhosts.entries()) {
+            if (r.maintenance) continue;
+            for (const u of r.upstreams) keep.add(u.key);
+            if (r.canary) keep.add(r.canary.upstream.key);
+        }
+        forwarder.prune(keep);
+        balancer.forget(keep);
+    }
+
     // ---- Attack mode: sampling, transitions, effects ----
     const attackWindow = { requests: 0, blocked: 0, proxied: 0, s5xx: 0, newSessions: 0, ips: new Set() };
     const loopDelay = monitorEventLoopDelay({ resolution: 20 });
@@ -730,6 +751,8 @@ function createApp(options = {}) {
         ruleStore,
         ruleEngine,
         threatScore,
+        balancer,
+        health,
         attack,
         attackControl: (mode, who) => setAttackOverride(mode, who),
         recentSamples,
@@ -814,7 +837,7 @@ function createApp(options = {}) {
         } catch (e) {
             log.error('[CONFIG ERROR]', e.message);
         }
-        vhosts.load();
+        reloadVhosts();
         banStore.load();
         ruleStore.load();
         readAttackControl();

@@ -27,7 +27,10 @@
             "builtinLocked": "Bu yerleşik kural kapatılamaz.",
             "versionNotFound": "Bu sürüm geçmişte yok."
         },
-        "attackMode": "Mod on, off ya da auto olmalı."
+        "attackMode": "Mod on, off ya da auto olmalı.",
+        "upstreamsInvalid": "Hedef sunucu ayarları geçersiz. Adresleri, portları ve ağırlıkları kontrol edin; en az bir birincil Hedef Sunucu gerekir.",
+        "canaryNotFound": "Bu rotada canary yok.",
+        "canaryAction": "İşlem promote ya da abort olmalı."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -101,7 +104,7 @@
         }
     },
     "cli": {
-        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  attack on|off|auto|status       Saldırı Modunu elle aç/kapat ya da durumunu göster\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
+        "usage": "Kullanım: dasiiproxy <komut>\n\nKomutlar:\n  status                         Kurulum özeti ve sunucunun çalışıp çalışmadığı\n  add <alan-adı> <port>          Rota ekler (port yerine \"maintenance\" de olur)\n  remove <alan-adı>              Rotayı siler\n  ban <ip|cidr> [--minutes N] [--reason METİN]   Yasaklar (süre yoksa kalıcı)\n  unban <ip|cidr>                Yasağı kaldırır\n  backup [--out DOSYA] [--passphrase-stdin]      Yedek alır (parola ile şifreli)\n  restore <DOSYA> [--passphrase-stdin]           Yedeği geri yükler\n  migrate [--from V2_KLASÖRÜ] [--dry-run]        v2 kurulumunu v3'e taşır\n  upstream add|remove|drain <alan-adı> <host:port>  Hedef sunucu ekler, çıkarır ya da boşaltır\n  attack on|off|auto|status       Saldırı Modunu elle aç/kapat ya da durumunu göster\n  set-password                   Panel şifresini ayarlar\n  gen-key                        Yeni bir dpsession API anahtarı üretir\n  --help                         Bu yardımı gösterir",
         "unknownCommand": "Bilinmeyen komut: {{cmd}}",
         "passwordPrompt": "Yeni panel şifresi: ",
         "passwordConfirm": "Şifreyi tekrar girin: ",
@@ -147,6 +150,19 @@
             "attack": "aktif",
             "recovering": "toparlanıyor",
             "unknown": "bilinmiyor (sunucu henüz durum yazmadı)"
+        },
+        "upstreamUsage": "Kullanım: dasiiproxy upstream add|remove|drain <alan-adı> <host:port | unix:/yol> [--weight N] [--backup] [--https] [--insecure] [--undrain]",
+        "upstreamErrors": {
+            "domain": "Rota bulunamadı ya da bakımda.",
+            "target": "Hedef geçersiz. Örnek: 10.0.0.5:3000 ya da unix:/run/app.sock",
+            "notFound": "Bu Hedef Sunucu rotada yok.",
+            "last": "Son birincil Hedef Sunucu çıkarılamaz."
+        },
+        "upstreamDone": {
+            "add": "Hedef Sunucu eklendi: {{domain}} → {{target}}",
+            "remove": "Hedef Sunucu çıkarıldı: {{domain}} → {{target}}",
+            "drain": "Hedef Sunucu boşaltılıyor (yeni istek almaz): {{target}}",
+            "undrain": "Hedef Sunucu yeniden istek alıyor: {{target}}"
         }
     },
     "password": {
@@ -815,7 +831,9 @@
             "rule_rolledBack": "Kural sürümü geri alındı",
             "score_reset": "Tehdit puanı sıfırlandı",
             "attack_transition": "Saldırı Modu durumu değişti",
-            "attack_override": "Saldırı Modu elle değiştirildi"
+            "attack_override": "Saldırı Modu elle değiştirildi",
+            "vhost_upstreams": "Hedef sunucular değiştirildi",
+            "vhost_canary": "Canary sonuçlandırıldı"
         },
         "palette": {
             "title": "Komut paleti",

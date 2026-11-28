@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const { writeJsonAtomic } = require('../util/atomic-write');
+const { validUpstreams, validCanary, routeUpstreams, routeCanary, BALANCE } = require('../proxy/upstreams');
 
 const LABEL = /^(?!-)[a-z0-9-]{1,63}(?<!-)$/;
 const MAINTENANCE = 'maintenance';
@@ -42,6 +43,11 @@ const OPTION_RULES = {
     wsIdleMs: (v) => Number.isInteger(v) && v >= 1000 && v <= 86400000,
     maxBodyBytes: (v) => Number.isInteger(v) && v >= 0 && v <= 10 * 1024 ** 3,
     honeypot: (v) => typeof v === 'boolean', // false for sites that really serve e.g. /wp-login.php
+    // Several upstreams, load balancing and canary (src/proxy/upstreams.js).
+    upstreams: validUpstreams,
+    balance: (v) => BALANCE.includes(v),
+    canary: validCanary,
+    maxSocketsPerUpstream: (v) => Number.isInteger(v) && v >= 1 && v <= 4096,
 };
 
 // Returns cleaned options or null if any key/value is invalid.
@@ -71,17 +77,23 @@ function createVhostStore({ file, log }) {
     function toRoute(port, options = {}) {
         const methods = options.methods ? new Set(options.methods) : null;
         if (port === MAINTENANCE) return { maintenance: true, port: MAINTENANCE, options, methods };
-        // Pre-built target so the hot path does no URL string building.
-        return { maintenance: false, port, options, methods, target: { host: '127.0.0.1', port } };
+        // Pre-built upstream objects so the hot path does no string building.
+        const upstreams = routeUpstreams(port, options);
+        const first = upstreams.find((u) => !u.backup) || upstreams[0];
+        const effectivePort = first.port || port || 0;
+        return { maintenance: false, port: effectivePort, options, methods, upstreams, canary: routeCanary(options), target: { host: first.host || '127.0.0.1', port: effectivePort } };
     }
 
     // v2 format "3000" / "maintenance", or { "port": 3000, ...options }.
     function parseEntry(value) {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
             const { port: rawPort, ...rest } = value;
-            const port = parsePort(rawPort);
             const options = parseOptions(rest);
-            return port === null || options === null ? null : { port, options };
+            if (options === null) return null;
+            // With an upstream list the port is optional (it is the first upstream's).
+            if (rawPort === undefined && options.upstreams) return { port: options.upstreams.find((u) => !u.backup).port || 0, options };
+            const port = parsePort(rawPort);
+            return port === null ? null : { port, options };
         }
         const port = parsePort(value);
         return port === null ? null : { port, options: {} };
@@ -124,7 +136,9 @@ function createVhostStore({ file, log }) {
     function toJSON() {
         const out = {};
         for (const [host, r] of routes) {
-            out[host] = Object.keys(r.options).length ? { port: r.port, ...r.options } : String(r.port);
+            if (!Object.keys(r.options).length) out[host] = String(r.port);
+            else if (r.options.upstreams) out[host] = { ...r.options };
+            else out[host] = { port: r.port, ...r.options };
         }
         return out;
     }
@@ -147,6 +161,18 @@ function createVhostStore({ file, log }) {
         return { ok: true, host };
     }
 
+    // Replaces route options (keeps the port unless upstreams define it).
+    function setOptions(domain, options) {
+        const host = normalizeHost(domain);
+        const existing = host && routes.get(host);
+        if (!existing || existing.maintenance) return { ok: false, error: 'domain' };
+        const clean = parseOptions(options);
+        if (clean === null) return { ok: false, error: 'options' };
+        const port = clean.upstreams ? clean.upstreams.find((u) => !u.backup).port || 0 : existing.port;
+        routes.set(host, toRoute(port, clean));
+        return { ok: true, host };
+    }
+
     function remove(domain) {
         const host = normalizeHost(domain);
         return Boolean(host) && routes.delete(host);
@@ -156,6 +182,7 @@ function createVhostStore({ file, log }) {
         load,
         save,
         set,
+        setOptions,
         remove,
         toJSON,
         get: (host) => (host ? routes.get(host) : undefined),

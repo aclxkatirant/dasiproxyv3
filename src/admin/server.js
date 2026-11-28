@@ -40,6 +40,8 @@ const AUDIT_EVENTS = {
     'POST /api/reload': 'config.reloaded',
     'POST /api/v1/score/reset': 'score.reset',
     'POST /api/v1/attack': 'attack.override',
+    'POST /api/v1/routes/upstreams': 'vhost.upstreams',
+    'POST /api/v1/routes/canary': 'vhost.canary',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -48,7 +50,7 @@ const AUDIT_EVENTS = {
     'POST /api/v1/rules/rollback': 'rule.rolledBack',
 };
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };
@@ -564,6 +566,45 @@ function createDashboardServer(deps) {
         },
 
         'GET /api/vhosts': () => vhosts.toJSON(),
+        // Upstreams of every route with their live state (load balancing).
+        'GET /api/v1/routes': () =>
+            Object.fromEntries(
+                vhosts
+                    .entries()
+                    .filter(([, r]) => !r.maintenance)
+                    .map(([host, r]) => [host, { balance: r.options.balance || 'round-robin', canary: r.canary ? { label: r.canary.upstream.label, percent: r.canary.percent, stickyBy: r.canary.stickyBy } : null, upstreams: deps.balancer.snapshot(r) }])
+            ),
+        // Replace the upstream settings of a route.
+        'POST /api/v1/routes/upstreams': async ({ req }) => {
+            const body = await readBody(req);
+            const current = vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            const options = { ...current.options };
+            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream']) {
+                if (body[k] === null) delete options[k];
+                else if (body[k] !== undefined) options[k] = body[k];
+            }
+            const r = vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            vhosts.save();
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
+        // Canary: promote makes it the only primary; abort removes it.
+        'POST /api/v1/routes/canary': async ({ req }) => {
+            const body = await readBody(req);
+            const current = vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || !current.options.canary) throw new HttpError(404, 'vhost.canary', t('errors.canaryNotFound'));
+            const options = { ...current.options };
+            if (body.action === 'promote') {
+                const backups = (options.upstreams || []).filter((u) => u.backup);
+                options.upstreams = [{ ...options.canary.upstream }, ...backups];
+            } else if (body.action !== 'abort') throw new HttpError(400, 'vhost.canary', t('errors.canaryAction'));
+            delete options.canary;
+            const r = vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            vhosts.save();
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
         'POST /api/vhosts/add': async ({ req }) => {
             const body = await readBody(req);
             if (!body.domain || body.port === undefined) throw new HttpError(400, 'vhost.required', t('errors.domainRequired'));
