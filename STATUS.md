@@ -11,6 +11,8 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
   mock-server tests in `test/cloudflare.test.js`
 - S0.4 `docs/v3.1-report.md`
 
+- S0 closed: CI (incl. `installer-e2e`) and CodeQL green on `v3.1` (PR #7)
+
 ## Next
 
 - S1: rule engine core (backend). Start from `src/proxy/pipeline.js`
