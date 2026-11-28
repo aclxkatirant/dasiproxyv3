@@ -151,6 +151,17 @@ async function fetchCloudflareRanges(fetcher = fetchText) {
     return ranges;
 }
 
+// Grouping key for limits: IPv4 as is, IPv6 by /64 (one subscriber usually
+// owns a whole /64, so rotating addresses inside it must not reset a limit).
+function subnetKey(ip) {
+    if (typeof ip !== 'string' || !ip.includes(':')) return ip;
+    const [head, tail] = ip.split('::');
+    const h = head ? head.split(':') : [];
+    const tl = tail !== undefined && tail !== '' ? tail.split(':') : [];
+    const groups = tail === undefined ? h : [...h, ...Array(8 - h.length - tl.length).fill('0'), ...tl];
+    return groups.slice(0, 4).join(':') + '::/64';
+}
+
 function headerIp(req, name) {
     const h = req.headers[name];
     return canonicalIp(Array.isArray(h) ? h[0] : h);
@@ -237,6 +248,7 @@ module.exports = {
     parseCidr,
     buildBlockList,
     contains,
+    subnetKey,
     createIpResolver,
     fetchCloudflareRanges,
     validRanges,

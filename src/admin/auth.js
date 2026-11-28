@@ -8,6 +8,7 @@
 // - Failed logins are limited per IP and for the whole account.
 
 const crypto = require('crypto');
+const { subnetKey } = require('../security/ip');
 
 const COOKIE = 'dasii_sid';
 const IDLE_MS = 30 * 60 * 1000;
@@ -21,16 +22,8 @@ const LOCK_MS = 15 * 60 * 1000;
 
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
-// Throttle key: IPv4 as is, IPv6 grouped by /64 (one subscriber usually owns
-// a whole /64, so rotating addresses inside it must not reset the limit).
-function bucket(ip) {
-    if (typeof ip !== 'string' || !ip.includes(':')) return ip;
-    const [head, tail] = ip.split('::');
-    const h = head ? head.split(':') : [];
-    const tl = tail !== undefined && tail !== '' ? tail.split(':') : [];
-    const groups = tail === undefined ? h : [...h, ...Array(8 - h.length - tl.length).fill('0'), ...tl];
-    return `${groups.slice(0, 4).join(':')}::/64`;
-}
+// Throttle key: IPv4 as is, IPv6 grouped by /64.
+const bucket = subnetKey;
 
 function parseCookies(header) {
     const out = {};
