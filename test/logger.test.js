@@ -37,3 +37,11 @@ test('a request value cannot forge an extra log line', () => {
     assert.equal(lines.length, 1);
     assert.doesNotMatch(lines[0], /\n/);
 });
+
+test('a secret split by a line break is still redacted', () => {
+    const lines = [];
+    const sink = { log: (l) => lines.push(l), warn: (l) => lines.push(l), error: (l) => lines.push(l) };
+    const log = createLogger({ sink });
+    log.info('Bearer\nabcdefghijklmnop1234 token=\nzzzsecret');
+    assert.doesNotMatch(lines[0], /abcdefghijklmnop1234|zzzsecret/);
+});
