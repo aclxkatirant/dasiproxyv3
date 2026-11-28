@@ -11,6 +11,7 @@ const path = require('path');
 const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
 const { normalizeTarget } = require('../security/bans');
+const { safeEqual } = require('../sessions/api');
 const { ValidationError } = require('../config/settings');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
@@ -84,12 +85,21 @@ function readBody(req) {
 }
 
 function createDashboardServer(deps) {
-    const { settings, auth, lists, vhosts, dpSessions, log, stats, logsDir, assetsDir, ipResolver } = deps;
+    const { settings, auth, lists, vhosts, dpSessions, log, metrics, logsDir, assetsDir, ipResolver } = deps;
     const cfg = () => settings.get();
     let warnedInsecure = false;
 
     function clientIp(req) {
         return ipResolver.resolve(req).ip || 'unknown';
+    }
+
+    // /metrics: from loopback, a dashboard session, or Bearer metricsToken.
+    function metricsAllowed(req) {
+        if (LOOPBACK.has(canonicalIp(req.socket.remoteAddress))) return true;
+        if (auth.getSession(req)) return true;
+        const token = cfg().metricsToken;
+        const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));
+        return Boolean(token && m && safeEqual(m[1], token));
     }
 
     function secureCookie(req) {
@@ -256,7 +266,9 @@ function createDashboardServer(deps) {
             return { success: true };
         },
 
-        'GET /api/status': () => ({
+        'GET /api/status': () => {
+            const m = metrics.snapshot();
+            return {
             version: deps.version,
             dashboardPort: deps.getDashboardPort ? deps.getDashboardPort() : null,
             uptime: Math.floor(process.uptime()),
@@ -264,13 +276,21 @@ function createDashboardServer(deps) {
             freeMemory: os.freemem(),
             loadAvg: os.loadavg(),
             cpus: os.cpus().length,
-            connections: dpSessions.size(),
-            totalRequests: stats.totalRequests,
-            aiBotBlocks: stats.aiBotBlocks,
-            avgResponseTime: stats.completedRequests ? Math.floor(stats.totalResponseTime / stats.completedRequests) : 0,
+            connections: m.connections,
+            sessions: dpSessions.size(),
+            totalRequests: m.totals.requests,
+            aiBotBlocks: m.blockReasons['bot.ai'] || 0,
+            avgResponseTime: m.window.latencyMs.p50 || 0,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             whitelistCount: cfg().ipWhitelist.length,
-        }),
+            };
+        },
+        'GET /api/metrics': () => metrics.snapshot(),
+        'GET /api/metrics/history': ({ url }) => {
+            const h = metrics.history(url.searchParams.get('range') || '1h');
+            if (!h) throw new HttpError(400, 'range.invalid', t('errors.badRequest'));
+            return h;
+        },
 
         'GET /api/config': () => settings.publicView(),
         'POST /api/config': async ({ req }) => {
@@ -386,6 +406,18 @@ function createDashboardServer(deps) {
             return send(res, 400, { error: 'Bad request', code: 'url.invalid' });
         }
         const pathname = url.pathname;
+
+        // Probes for load balancers, Docker and Prometheus. No secrets here.
+        if (pathname === '/healthz') return send(res, 200, { status: 'ok' });
+        if (pathname === '/readyz') {
+            const ready = deps.isReady ? deps.isReady() : true;
+            return send(res, ready ? 200 : 503, { status: ready ? 'ready' : 'starting' });
+        }
+        if (pathname === '/metrics') {
+            if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
+            res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
+            return res.end(metrics.prometheus());
+        }
 
         if (!pathname.startsWith('/api/')) {
             const entry = STATIC_FILES[pathname];

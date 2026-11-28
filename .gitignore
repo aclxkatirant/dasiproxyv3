@@ -156,3 +156,4 @@ vite.config.ts.timestamp-*
 # local tool state
 /.omc/
 /.claude/
+/stats.json

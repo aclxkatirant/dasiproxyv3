@@ -15,13 +15,14 @@ const { canonicalIp, parseCidr } = require('../security/ip');
 const { normalizeHost } = require('./vhosts');
 const { normalizeTarget } = require('../security/bans');
 
-const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook'];
+const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
 
 const ENV_SECRETS = {
     dpSessionApiKey: 'DASIIPROXY_DPSESSION_API_KEY',
     cfApiToken: 'DASIIPROXY_CF_API_TOKEN',
     discordWebhook: 'DASIIPROXY_DISCORD_WEBHOOK',
+    metricsToken: 'DASIIPROXY_METRICS_TOKEN',
 };
 
 const DEFAULTS = {

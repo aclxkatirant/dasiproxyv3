@@ -11,6 +11,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { createLogger } = require('./logging/logger');
 const { createAccessLog } = require('./logging/access-log');
+const { createMetrics } = require('./stats/metrics');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -145,6 +146,7 @@ function createApp(options = {}) {
         shouldReplace,
         errorResponse: (res, status, ctx) => sendError(res, status, ctx),
         onUpstreamError(err, ctx, status) {
+            metrics.upstreamError();
             log.error('[UPSTREAM ERROR]', ctx.host, status, err.code || err.message, ctx.requestId);
             notifyDiscordWebhook(ctx.host, err.code || 'upstream error');
         },
@@ -282,7 +284,16 @@ function createApp(options = {}) {
         toObject: () => Object.fromEntries(dpSessions),
     };
 
-    const stats = { totalRequests: 0, aiBotBlocks: 0, totalResponseTime: 0, completedRequests: 0 };
+    // ---- Metrics (live, rolling window, history) ----
+    const metrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
+    const metricsPath = path.join(dataDir, 'stats.json');
+    metrics.restore(readJson(metricsPath, null).value);
+    const metricsWriter = createDebouncedWriter(metricsPath, () => JSON.stringify(metrics), {
+        delayMs: 1000,
+        onError: (e) => log.error('[STATS] save failed:', e.message),
+    });
+    writers.push(metricsWriter);
+    timers.push(setInterval(() => metricsWriter.schedule(), 5 * 60 * 1000));
 
     const dpSessionApi = createDpSessionApi({
         getConfig: cfg,
@@ -305,7 +316,7 @@ function createApp(options = {}) {
         getConfig: cfg,
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
-            if (decision.reason === 'bot.ai') stats.aiBotBlocks++;
+            metrics.requestBlocked(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') log.warn('[BLOCK]', decision.reason, decision.rule || '', ctx.ip, ctx.host || '-');
         },
         onWafMatch(rule, ctx) {
@@ -339,14 +350,14 @@ function createApp(options = {}) {
     }
 
     const proxyServer = http.createServer((req, res) => {
-        stats.totalRequests++;
         const reqStartTime = Date.now();
-        res.on('finish', () => {
-            stats.completedRequests++;
-            stats.totalResponseTime += Date.now() - reqStartTime;
-        });
+        metrics.requestStarted();
+        let proxied = false;
+        let finishedHost = null;
+        res.once('close', () => metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied));
 
         const decision = pipeline.evaluate(req);
+        finishedHost = decision.ctx.host;
         const ctx = decision.ctx;
         ctx.requestId = crypto.randomUUID();
         res.setHeader('X-Request-Id', ctx.requestId);
@@ -368,6 +379,7 @@ function createApp(options = {}) {
 
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
+        proxied = true;
         forwarder.web(req, res, route, ctx);
     });
 
@@ -387,7 +399,11 @@ function createApp(options = {}) {
     const clientSockets = new Set();
     proxyServer.on('connection', (socket) => {
         clientSockets.add(socket);
-        socket.on('close', () => clientSockets.delete(socket));
+        metrics.connectionOpened();
+        socket.on('close', () => {
+            clientSockets.delete(socket);
+            metrics.connectionClosed();
+        });
     });
 
     // Per-IP cap on open WebSocket connections (B16).
@@ -476,7 +492,7 @@ function createApp(options = {}) {
         vhosts,
         dpSessions: sessionsView,
         log,
-        stats,
+        metrics,
         logsDir,
         assetsDir,
         ipResolver,
@@ -484,6 +500,7 @@ function createApp(options = {}) {
         generateApiKey,
         onVhostAdded: createCloudflareRecord,
         getDashboardPort: () => dashboardPort,
+        isReady: () => ready,
     });
 
     function detectPublicIp() {
@@ -517,6 +534,7 @@ function createApp(options = {}) {
         });
     }
 
+    let ready = false;
     async function start({
         proxyPort = 80,
         proxyHost = '0.0.0.0',
@@ -539,6 +557,7 @@ function createApp(options = {}) {
             dashboard: await listen(dashboardServer, dPort, dashboardHost),
         };
         dashboardPort = ports.dashboard;
+        ready = true;
         log.info('[START] dasiiproxy', version, 'proxy:', ports.proxy, 'dashboard:', `${dashboardHost}:${ports.dashboard}`);
         return ports;
     }
@@ -568,7 +587,9 @@ function createApp(options = {}) {
         const stopped = Promise.all([stop(proxyServer), stop(dashboardServer)]);
         for (const socket of clientSockets) socket.destroy();
         await stopped;
+        metricsWriter.schedule();
         await Promise.all(writers.map((w) => w.flush()));
+        metrics.close();
     }
 
     return { proxyServer, dashboardServer, start, close, reload, log, ipResolver, settings, auth, getConfig: cfg };

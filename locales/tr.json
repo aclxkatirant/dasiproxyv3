@@ -4,6 +4,7 @@
         "bodyTooLarge": "İstek gövdesi çok büyük.",
         "unsupportedContentType": "Yalnızca application/json kabul edilir.",
         "notFound": "Bulunamadı.",
+        "badRequest": "Geçersiz istek.",
         "unauthorized": "Oturum açmanız gerekiyor.",
         "forbidden": "Bu işlem için yetkiniz yok.",
         "csrf": "Güvenlik doğrulaması başarısız. Sayfayı yenileyip tekrar deneyin.",
