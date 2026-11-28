@@ -601,6 +601,7 @@ function createApp(options = {}) {
     function proxyHandler(req, res) {
         // ACME HTTP-01 answers come first (only while an issuance runs).
         if (tlsManager.answerChallenge(req, res)) return;
+        if (tlsManager.clientRejected(req.socket)) return req.socket.destroy();
         const reqStartTime = Date.now();
         metrics.requestStarted();
         let proxied = false;
@@ -706,6 +707,7 @@ function createApp(options = {}) {
     // Per-IP cap on open WebSocket connections (B16).
     const wsPerIp = new Map();
     function onUpgrade(req, socket, head) {
+        if (tlsManager.clientRejected(socket)) return socket.destroy();
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
         decision.ctx.requestId = crypto.randomUUID();

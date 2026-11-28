@@ -27,7 +27,9 @@ function createTlsManager({ dataDir, getConfig, log, broadcast = () => {}, fetch
     const dir = path.join(dataDir, 'certs');
     const httpsSettings = () => ({ ...HTTPS_DEFAULTS, ...(getConfig().https || {}) });
     const acmeSettings = () => ({ ...ACME_DEFAULTS, ...(getConfig().acme || {}) });
-    const store = createCertStore({ dir, log, now, getDefaultName: () => httpsSettings().defaultCert || null });
+    // With origin pulls every SNI context carries the CA: the client
+    // certificate is checked against the context SNI selected.
+    const store = createCertStore({ dir, log, now, getDefaultName: () => httpsSettings().defaultCert || null, contextExtras: () => (httpsSettings().originPull ? { ca: originPullCa() || undefined } : {}) });
     store.load();
 
     // Pending HTTP-01 answers (token -> key authorization). Changes are
@@ -84,7 +86,14 @@ function createTlsManager({ dataDir, getConfig, log, broadcast = () => {}, fetch
         if (!x509.ca) throw Object.assign(new Error('certs.notCa'), { code: 'certs.notCa' });
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         writeFileAtomicSync(path.join(dir, ORIGIN_PULL_CA), String(pem), { mode: 0o644 });
+        reload();
         return { subject: x509.subject, validTo: Date.parse(x509.validTo) };
+    }
+
+    // Defense in depth for origin pulls: a request on a TLS socket whose
+    // client certificate was not verified is dropped.
+    function clientRejected(socket) {
+        return Boolean(socket && socket.encrypted && httpsSettings().originPull && !socket.authorized);
     }
 
     // Options for https.createServer. Throws 'certs.originPullCa' when origin
@@ -197,7 +206,7 @@ function createTlsManager({ dataDir, getConfig, log, broadcast = () => {}, fetch
         watcher = null;
     }
 
-    return { store, httpsSettings, serverOptions, attach, reload, watch, close, answerChallenge, applyRemoteChallenge, putOriginPullCa, issueNow, renewTick, acmeStatus, status, challenges };
+    return { store, clientRejected, httpsSettings, serverOptions, attach, reload, watch, close, answerChallenge, applyRemoteChallenge, putOriginPullCa, issueNow, renewTick, acmeStatus, status, challenges };
 }
 
 module.exports = { createTlsManager, HTTPS_DEFAULTS, ACME_DEFAULTS };

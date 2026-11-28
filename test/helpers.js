@@ -35,6 +35,7 @@ function makeDataDir({ config = {}, vhosts = {}, blacklist = [], files = {} } = 
     fs.writeFileSync(path.join(dir, 'vhosts.json'), JSON.stringify(vhosts));
     fs.writeFileSync(path.join(dir, 'blacklist.json'), JSON.stringify(blacklist));
     for (const [name, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
         fs.writeFileSync(path.join(dir, name), typeof content === 'string' ? content : JSON.stringify(content));
     }
     return dir;

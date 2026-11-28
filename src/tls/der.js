@@ -71,8 +71,10 @@ function buildCsr(privateKey, names) {
 
 // X.509 v3 certificate, DER. subjectKey: public key of the subject;
 // issuerKey: private key that signs (the same key for self-signed).
-function buildCertificate({ subjectKey, issuerKey, names, issuerName = names[0], notBefore, notAfter, serial = crypto.randomBytes(12) }) {
-    const tbs = seq(ctx(0, int(2)), int(serial), ECDSA_SHA256, name(issuerName), seq(time(notBefore), time(notAfter)), name(names[0]), spki(subjectKey), tlv(0xa3, seq(sanExtension(names))));
+function buildCertificate({ subjectKey, issuerKey, names, issuerName = names[0], notBefore, notAfter, serial = crypto.randomBytes(12), ca = false }) {
+    // basicConstraints CA:TRUE (critical) for CA certificates.
+    const exts = ca ? [seq(oid('2.5.29.19'), tlv(0x01, Buffer.from([0xff])), octets(seq(tlv(0x01, Buffer.from([0xff]))))), sanExtension(names)] : [sanExtension(names)];
+    const tbs = seq(ctx(0, int(2)), int(serial), ECDSA_SHA256, name(issuerName), seq(time(notBefore), time(notAfter)), name(names[0]), spki(subjectKey), tlv(0xa3, seq(...exts)));
     const sig = crypto.sign('sha256', tbs, issuerKey);
     return seq(tbs, ECDSA_SHA256, bitString(sig));
 }

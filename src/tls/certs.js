@@ -67,7 +67,9 @@ function inspect(certPem, keyPem, now = Date.now()) {
     };
 }
 
-function createCertStore({ dir, log, now = () => Date.now(), getDefaultName = () => null }) {
+// contextExtras(): options added to every SNI context, e.g. { ca } for
+// client-certificate checks (origin pulls), which use the SNI context.
+function createCertStore({ dir, log, now = () => Date.now(), getDefaultName = () => null, contextExtras = () => ({}) }) {
     let entries = new Map(); // name -> { name, info, context }
     let byHost = new Map(); // host or *.parent -> entry
 
@@ -102,7 +104,7 @@ function createCertStore({ dir, log, now = () => Date.now(), getDefaultName = ()
                 continue;
             }
             if (r.info.expired) log.warn('[TLS] certificate expired:', name);
-            next.set(name, { name, info: r.info, context: tls.createSecureContext({ cert, key }), cert, key });
+            next.set(name, { name, info: r.info, context: tls.createSecureContext({ ...contextExtras(), cert, key }), cert, key });
         }
         const hosts = new Map();
         // Newest expiry wins when two certificates cover the same name.
