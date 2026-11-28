@@ -32,7 +32,17 @@
         "canaryNotFound": "Bu rotada canary yok.",
         "canaryAction": "İşlem promote ya da abort olmalı.",
         "cachePrefix": "Yol öneki / ile başlamalı ve en fazla 512 karakter olmalı.",
-        "workersSingle": "Tek süreç modunda çalışıyor; yeniden başlatılacak çalışan yok."
+        "workersSingle": "Tek süreç modunda çalışıyor; yeniden başlatılacak çalışan yok.",
+        "certs_invalid": "Sertifika veya anahtar geçersiz ya da çok büyük.",
+        "certs_badCert": "Sertifika okunamadı (PEM bekleniyor).",
+        "certs_badKey": "Özel anahtar okunamadı (PEM bekleniyor).",
+        "certs_keyMismatch": "Özel anahtar bu sertifikaya ait değil.",
+        "certs_noNames": "Sertifikada alan adı yok.",
+        "certs_expired": "Sertifikanın süresi dolmuş.",
+        "certs_name": "Sertifika adı geçersiz (küçük harf, rakam, nokta, tire, alt çizgi).",
+        "certs_notFound": "Sertifika bulunamadı.",
+        "certs_notCa": "Bu bir CA sertifikası değil.",
+        "acme_disabled": "ACME kapalı ya da alan adı tanımlı değil."
     },
     "auth": {
         "invalidPassword": "Hatalı şifre.",
@@ -840,7 +850,11 @@
             "vhost_upstreams": "Hedef sunucular değiştirildi",
             "vhost_canary": "Canary sonuçlandırıldı",
             "cache_purged": "Önbellek temizlendi",
-            "workers_restarted": "Çalışanlar sırayla yeniden başlatıldı"
+            "workers_restarted": "Çalışanlar sırayla yeniden başlatıldı",
+            "certs_imported": "Sertifika içe aktarıldı",
+            "certs_deleted": "Sertifika silindi",
+            "certs_originPullCa": "Origin Pull CA kaydedildi",
+            "certs_acmeRequested": "ACME sertifikası istendi"
         },
         "palette": {
             "title": "Komut paleti",

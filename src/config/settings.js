@@ -67,6 +67,8 @@ const DEFAULTS = {
     compression: { enabled: false },
     atr: { enabled: false },
     workers: 1, // read at startup (server.js); a change needs a restart
+    https: { enabled: false },
+    acme: { enabled: false },
     microcacheMaxEntries: 10000,
     microcacheMaxMB: 64,
 };
@@ -303,6 +305,59 @@ const WRITABLE = {
     attackMode: attackModeObj,
     microcacheMaxEntries: int(100, 1000000),
     workers: int(1, 64),
+    // HTTPS listener (src/tls/manager.js); read at startup except certificates.
+    https: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled' || k === 'originPull') out[k] = bool(`${field}.${k}`, x);
+            else if (k === 'port') {
+                if (!Number.isInteger(x) || x < 1 || x > 65535) throw new ValidationError(`${field}.port`);
+                out.port = x;
+            } else if (k === 'host') {
+                if (typeof x !== 'string' || !net.isIP(x)) throw new ValidationError(`${field}.host`);
+                out.host = x;
+            } else if (k === 'minVersion') {
+                if (x !== 'TLSv1.2' && x !== 'TLSv1.3') throw new ValidationError(`${field}.minVersion`);
+                out.minVersion = x;
+            } else if (k === 'defaultCert') {
+                if (typeof x !== 'string' || (x !== '' && !/^[a-z0-9_][a-z0-9_.-]{0,250}$/.test(x))) throw new ValidationError(`${field}.defaultCert`);
+                out.defaultCert = x;
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    acme: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, x);
+            else if (k === 'directoryUrl') {
+                let u;
+                try {
+                    u = new URL(String(x));
+                } catch {
+                    throw new ValidationError(`${field}.directoryUrl`);
+                }
+                if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${field}.directoryUrl`);
+                out.directoryUrl = u.toString();
+            } else if (k === 'email') {
+                if (typeof x !== 'string' || (x !== '' && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(x))) throw new ValidationError(`${field}.email`);
+                out.email = x;
+            } else if (k === 'domains') {
+                if (!Array.isArray(x) || x.length > 50 || !x.every((d) => typeof d === 'string' && /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d))) throw new ValidationError(`${field}.domains`);
+                // HTTP-01 cannot prove wildcard names.
+                if (x.some((d) => d.startsWith('*.'))) throw new ValidationError(`${field}.domains`);
+                out.domains = [...new Set(x)];
+            } else if (k === 'renewDays') {
+                if (!Number.isInteger(x) || x < 1 || x > 60) throw new ValidationError(`${field}.renewDays`);
+                out.renewDays = x;
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
     atr: (field, v) => {
         if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
         const lim = { capacity: [1, 1000000], reservedCritical: [0, 1000000], queueSize: [0, 1000000], maxWaitMs: [0, 60000], retryAfterSeconds: [1, 3600], eventLoopShedMs: [10, 60000] };

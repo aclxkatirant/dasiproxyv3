@@ -57,6 +57,11 @@ function createSupervisor({ cluster, count, env = {}, log = console, readyTimeou
             for (const [s, e] of slots) if (s !== 1) send(e.worker, msg);
             return;
         }
+        // ACME challenge answers: every worker may receive the CA's request.
+        if (msg.type === 'acme' && slot === 1) {
+            for (const [s, e] of slots) if (s !== 1) send(e.worker, msg);
+            return;
+        }
         if (msg.type === 'attack' && slot === 1) {
             lastAttack = msg;
             for (const [s, e] of slots) if (s !== 1) send(e.worker, msg);

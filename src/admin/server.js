@@ -44,6 +44,10 @@ const AUDIT_EVENTS = {
     'POST /api/v1/routes/canary': 'vhost.canary',
     'POST /api/v1/cache/purge': 'cache.purged',
     'POST /api/v1/workers/restart': 'workers.restarted',
+    'POST /api/v1/certs': 'certs.imported',
+    'POST /api/v1/certs/delete': 'certs.deleted',
+    'POST /api/v1/certs/origin-pull-ca': 'certs.originPullCa',
+    'POST /api/v1/certs/acme': 'certs.acmeRequested',
     'POST /api/v1/rules': 'rule.created',
     'POST /api/v1/rules/update': 'rule.updated',
     'POST /api/v1/rules/delete': 'rule.deleted',
@@ -595,6 +599,41 @@ function createDashboardServer(deps) {
         // Microcache statistics and purge (by route, optionally by path prefix).
         'GET /api/v1/cache': () => deps.microcache.stats(),
         'GET /api/v1/atr': () => deps.atr.status(),
+        // Certificates (src/tls). Keys are written to disk and never returned.
+        'GET /api/v1/certs': () => deps.tls.status(),
+        'POST /api/v1/certs': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                const info = deps.tls.store.put(String(body.name || ''), body.cert, body.key);
+                deps.tls.reload();
+                return { success: true, certificate: { name: body.name, ...info } };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/certs/delete': async ({ req }) => {
+            const body = await readBody(req);
+            if (!deps.tls.store.remove(String(body.name || ''))) throw new HttpError(404, 'certs.notFound', t('errors.certs_notFound'));
+            deps.tls.reload();
+            return { success: true };
+        },
+        'POST /api/v1/certs/origin-pull-ca': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ca: deps.tls.putOriginPullCa(body.pem) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // Starts an ACME issuance in the background; status via GET /api/v1/certs.
+        'POST /api/v1/certs/acme': () => {
+            const s = deps.tls.acmeStatus();
+            if (!s.enabled || !s.domains.length) throw new HttpError(409, 'acme.disabled', t('errors.acme_disabled'));
+            deps.tls.issueNow({ force: true }).catch(() => {});
+            return { success: true, started: true };
+        },
         // Cluster workers (null list in single-process mode).
         'GET /api/v1/workers': () => ({ cluster: Boolean(deps.workers), workers: deps.workers ? deps.workers.status() : [] }),
         'POST /api/v1/workers/restart': () => {

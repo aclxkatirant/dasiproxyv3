@@ -18,6 +18,8 @@ function listenOptions(env) {
     if (env.DASIIPROXY_PROXY_HOST) listen.proxyHost = env.DASIIPROXY_PROXY_HOST;
     if (env.DASIIPROXY_DASHBOARD_PORT) listen.dashboardPort = Number(env.DASIIPROXY_DASHBOARD_PORT);
     if (env.DASIIPROXY_DASHBOARD_HOST) listen.dashboardHost = env.DASIIPROXY_DASHBOARD_HOST;
+    if (env.DASIIPROXY_HTTPS_PORT) listen.httpsPort = Number(env.DASIIPROXY_HTTPS_PORT);
+    if (env.DASIIPROXY_HTTPS_HOST) listen.httpsHost = env.DASIIPROXY_HTTPS_HOST;
     return listen;
 }
 
