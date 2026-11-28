@@ -56,6 +56,7 @@ with types and ranges. Unknown keys are rejected.
 | `honeypotPaths` | path[] | built-in list | Replace the honeypot path list. |
 | `botPolicy` | object | `{}` | `{ "ai-training" \| "ai-search" \| "seo-tools" \| "search-engines": "allow" \| "block" }`. |
 | `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
+| `atr` | object | `{ enabled: false }` | Capacity management: `enabled`, `capacity` (512), `reservedCritical` (capacity/8, at most 64), `queueSize` (256), `maxWaitMs` (2000), `shedLowAt` (0.85), `shedNormalAt` (0.97), `eventLoopShedMs` (150), `retryAfterSeconds` (5). See [atr.md](atr.md). |
 | `compression` | object | `{ enabled: false }` | gzip/brotli for clients that did not come through Cloudflare: `enabled`, `minBytes` (1024), `gzipLevel` (6), `brotliQuality` (4), `maxEventLoopDelayMs` (100; above it compression pauses). Off under attack mode. See [caching.md](caching.md). |
 | `attackMode` | object | `{ enabled: false }` | Automatic attack mode, see [attack-mode.md](attack-mode.md): `enabled` (automatic detection), `sampleSeconds` (5), `minStateSeconds` (60), `calmSeconds` (300), `hotSamplesToElevate` (2), `hotSamplesToAttack` (3), `baselineHalfLifeMinutes` (30), `thresholds`, `effects`. |
 | `threatScore` | object | `{ enabled: false }` | Adaptive threat scoring, see [scoring.md](scoring.md): `enabled`, `halfLifeMinutes` (30), `maxScore` (100), `signalCap` (60), `spikePer10s` (50), `weights` per signal (0-100), `policy` `{ enabled: false, warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80 }`. |
@@ -143,3 +144,5 @@ always `127.0.0.1:<port>`. Per-route options:
 | `maxSocketsPerUpstream` | 1-4096 | 512 | Keep-alive socket limit per upstream. |
 | `microcache` | object | off | `{ enabled, ttl (1-10 s), statuses, maxBodyBytes, staleWhileRevalidate (0-5 s), ignoreCookies, header }`, see [caching.md](caching.md). |
 | `compress` | bool | `true` | `false` disables compression for this route. |
+| `priority` | `critical`, `normal`, `low` | `normal` | dasiiATR priority class, see [atr.md](atr.md). |
+| `maxConcurrent` | 1-100000 | none | Requests of this route in flight at once (dasiiATR). |

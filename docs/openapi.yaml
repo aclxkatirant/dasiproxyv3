@@ -246,6 +246,10 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/v1/atr:
+    get:
+      summary: Capacity management (dasiiATR) status
+      responses: { '200': { description: '{ enabled, capacity, inFlight, queued: { critical, normal, low }, use, loopDelayMs, counters, routes }' } }
   /api/v1/cache:
     get:
       summary: Microcache statistics

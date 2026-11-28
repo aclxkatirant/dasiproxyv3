@@ -28,6 +28,10 @@ function merge(raw) {
     const r = raw && typeof raw === 'object' ? raw : {};
     const out = { ...DEFAULTS };
     for (const k of Object.keys(DEFAULTS)) if (r[k] !== undefined) out[k] = r[k];
+    // Without an explicit reservation, reserve an eighth of the capacity
+    // (at most the default), so a small capacity still admits normal traffic.
+    if (r.reservedCritical === undefined) out.reservedCritical = Math.min(DEFAULTS.reservedCritical, Math.floor(out.capacity / 8));
+    out.reservedCritical = Math.min(out.reservedCritical, out.capacity - 1);
     return out;
 }
 

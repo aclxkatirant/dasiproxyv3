@@ -615,28 +615,32 @@ function createApp(options = {}) {
                 return cached.promise.then((entry) => {
                     if (res.destroyed) return;
                     if (entry && microcache.matches(entry, req)) return sendCached(req, res, ctx, entry, 'COALESCED');
-                    proxied = true;
-                    forwarder.web(req, res, target, ctx);
+                    // No usable answer: this request goes upstream and needs a slot like any other.
+                    return admitAndForward();
                 });
             }
             if (cached.type === 'miss') ctx.cacheCapture = cached.capture;
             else if (ctx.cacheHeader) res.setHeader('X-Dasii-Cache', 'BYPASS');
         }
-        // Admission: cache hits above never take a slot.
-        const adm = atr.admit(targetHost, target);
-        const go = (a) => {
-            if (a && !a.ok) {
-                if (ctx.cacheCapture) ctx.cacheCapture.abort();
-                metrics.requestBlocked(`atr.${a.reason}`, ip);
-                return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
-            }
-            if (a) res.once('close', a.release);
-            if (res.destroyed) return a && a.release();
-            proxied = true;
-            forwarder.web(req, res, target, ctx);
-        };
-        if (adm && typeof adm.then === 'function') return adm.then(go);
-        go(adm);
+        return admitAndForward();
+
+        // Admission (dasiiATR) before forwarding. Cache hits never take a slot.
+        function admitAndForward() {
+            const adm = atr.admit(targetHost, target);
+            const go = (a) => {
+                if (a && !a.ok) {
+                    if (ctx.cacheCapture) ctx.cacheCapture.abort();
+                    metrics.requestBlocked(`atr.${a.reason}`, ip);
+                    return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
+                }
+                if (a) res.once('close', a.release);
+                if (res.destroyed) return a && a.release();
+                proxied = true;
+                forwarder.web(req, res, target, ctx);
+            };
+            if (adm && typeof adm.then === 'function') return adm.then(go);
+            return go(adm);
+        }
     });
 
     // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's

@@ -55,5 +55,16 @@
         "gzipLevel": 6,
         "brotliQuality": 4,
         "maxEventLoopDelayMs": 100
+    },
+    "atr": {
+        "enabled": false,
+        "capacity": 512,
+        "reservedCritical": 64,
+        "queueSize": 256,
+        "maxWaitMs": 2000,
+        "shedLowAt": 0.85,
+        "shedNormalAt": 0.97,
+        "eventLoopShedMs": 150,
+        "retryAfterSeconds": 5
     }
 }

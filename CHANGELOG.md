@@ -53,6 +53,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- dasiiATR 2 capacity management (off by default): priority classes per
+  route (`critical`, `normal`, `low`), reserved capacity for critical,
+  per-route `maxConcurrent`, bounded FIFO queues, shedding low then normal,
+  503 with `Retry-After`; `/api/v1/atr`, metrics, dashboard controls;
+  `migrate` converts v2 `priority_sites.json`.
 - Microcache per route (off by default): 1-10 s for anonymous GET/HEAD,
   request coalescing, conservative stale-while-revalidate, Vary-aware keys,
   purge (dashboard, API), `X-Dasii-Cache` header, metrics.

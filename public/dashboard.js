@@ -451,6 +451,7 @@
                     ]),
                     upstreamCard(route),
                     cacheCard(route, onChanged),
+                    atrCard(route, onChanged),
                     card(t('ui.routes.cardTraffic'), [
                         [t('ui.routes.requestsLabel'), s ? num(s.requests) : t('ui.common.none')],
                         [t('ui.routes.errorsLabel'), s ? num(s.errors) : t('ui.common.none')],
@@ -501,6 +502,47 @@
             },
             (e) => box.append(errorState(e))
         );
+        return box;
+    }
+
+    // Global dasiiATR settings: switch, capacity, reservation, wait.
+    function atrSettings(c) {
+        const a = c.atr || {};
+        const cap = input({ type: 'number', min: 1, max: 1000000, value: a.capacity || 512, 'aria-label': t('ui.atr.capacity') });
+        const res = input({ type: 'number', min: 0, max: 1000000, value: a.reservedCritical === undefined ? '' : a.reservedCritical, 'aria-label': t('ui.atr.reserved') });
+        const wait = input({ type: 'number', min: 0, max: 60000, value: a.maxWaitMs === undefined ? 2000 : a.maxWaitMs, 'aria-label': t('ui.atr.maxWait') });
+        const save = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.save'), attrs: { type: 'button' } });
+        save.addEventListener('click', () => {
+            const next = { ...(state.config.atr || {}), capacity: Number(cap.value), maxWaitMs: Number(wait.value) };
+            if (res.value === '') delete next.reservedCritical;
+            else next.reservedCritical = Number(res.value);
+            saveConfig({ atr: next }).catch(fail);
+        });
+        return h('div', {}, [
+            toggle({ labelKey: 'ui.atr.globalEnable', hintKey: 'ui.atr.globalHint', checked: a.enabled === true, onChange: (v) => saveConfig({ atr: { ...(state.config.atr || {}), enabled: v } }) }),
+            field('ui.atr.capacity', cap),
+            field('ui.atr.reserved', res),
+            field('ui.atr.maxWait', wait),
+            h('div', { class: 'form-actions' }, [save]),
+        ]);
+    }
+
+    // dasiiATR priority class and concurrency quota of a route.
+    function atrCard(route, onChanged) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.atr.title') })]);
+        if (route.maintenance) return box;
+        const cls = select(['critical', 'normal', 'low'].map((c) => [c, t(`ui.atr.classes.${c}`)]), route.options.priority || 'normal', { 'aria-label': t('ui.atr.priority') });
+        const quota = input({ type: 'number', min: 1, max: 100000, value: route.options.maxConcurrent || '', 'aria-label': t('ui.atr.quota') });
+        const save = (patch) =>
+            api('POST', '/api/v1/routes/upstreams', { domain: route.domain, ...patch })
+                .then((r) => {
+                    toast(t('ui.common.saved'));
+                    onChanged(r.vhosts);
+                })
+                .catch(fail);
+        cls.addEventListener('change', () => save({ priority: cls.value === 'normal' ? null : cls.value }));
+        quota.addEventListener('change', () => save({ maxConcurrent: quota.value ? Number(quota.value) : null }));
+        box.append(field('ui.atr.priority', cls, 'ui.atr.priorityHint'), field('ui.atr.quota', quota, 'ui.atr.quotaHint'));
         return box;
     }
 
@@ -928,6 +970,10 @@
             if (e.key === 'Enter' && /^[0-9a-f-]{36}$/i.test(q)) openDecision(q);
         });
 
+        // Load state (dasiiATR), shown only when capacity management is on.
+        const loadLine = h('p', { class: 'muted', attrs: { hidden: true } });
+        root.append(loadLine);
+
         // Recent security events
         const eventsBox = h('div', {}, [skeleton(3)]);
         root.append(sectionHead(t('ui.overview.events')), h('div', { class: 'panel' }, [eventsBox]));
@@ -962,6 +1008,12 @@
                     tileKind: kind,
                     chipList: failing ? [{ text: t('ui.overview.postureOpen', { n: failing }), kind: 'warn' }] : [{ text: t('ui.overview.postureAllGood'), kind: 'ok' }],
                 });
+            }
+            const atr = live.atr;
+            loadLine.hidden = !(atr && atr.enabled);
+            if (atr && atr.enabled) {
+                const queued = atr.queued.critical + atr.queued.normal + atr.queued.low;
+                loadLine.textContent = `${t('ui.atr.load')}: ${t('ui.atr.loadLine', { inFlight: num(atr.inFlight), queued: num(queued), shed: num(atr.shed) })}`;
             }
             clear(eventsBox);
             if (!live.recentBlocks.length) eventsBox.append(emptyState(t('ui.overview.noEvents')));
@@ -1691,6 +1743,7 @@
                     panel('ui.cache.globalTitle', null, [
                         toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
                     ]),
+                    panel('ui.atr.globalTitle', null, [atrSettings(c)]),
                     panel('ui.settings.logsTitle', null, [
                         toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
                         toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),

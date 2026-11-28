@@ -32,21 +32,14 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
 - S6 microcache + compression: `src/proxy/cache.js`, forwarder capture
   and zlib, `/api/v1/cache*`, route cache card, global switch
 
+- S6 cache fixes (2a36780); S7 dasiiATR 2: `src/proxy/atr.js`, admission
+  in app (coalesced waiters included), `/api/v1/atr`, route priority and
+  quota, dashboard controls, docs/atr.md, migrate priority_sites.json
+
 ## Next
 
-- S6 cache-poisoning fixes done (2a36780): GET-only fill, scheme in key,
-  query order kept, rewritten requests bypass, rule headers on hits.
-- S7 in progress: `src/proxy/atr.js` and its wiring (app, admin
-  `/api/v1/atr`, settings `atr`, route `priority`/`maxConcurrent`, migrate
-  priority_sites.json) are committed, off by default. Still to do:
-  `test/atr.test.js` (reservation, queue limits, shedding order, timeout,
-  release, e2e 503 + Retry-After, settings validation, migrate), dashboard
-  controls (Rotalar priority/quota, Genel Bakis load line, global panel;
-  strings in `ui.atr`), docs/atr.md, config.example, configuration.md,
-  openapi `/api/v1/atr`, CHANGELOG. Then check CI and continue S8.
-- Open security finding (app.js): coalesced waiters whose entry does not
-  match forward without `atr.admit`; send that fallback through the same
-  admission path (503 + Retry-After, release on close).
+- S8: workers via `node:cluster` (default 1 keeps current behaviour; IPC
+  snapshots; rolling restart; one benchmark run allowed).
 
 ## Notes
 
