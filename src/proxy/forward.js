@@ -151,15 +151,19 @@ function createForwarder({ log, onUpstreamError, errorResponse, shouldReplace } 
             const limit = ctx.maxBodyBytes;
             if (limit) {
                 let seen = 0;
+                let over = false;
                 req.on('data', (chunk) => {
                     seen += chunk.length;
-                    if (seen > limit && !finished) {
+                    // Enforced even after the upstream has answered early.
+                    if (seen > limit && !over) {
+                        over = true;
                         finished = true;
+                        req.unpipe(upReq);
                         upReq.destroy();
+                        req.resume();
+                        if (res.headersSent) return res.destroy();
                         res.setHeader('Connection', 'close');
                         errorResponse(res, 413, ctx);
-                        req.unpipe(upReq);
-                        req.resume();
                     }
                 });
             }

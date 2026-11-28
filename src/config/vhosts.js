@@ -138,7 +138,9 @@ function createVhostStore({ file, log }) {
         if (!host) return { ok: false, error: 'domain' };
         const port = parsePort(value);
         if (port === null) return { ok: false, error: 'port' };
-        const options = parseOptions(rawOptions);
+        // No options given: keep the route's existing options.
+        const existing = routes.get(host);
+        const options = rawOptions === undefined && existing ? existing.options : parseOptions(rawOptions);
         if (options === null) return { ok: false, error: 'options' };
         routes.set(host, toRoute(port, options));
         return { ok: true, host };
