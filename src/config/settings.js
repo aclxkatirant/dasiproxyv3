@@ -52,6 +52,7 @@ const DEFAULTS = {
     minUserAgentLength: 5,
     maxBodyBytes: 100 * 1024 * 1024,
     maxWebSocketsPerIp: 50,
+    metricsAllowLoopback: true,
 };
 
 // ---- validators: return the cleaned value or throw a field error ----

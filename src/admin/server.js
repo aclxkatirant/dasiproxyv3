@@ -93,9 +93,12 @@ function createDashboardServer(deps) {
         return ipResolver.resolve(req).ip || 'unknown';
     }
 
-    // /metrics: from loopback, a dashboard session, or Bearer metricsToken.
+    // /metrics: a dashboard session, Bearer metricsToken, or a direct local
+    // scraper. Requests relayed by the proxy (a vhost pointing at the
+    // dashboard) arrive from loopback too, but always carry X-Forwarded-For.
     function metricsAllowed(req) {
-        if (LOOPBACK.has(canonicalIp(req.socket.remoteAddress))) return true;
+        const relayed = req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip'] || req.headers.forwarded;
+        if (!relayed && cfg().metricsAllowLoopback !== false && LOOPBACK.has(canonicalIp(req.socket.remoteAddress))) return true;
         if (auth.getSession(req)) return true;
         const token = cfg().metricsToken;
         const m = /^Bearer\s+(\S+)$/i.exec(String(req.headers.authorization || ''));

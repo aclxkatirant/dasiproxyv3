@@ -61,3 +61,13 @@ test('healthz, readyz, metrics and the metrics API', async () => {
         await up.close();
     }
 });
+
+test('/metrics through a vhost that points at the dashboard needs auth', async () => {
+    const ctx = await startApp({ vhosts: {} });
+    try {
+        const direct = await request(ctx.ports.dashboard, { path: '/metrics', headers: { 'x-forwarded-for': '203.0.113.9' } });
+        assert.equal(direct.status, 401);
+    } finally {
+        await ctx.close();
+    }
+});
