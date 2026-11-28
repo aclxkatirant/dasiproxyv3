@@ -1,0 +1,76 @@
+'use strict';
+
+// One ordered check pipeline shared by HTTP requests and WebSocket upgrades,
+// so both paths enforce exactly the same rules. Cheapest rejections first;
+// nothing here touches the disk.
+
+const { normalizeHost } = require('../config/vhosts');
+
+const ALLOWED_METHODS = new Set(['GET', 'POST', 'HEAD', 'OPTIONS']);
+const WAF_PATTERN = /(\.\.\/|\.env|union\s+select|<script>|javascript:|base64_decode|etc\/passwd)/i;
+const AI_BOT_PATTERN =
+    /(claude|searchbot|gptbot|chatgpt|anthropic|bytespider|diffbot|applebot|amazonbot|perplexity|meta-externalfetcher|meta-externalagent|oai-searchbot|bingbot|googlebot|google-cloudvertexbot|googleother|duckassistbot|petalbot|tiktokspider|ccbot)/i;
+
+const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
+
+function createPipeline(deps) {
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock } = deps;
+
+    function evaluate(req) {
+        const config = getConfig();
+        const client = ipResolver.resolve(req);
+        const ip = client.ip;
+        const ctx = { client, ip, host: null, route: undefined };
+        const done = (decision) => {
+            if (decision.action === 'reject' && onBlock) onBlock(decision, ctx, req);
+            decision.ctx = ctx;
+            return decision;
+        };
+
+        if (!ip) return done(reject(400, 'ip.invalid'));
+        const whitelisted = lists.isWhitelisted(ip);
+
+        if (!whitelisted && lists.isBlacklisted(ip)) return done(reject(403, 'blacklist'));
+
+        if (ipResolver.requireCloudflare() && !client.viaCloudflare) return done(reject(403, 'origin.notCloudflare'));
+
+        ctx.host = normalizeHost(req.headers.host);
+        // Direct access by IP or a malformed Host header never reaches a route.
+        if (!ctx.host) return done(reject(403, 'host.invalid'));
+
+        if (!whitelisted && rateLimiter.isLimited(ip) && !rateLimiter.allowPriority(ctx.host)) {
+            return done(reject(429, 'rateLimit'));
+        }
+
+        ctx.route = vhosts.get(ctx.host);
+        const routeIsDashboard = ctx.route && ctx.route.port === dashboardPort();
+        if (config.maintenanceMode && !whitelisted && !routeIsDashboard) return done(reject(503, 'maintenance.global'));
+
+        if (!ctx.route) return done(reject(404, 'host.unknown'));
+
+        let decoded;
+        try {
+            decoded = decodeURIComponent(req.url);
+        } catch {
+            return done(reject(400, 'waf.badEncoding'));
+        }
+        if (WAF_PATTERN.test(decoded)) return done(reject(403, 'waf.blocked'));
+
+        if (!ALLOWED_METHODS.has(req.method)) return done(reject(403, 'method.notAllowed'));
+
+        const ua = req.headers['user-agent'];
+        if (!ua || ua.length < 5) return done(reject(403, 'ua.missing'));
+
+        if (config.blockAIBots && AI_BOT_PATTERN.test(ua)) {
+            return done(reject(403, 'bot.ai', { textKey: 'proxy.aiBlocked' }));
+        }
+
+        if (ctx.route.maintenance) return done(reject(503, 'maintenance.route'));
+
+        return done({ action: 'proxy' });
+    }
+
+    return { evaluate };
+}
+
+module.exports = { createPipeline, ALLOWED_METHODS };

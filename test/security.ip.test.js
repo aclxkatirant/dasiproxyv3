@@ -146,6 +146,6 @@ describe('proxy integration', () => {
             req.on('error', () => resolve('closed'));
             req.end();
         });
-        assert.equal(result, 'closed');
+        assert.equal(result, 403);
     });
 });

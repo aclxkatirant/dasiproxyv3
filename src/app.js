@@ -13,22 +13,26 @@ const crypto = require('crypto');
 const httpProxy = require('http-proxy');
 const { createLogger } = require('./logging/logger');
 const { createIpResolver, canonicalIp } = require('./security/ip');
+const { createVhostStore } = require('./config/vhosts');
+const { createPipeline } = require('./proxy/pipeline');
+const { createDebouncedWriter, writeJsonAtomic } = require('./util/atomic-write');
+const { t } = require('./i18n');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const ERROR_CODES = [400, 401, 403, 404, 429, 500, 502, 503, 504, 505];
+const MAX_FINGERPRINT_PART = 512;
 
 function readJson(file, fallback) {
     try {
         if (!fs.existsSync(file)) {
             fs.writeFileSync(file, JSON.stringify(fallback, null, 4));
-            return fallback;
+            return { value: fallback };
         }
-        return JSON.parse(fs.readFileSync(file, 'utf8'));
+        return { value: JSON.parse(fs.readFileSync(file, 'utf8')) };
     } catch (e) {
-        return { __error: e, value: fallback };
+        return { error: e, value: fallback };
     }
 }
-
 
 function createApp(options = {}) {
     const dataDir = options.dataDir || ROOT_DIR;
@@ -36,12 +40,14 @@ function createApp(options = {}) {
     const log = options.logger || createLogger({ silent: Boolean(options.silent) });
     const timers = [];
     const watchers = [];
+    const writers = [];
+    let dashboardPort = 8081;
 
     const configPath = path.join(dataDir, 'config.json');
     let config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
     function persistConfig() {
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 4));
+        writeJsonAtomic(configPath, config);
     }
 
     const ipResolver = createIpResolver({ getSettings: () => config, dataDir, log, fetcher: options.fetcher });
@@ -81,10 +87,9 @@ function createApp(options = {}) {
     if (!fs.existsSync(logsDir)) fs.mkdirSync(logsDir);
 
     function logRequest(ip, method, host, url, sessionId) {
-        const date = new Date();
-        const ymd = date.toISOString().split('T')[0];
-        const time = date.toISOString().split('T')[1].split('.')[0];
-        const logLine = `[${ymd} ${time}] [SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}\n`;
+        const iso = new Date().toISOString();
+        const ymd = iso.slice(0, 10);
+        const logLine = `[${ymd} ${iso.slice(11, 19)}] [SESSION: ${sessionId}] IP: ${ip} | METHOD: ${method} | URL: ${host}${url}\n`;
         fs.appendFile(path.join(logsDir, `access-${ymd}.log`), logLine, (err) => {
             if (err) log.error('[LOG ERROR]', err.message);
         });
@@ -94,25 +99,17 @@ function createApp(options = {}) {
     const errorPagesDir = path.join(assetsDir, 'staticPages');
     for (const code of ERROR_CODES) {
         let content = null;
-        for (const candidate of [path.join(errorPagesDir, `${code}.html`), path.join(assetsDir, `${code}.html`)]) {
-            try {
-                content = fs.readFileSync(candidate, 'utf8');
-                break;
-            } catch {
-                // try next candidate
-            }
+        try {
+            content = fs.readFileSync(path.join(errorPagesDir, `${code}.html`), 'utf8');
+        } catch {
+            // page missing: plain fallback below
         }
-        staticPagesCache[code] = content || `Error ${code} / Hatali sayfa dosyasi bulunamadi.`;
+        staticPagesCache[code] = content || `Error ${code}`;
     }
-
-    const supportedErrorCodes = new Set(ERROR_CODES.map(String));
-    const errorPages = new Proxy(staticPagesCache, {
-        get(target, prop) {
-            if (!supportedErrorCodes.has(String(prop))) return undefined;
-            if (config.preferDefaultStaticPages === false) return undefined;
-            return target[prop] || `Error ${prop}`;
-        },
-    });
+    function errorPage(code) {
+        if (config.preferDefaultStaticPages === false) return undefined;
+        return staticPagesCache[code];
+    }
 
     const proxy = httpProxy.createProxyServer({
         proxyTimeout: 30000,
@@ -124,7 +121,7 @@ function createApp(options = {}) {
 
     const discordAlertCooldown = new Map();
     function notifyDiscordWebhook(domain, errMessage) {
-        if (!config.discordWebhook || !config.discordWebhook.startsWith('http')) return;
+        if (!config.discordWebhook || !config.discordWebhook.startsWith('https://')) return;
         const now = Date.now();
         const lastAlert = discordAlertCooldown.get(domain) || 0;
         if (now - lastAlert < 5 * 60 * 1000) return;
@@ -134,51 +131,74 @@ function createApp(options = {}) {
             content: '@here',
             embeds: [
                 {
-                    title: 'dasiiProxy Uyarı',
+                    title: t('notify.alertTitle'),
                     color: 0xff0000,
                     fields: [
-                        { name: 'Domain', value: `\`${domain}\``, inline: true },
-                        { name: 'Zaman', value: `\`${new Date().toLocaleString('tr-TR')}\``, inline: true },
-                        { name: 'Hata', value: `\`${errMessage}\``, inline: false },
+                        { name: t('notify.domain'), value: `\`${domain}\``, inline: true },
+                        { name: t('notify.time'), value: `\`${new Date().toLocaleString('tr-TR')}\``, inline: true },
+                        { name: t('notify.error'), value: `\`${errMessage}\``, inline: false },
                     ],
-                    footer: { text: 'dasiiproxy v2 - otomatik uyarı sistemi' },
+                    footer: { text: t('notify.footer') },
                 },
             ],
         };
-        const client = config.discordWebhook.startsWith('https') ? https : http;
-        const webhookReq = client.request(config.discordWebhook, {
+        const webhookReq = https.request(config.discordWebhook, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
         });
         webhookReq.on('error', (e) => log.error('[DISCORD WEBHOOK ERROR]', e.message));
-        webhookReq.write(JSON.stringify(embed));
-        webhookReq.end();
+        webhookReq.end(JSON.stringify(embed));
     }
 
     proxy.on('error', (err, req, res) => {
-        const rawHost = req.headers.host || '';
-        const host = rawHost.split(':')[0] || 'Bilinmeyen Domain';
-        log.error('[PROXY ERROR]', err.message);
-        notifyDiscordWebhook(host, err.message);
-        if (!res.headersSent) {
-            res.writeHead(503, {
-                'Content-Type': 'text/html; charset=utf-8',
-                'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-            });
+        const host = (req.headers.host || '').split(':')[0] || '-';
+        log.error('[PROXY ERROR]', host, err.message);
+        notifyDiscordWebhook(host, err.code || 'upstream error');
+        // For WebSocket upgrades `res` is the client socket, not a response.
+        if (typeof res.writeHead !== 'function') {
+            if (!res.destroyed) res.destroy();
+            return;
         }
-        res.end(errorPages[502] || `502 Bad Gateway - Vhost Offline (${err.message})`);
+        if (!res.headersSent) {
+            res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+        }
+        res.end(errorPage(502) || 'Bad Gateway');
     });
 
     proxy.on('proxyRes', (proxyRes, req, res) => {
-        if (errorPages[proxyRes.statusCode]) {
-            res.writeHead(proxyRes.statusCode, { 'Content-Type': 'text/html; charset=utf-8' });
-            return res.end(errorPages[proxyRes.statusCode]);
+        const page = errorPage(proxyRes.statusCode);
+        if (page) {
+            proxyRes.resume(); // drain the upstream body so the socket is freed
+            res.writeHead(proxyRes.statusCode, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            return res.end(page);
         }
         res.writeHead(proxyRes.statusCode, proxyRes.headers);
         proxyRes.pipe(res);
     });
 
-    // Rate limit
+    // ---- Lists ----
+    const blacklistPath = path.join(dataDir, 'blacklist.json');
+    let blacklist = new Set();
+    const blacklistWriter = createDebouncedWriter(blacklistPath, () => JSON.stringify(Array.from(blacklist), null, 4), {
+        delayMs: 200,
+        onError: (e) => log.error('[BLACKLIST ERROR] save failed:', e.message),
+    });
+    writers.push(blacklistWriter);
+    function loadBlacklist() {
+        const { value, error } = readJson(blacklistPath, []);
+        if (error) {
+            log.error('[BLACKLIST ERROR] blacklist.json could not be read:', error.message);
+            return;
+        }
+        blacklist = new Set(sanitizeIpList(value));
+        log.info('[BLACKLIST] loaded', blacklist.size, 'IP(s)');
+    }
+    const saveBlacklist = () => blacklistWriter.schedule();
+    loadBlacklist();
+
+    const lists = { isWhitelisted, isBlacklisted: (ip) => blacklist.has(ip) };
+
+    // ---- Rate limit (v2 behaviour; reworked in Phase 1) ----
     const rateLimit = new Map();
     const LIMIT = 120;
     const WINDOW = 60 * 1000;
@@ -190,90 +210,48 @@ function createApp(options = {}) {
             }
         }, 30000)
     );
-
-    const vhostsPath = path.join(dataDir, 'vhosts.json');
-    let vhosts = {};
-    const blacklistPath = path.join(dataDir, 'blacklist.json');
-    let blacklist = new Set();
-
     const dashboardExemptIPs = new Set();
-    function isRateLimited(ip) {
-        if (isWhitelisted(ip)) return false;
-        if (dashboardExemptIPs.has(ip)) return false;
-        if (blacklist.has(ip)) return true;
-        if (rateLimit.size > 10000) rateLimit.clear();
 
-        const record = rateLimit.get(ip);
-        if (!record) {
-            rateLimit.set(ip, { count: 1, time: Date.now() });
-            return false;
-        }
-        record.count++;
-        if (record.count > LIMIT * 5) {
-            if (!blacklist.has(ip)) {
-                blacklist.add(ip);
-                saveBlacklist();
-                log.info('[AUTO BAN] Aşırı spam algılandı, IP kara listeye alındı:', ip);
-            }
-            return true;
-        }
-        return record.count > LIMIT;
-    }
-
-    function loadBlacklist() {
-        const data = readJson(blacklistPath, []);
-        if (data && data.__error) {
-            log.error('[BLACKLIST ERROR] blacklist.json okunamadı veya hatalı:', data.__error.message);
-            return;
-        }
-        blacklist = new Set(sanitizeIpList(data));
-        log.info('[BLACKLIST] Liste yüklendi. Yasaklı IP sayısı:', blacklist.size);
-    }
-    function saveBlacklist() {
-        try {
-            fs.writeFileSync(blacklistPath, JSON.stringify(Array.from(blacklist), null, 4));
-        } catch (e) {
-            log.error('[BLACKLIST ERROR] Kaydedilemedi:', e.message);
-        }
-    }
-
-    function loadVhosts() {
-        try {
-            vhosts = JSON.parse(fs.readFileSync(vhostsPath, 'utf8'));
-            log.info('[dasiHotProxy] Domain listesi yüklendi. Aktif domain sayısı:', Object.keys(vhosts).length);
-        } catch (e) {
-            log.error('[dasiHP ERROR] vhosts.json okunamadı veya JSON hatalı:', e.message);
-        }
-    }
-    function saveVhosts() {
-        fs.writeFileSync(vhostsPath, JSON.stringify(vhosts, null, 4));
-    }
-
-    loadVhosts();
-    loadBlacklist();
-
-    // dasii Adaptive Traffic Router (ATR): visit stats and priority sites.
-    const statsPath = path.join(dataDir, 'visit_stats.json');
-    const priorityPath = path.join(dataDir, 'priority_sites.json');
-    let visitStats = {};
-    let topSites = new Set();
-    {
-        const s = readJson(statsPath, {});
-        visitStats = s && s.__error ? {} : s || {};
-        const p = readJson(priorityPath, []);
-        topSites = new Set(p && p.__error ? [] : p || []);
-    }
+    // ---- dasii Adaptive Traffic Router (ATR): visit stats and priority sites ----
+    let visitStats = readJson(path.join(dataDir, 'visit_stats.json'), {}).value || {};
+    const topSites = new Set(readJson(path.join(dataDir, 'priority_sites.json'), []).value || []);
     function recordVisit(host) {
-        if (!host) return;
         visitStats[host] = (visitStats[host] || 0) + 1;
     }
+
+    const rateLimiter = {
+        isLimited(ip) {
+            if (dashboardExemptIPs.has(ip)) return false;
+            if (rateLimit.size > 10000) rateLimit.clear();
+            const record = rateLimit.get(ip);
+            if (!record) {
+                rateLimit.set(ip, { count: 1, time: Date.now() });
+                return false;
+            }
+            record.count++;
+            if (record.count > LIMIT * 5 && !blacklist.has(ip)) {
+                blacklist.add(ip);
+                saveBlacklist();
+                log.warn('[AUTO BAN]', ip);
+            }
+            return record.count > LIMIT;
+        },
+        allowPriority(host) {
+            return Boolean(config.enablePriorityByTraffic && options.isHighTraffic && topSites.has(host));
+        },
+    };
+
+    // ---- Vhosts ----
+    const vhostsPath = path.join(dataDir, 'vhosts.json');
+    const vhosts = createVhostStore({ file: vhostsPath, log });
+    vhosts.load();
 
     function reloadConfigFromDisk() {
         try {
             config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
             applyConfigDefaults();
             loadWhitelist();
-            log.info('[CONFIG] config.json değişikliği yüklendi.');
+            log.info('[CONFIG] config.json reloaded');
         } catch (e) {
             log.error('[CONFIG ERROR]', e.message);
         }
@@ -291,47 +269,39 @@ function createApp(options = {}) {
                 log.error('[WATCH ERROR]', file, e.message);
             }
         };
-        watch(vhostsPath, loadVhosts);
+        watch(vhostsPath, () => vhosts.load());
         watch(blacklistPath, loadBlacklist);
         watch(configPath, reloadConfigFromDisk);
     }
 
+    // ---- dpsession: fingerprint -> session UUID ----
     const dpSessionsPath = path.join(dataDir, 'dpsessions.json');
     let dpSessions = new Map();
     {
-        const d = readJson(dpSessionsPath, {});
-        if (d && d.__error) log.error('[dpSession ERROR] dpsessions.json okunamadı:', d.__error.message);
-        else dpSessions = new Map(Object.entries(d));
-        log.info('[dpSession] Session listesi yüklendi. Kayıtlı session sayısı:', dpSessions.size);
+        const { value, error } = readJson(dpSessionsPath, {});
+        if (error) log.error('[dpSession ERROR] dpsessions.json could not be read:', error.message);
+        else dpSessions = new Map(Object.entries(value || {}));
+        log.info('[dpSession] loaded', dpSessions.size, 'session(s)');
     }
-    function saveDpSessions() {
-        try {
-            fs.writeFileSync(dpSessionsPath, JSON.stringify(Object.fromEntries(dpSessions), null, 4));
-        } catch (e) {
-            log.error('[dpSession ERROR] Kaydedilemedi:', e.message);
-        }
-    }
+    const sessionsWriter = createDebouncedWriter(dpSessionsPath, () => JSON.stringify(Object.fromEntries(dpSessions)), {
+        delayMs: 2000,
+        onError: (e) => log.error('[dpSession ERROR] save failed:', e.message),
+    });
+    writers.push(sessionsWriter);
     function getDpSession(ip, req) {
-        const ua = req.headers['user-agent'] || 'unknown';
-        const acceptLang = req.headers['accept-language'] || 'unknown';
+        const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
+        const acceptLang = String(req.headers['accept-language'] || 'unknown').slice(0, 128);
         const fingerprint = `${ip}|${ua}|${acceptLang}`;
-        if (dpSessions.size > 50000) {
-            dpSessions.clear();
-            saveDpSessions();
-        }
-        if (dpSessions.has(fingerprint)) return dpSessions.get(fingerprint);
+        const existing = dpSessions.get(fingerprint);
+        if (existing) return existing;
+        if (dpSessions.size >= 50000) dpSessions.clear();
         const sessionId = crypto.randomUUID();
         dpSessions.set(fingerprint, sessionId);
-        saveDpSessions();
+        sessionsWriter.schedule();
         return sessionId;
     }
 
     const stats = { totalRequests: 0, aiBotBlocks: 0, totalResponseTime: 0, completedRequests: 0 };
-
-    function sendPage(res, code, contentType = 'text/html; charset=utf-8') {
-        res.writeHead(code, { 'Content-Type': contentType });
-        return res.end(errorPages[code]);
-    }
 
     function handleDpSessionApi(req, res, host) {
         const urlParams = new URL(req.url, `http://${host}`).searchParams;
@@ -341,12 +311,12 @@ function createApp(options = {}) {
 
         if (auth !== config.dpSessionApiKey) {
             res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-            return res.end('Geçersiz Yetki Kodu (Auth Mismatch)');
+            return res.end(t('dpsession.authMismatch'));
         }
         const target = banUUID || unbanUUID;
         if (!target) {
             res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
-            return res.end('Geçersiz İstek (Parametre Eksik)');
+            return res.end(t('dpsession.missingParam'));
         }
         const changed = [];
         for (const [fingerprint, sid] of dpSessions.entries()) {
@@ -362,11 +332,37 @@ function createApp(options = {}) {
         }
         if (changed.length > 0) saveBlacklist();
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-        return res.end(
-            banUUID
-                ? `Session [ ${banUUID} ] BANLANDI. Yasaklanan IP'ler: ${changed.join(', ')}`
-                : `Session [ ${unbanUUID} ] BAN KALDIRILDI. Izin acilan IP'ler: ${changed.join(', ')}`
-        );
+        return res.end(t(banUUID ? 'dpsession.banned' : 'dpsession.unbanned', { sid: target, ips: changed.join(', ') }));
+    }
+
+    // ---- Proxy server ----
+    const pipeline = createPipeline({
+        ipResolver,
+        lists,
+        vhosts,
+        rateLimiter,
+        getConfig: () => config,
+        dashboardPort: () => dashboardPort,
+        onBlock(decision, ctx) {
+            if (decision.reason === 'bot.ai') stats.aiBotBlocks++;
+            if (decision.reason !== 'host.unknown') log.warn('[BLOCK]', decision.reason, ctx.ip, ctx.host || '-');
+        },
+    });
+
+    function sendRejection(res, decision) {
+        const headers = { 'Cache-Control': 'no-store' };
+        if (decision.status === 429) headers['Retry-After'] = '60';
+        if (decision.status === 503) headers['Retry-After'] = '300';
+        if (decision.textKey) {
+            res.writeHead(decision.status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
+            return res.end(t(decision.textKey));
+        }
+        res.writeHead(decision.status, { ...headers, 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(errorPage(decision.status) || http.STATUS_CODES[decision.status]);
+    }
+
+    function isDpSessionApi(req, host) {
+        return config.enableDpSessionApi && host && host === config.dpSessionApiDomain && req.url.startsWith('/dpsession/api/');
     }
 
     const proxyServer = http.createServer((req, res) => {
@@ -377,99 +373,45 @@ function createApp(options = {}) {
             stats.totalResponseTime += Date.now() - reqStartTime;
         });
 
-        const rawHost = req.headers.host || '';
-        const host = rawHost.split(':')[0];
-        const targetPort = vhosts[host];
-        const client = ipResolver.resolve(req);
-        const realIP = client.ip;
-        const dpSessionId = getDpSession(realIP, req);
+        const decision = pipeline.evaluate(req);
+        const { ip, host, route } = decision.ctx;
+
+        // The dpsession API lives on its own domain, which need not be a vhost.
+        if (decision.reason === 'host.unknown' && isDpSessionApi(req, host)) return handleDpSessionApi(req, res, host);
+        if (decision.action === 'reject') return sendRejection(res, decision);
+        if (isDpSessionApi(req, host)) return handleDpSessionApi(req, res, host);
+
         recordVisit(host);
-
-        if (config.enableDpSessionApi && host === config.dpSessionApiDomain && req.url.startsWith('/dpsession/api/')) {
-            return handleDpSessionApi(req, res, host);
-        }
-
-        if (enableAccessLogs) logRequest(realIP, req.method, host, req.url, dpSessionId);
-
-        if (config.maintenanceMode && !isWhitelisted(realIP) && targetPort !== '8081') return sendPage(res, 503);
-
-        if (blacklist.has(realIP) && !isWhitelisted(realIP)) {
-            log.warn('[dasiproxy BL] HTTP İstemi reddedildi:', realIP);
-            return sendPage(res, 403);
-        }
-
-        // Only traffic whose TCP peer is Cloudflare (or a trusted proxy that
-        // forwarded CF-Connecting-IP) passes; a cf-ray header alone proves nothing.
-        if (ipResolver.requireCloudflare() && !client.viaCloudflare) return sendPage(res, 403);
-
-        if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return sendPage(res, 403);
-
-        try {
-            const urlDecoded = decodeURIComponent(req.url).toLowerCase();
-            const wafPatterns = /(\.\.\/|\.env|union\s+select|<script>|javascript:|base64_decode|etc\/passwd)/i;
-            if (wafPatterns.test(urlDecoded)) {
-                log.warn('[WAF BLOCKED]', realIP, req.url);
-                return sendPage(res, 403);
-            }
-        } catch {
-            return sendPage(res, 400);
-        }
-
-        if (isRateLimited(realIP)) {
-            const hostIsTop = topSites.has(host);
-            if (!(config.enablePriorityByTraffic && options.isHighTraffic && hostIsTop)) {
-                log.warn('[RATE LIMIT]', realIP);
-                return sendPage(res, 429);
-            }
-            log.info('[PRIORITY ALLOW]', host, realIP);
-        }
-
-        if (!['GET', 'POST', 'HEAD', 'OPTIONS'].includes(req.method)) return sendPage(res, 403);
-
-        const ua = req.headers['user-agent'];
-        if (!ua || ua.length < 5) return sendPage(res, 403);
-
-        if (config.blockAIBots) {
-            const aiPattern =
-                /(claude|searchbot|gptbot|chatgpt|anthropic|bytespider|diffbot|applebot|amazonbot|perplexity|meta-externalfetcher|meta-externalagent|oai-searchbot|bingbot|googlebot|google-cloudvertexbot|googleother|duckassistbot|petalbot|tiktokspider|ccbot)/i;
-            if (aiPattern.test(ua)) {
-                stats.aiBotBlocks++;
-                log.warn('[AI BOT BLOCKED] İstek reddedildi:', realIP, ua);
-                res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
-                return res.end(
-                    "Bu sitede dasiiproxy ile AI erişimi engellenmiş, dasiiproxy'i sende denemek istiyorsan proxy.dasii.live adresini ziyaret et!"
-                );
-            }
-        }
+        const dpSessionId = getDpSession(ip, req);
+        if (enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
 
         res.setHeader('X-Frame-Options', 'DENY');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         res.setHeader('Referrer-Policy', 'no-referrer');
         res.setHeader('Permissions-Policy', 'geolocation=(), camera=()');
-
-        if (targetPort === 'maintenance') return sendPage(res, 503);
-        if (targetPort) return proxy.web(req, res, { target: `http://127.0.0.1:${targetPort}` });
-        return sendPage(res, 404);
+        proxy.web(req, res, { target: route.target });
     });
 
     proxyServer.keepAliveTimeout = 75000;
     proxyServer.headersTimeout = 80000;
 
+    // Upgraded (WebSocket) sockets are not covered by closeAllConnections(),
+    // so track every client socket to be able to shut down cleanly.
+    const clientSockets = new Set();
+    proxyServer.on('connection', (socket) => {
+        clientSockets.add(socket);
+        socket.on('close', () => clientSockets.delete(socket));
+    });
+
     proxyServer.on('upgrade', (req, socket, head) => {
-        const client = ipResolver.resolve(req);
-        const realIP = client.ip;
-        if (ipResolver.requireCloudflare() && !client.viaCloudflare) return socket.destroy();
-        if (!isWhitelisted(realIP) && blacklist.has(realIP)) {
-            log.warn('[BLACKLIST BLOCKED] WS İsteği reddedildi:', realIP);
-            return socket.destroy();
+        socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
+        const decision = pipeline.evaluate(req);
+        if (decision.action === 'reject') {
+            const status = decision.status;
+            socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+            return;
         }
-        if (config.maintenanceMode && !isWhitelisted(realIP)) return socket.destroy();
-        const host = (req.headers.host || '').split(':')[0];
-        const targetPort = vhosts[host];
-        if (targetPort && targetPort !== 'maintenance') {
-            return proxy.ws(req, socket, head, { target: `http://127.0.0.1:${targetPort}` });
-        }
-        socket.destroy();
+        proxy.ws(req, socket, head, { target: decision.ctx.route.target });
     });
 
     // ---- Dashboard ----
@@ -487,7 +429,7 @@ function createApp(options = {}) {
     }
 
     function todayLogFile() {
-        return path.join(logsDir, `access-${new Date().toISOString().split('T')[0]}.log`);
+        return path.join(logsDir, `access-${new Date().toISOString().slice(0, 10)}.log`);
     }
 
     function createCloudflareRecord(domain) {
@@ -503,7 +445,7 @@ function createApp(options = {}) {
             {
                 method: 'POST',
                 hostname: 'api.cloudflare.com',
-                path: `/client/v4/zones/${config.cfZoneId}/dns_records`,
+                path: `/client/v4/zones/${encodeURIComponent(config.cfZoneId)}/dns_records`,
                 headers: {
                     'Content-Type': 'application/json',
                     Authorization: `Bearer ${config.cfApiToken}`,
@@ -515,16 +457,15 @@ function createApp(options = {}) {
                 cfRes.on('data', (chunk) => (cfBody += chunk));
                 cfRes.on('end', () => {
                     if (cfRes.statusCode === 200 || cfRes.statusCode === 201) {
-                        log.info(`[CLOUDFLARE] Başarıyla DNS kaydı oluşturuldu: ${domain}`);
+                        log.info('[CLOUDFLARE] DNS record created:', domain);
                     } else {
-                        log.error(`[CLOUDFLARE HATA] ${cfRes.statusCode} - ${cfBody}`);
+                        log.error('[CLOUDFLARE ERROR]', cfRes.statusCode, cfBody.slice(0, 500));
                     }
                 });
             }
         );
-        cfReq.on('error', (err) => log.error('[CLOUDFLARE HATA] API isteği başarısız:', err.message));
-        cfReq.write(cfData);
-        cfReq.end();
+        cfReq.on('error', (err) => log.error('[CLOUDFLARE ERROR] request failed:', err.message));
+        cfReq.end(cfData);
     }
 
     const dashboardServer = http.createServer((req, res) => {
@@ -616,7 +557,7 @@ function createApp(options = {}) {
         if ((req.url === '/api/whitelist/add' || req.url === '/api/whitelist/delete') && req.method === 'POST') {
             return parseBody((data) => {
                 const ip = canonicalIp(data.ip);
-                if (!ip) return json(400, { error: 'IP required' });
+                if (!ip) return json(400, { error: t('errors.ipInvalid', { ip: String(data.ip ?? '') }) });
                 if (req.url.endsWith('/add')) whitelist.add(ip);
                 else whitelist.delete(ip);
                 saveWhitelist();
@@ -624,22 +565,26 @@ function createApp(options = {}) {
             });
         }
         if (req.url === '/api/blacklist' && req.method === 'GET') return json(200, Array.from(blacklist));
-        if (req.url === '/api/vhosts' && req.method === 'GET') return json(200, vhosts);
+        if (req.url === '/api/vhosts' && req.method === 'GET') return json(200, vhosts.toJSON());
         if (req.url === '/api/vhosts/add' && req.method === 'POST') {
             return parseBody((data) => {
-                if (!(data.domain && data.port)) return json(400, { error: 'Domain and port required' });
-                vhosts[data.domain] = data.port.toString();
-                saveVhosts();
-                json(200, { success: true, vhosts });
-                createCloudflareRecord(data.domain);
+                if (!(data.domain && data.port !== undefined)) return json(400, { error: t('errors.domainRequired') });
+                const result = vhosts.set(data.domain, data.port);
+                if (!result.ok) {
+                    const error =
+                        result.error === 'port' ? t('errors.portInvalid') : t('errors.domainInvalid', { domain: String(data.domain) });
+                    return json(400, { error });
+                }
+                vhosts.save();
+                json(200, { success: true, vhosts: vhosts.toJSON() });
+                createCloudflareRecord(result.host);
             });
         }
         if (req.url === '/api/vhosts/delete' && req.method === 'POST') {
             return parseBody((data) => {
-                if (!(data.domain && vhosts[data.domain])) return json(404, { error: 'Domain not found' });
-                delete vhosts[data.domain];
-                saveVhosts();
-                json(200, { success: true, vhosts });
+                if (!vhosts.remove(data.domain)) return json(404, { error: t('errors.domainNotFound') });
+                vhosts.save();
+                json(200, { success: true, vhosts: vhosts.toJSON() });
             });
         }
         if (req.url === '/api/logs' && req.method === 'GET') return json(200, log.recent());
@@ -685,7 +630,7 @@ function createApp(options = {}) {
         if ((req.url === '/api/sessions/ban' || req.url === '/api/sessions/unban') && req.method === 'POST') {
             return parseBody((data) => {
                 const ip = canonicalIp(data.ip);
-                if (!ip) return json(400, { error: 'IP required' });
+                if (!ip) return json(400, { error: t('errors.ipInvalid', { ip: String(data.ip ?? '') }) });
                 if (req.url.endsWith('/ban')) blacklist.add(ip);
                 else blacklist.delete(ip);
                 saveBlacklist();
@@ -694,8 +639,8 @@ function createApp(options = {}) {
         }
         return fs.readFile(path.join(assetsDir, 'dashboard.html'), 'utf8', (err, content) => {
             if (err) {
-                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-                return res.end('<h1>Dashboard (dashboard.html not found)</h1>');
+                res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+                return res.end('dashboard.html not found');
             }
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
             res.end(content);
@@ -709,14 +654,15 @@ function createApp(options = {}) {
                 let ip = '';
                 res.on('data', (d) => (ip += d));
                 res.on('end', () => {
-                    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(ip.trim())) {
-                        config.serverPublicIp = ip.trim();
+                    const clean = canonicalIp(ip.trim());
+                    if (clean && !clean.includes(':')) {
+                        config.serverPublicIp = clean;
                         persistConfig();
-                        log.info('[AUTO-IP] Sunucu Public IP Adresi Algılandı: ' + config.serverPublicIp);
+                        log.info('[AUTO-IP] public IP detected:', clean);
                     }
                 });
             })
-            .on('error', (e) => log.error('[AUTO-IP HATA]', e.message));
+            .on('error', (e) => log.error('[AUTO-IP ERROR]', e.message));
     }
 
     function listen(server, port, host) {
@@ -732,36 +678,40 @@ function createApp(options = {}) {
     async function start({
         proxyPort = 80,
         proxyHost = '0.0.0.0',
-        dashboardPort = 8081,
+        dashboardPort: dPort = 8081,
         dashboardHost = '0.0.0.0',
     } = {}) {
         startWatchers();
         if (options.detectPublicIp !== false) detectPublicIp();
         if (options.refreshCloudflareRanges !== false && config.cloudflareIpRefresh !== false) {
             ipResolver.refresh();
-            const t = setInterval(() => ipResolver.refresh(), 24 * 60 * 60 * 1000);
-            t.unref();
-            timers.push(t);
+            const timer = setInterval(() => ipResolver.refresh(), 24 * 60 * 60 * 1000);
+            timer.unref();
+            timers.push(timer);
         }
         const ports = {
             proxy: await listen(proxyServer, proxyPort, proxyHost),
-            dashboard: await listen(dashboardServer, dashboardPort, dashboardHost),
+            dashboard: await listen(dashboardServer, dPort, dashboardHost),
         };
+        dashboardPort = ports.dashboard;
         log.info('[START] dasiiproxy proxy:', ports.proxy, 'dashboard:', ports.dashboard);
         return ports;
     }
 
     async function close() {
-        for (const t of timers) clearInterval(t);
+        for (const timer of timers) clearInterval(timer);
         for (const w of watchers) w.close();
         proxy.close();
         const stop = (s) =>
             new Promise((resolve) => {
                 if (!s.listening) return resolve();
                 s.close(() => resolve());
-                if (s.closeAllConnections) s.closeAllConnections();
+                s.closeAllConnections();
             });
-        await Promise.all([stop(proxyServer), stop(dashboardServer)]);
+        const stopped = Promise.all([stop(proxyServer), stop(dashboardServer)]);
+        for (const socket of clientSockets) socket.destroy();
+        await stopped;
+        await Promise.all(writers.map((w) => w.flush()));
     }
 
     return { proxyServer, dashboardServer, start, close, log, ipResolver, getConfig: () => config };
