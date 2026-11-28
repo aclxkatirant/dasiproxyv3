@@ -14,7 +14,8 @@ const { normalizeTarget } = require('../security/bans');
 const { safeEqual } = require('../sessions/api');
 const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
 const { ValidationError, SECRET_KEYS } = require('../config/settings');
-const { scopeFor } = require('./tokens');
+const { scopeFor, scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
+const { redactUrl } = require('../integrations/webhooks');
 const ascode = require('../config/ascode');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
@@ -388,11 +389,11 @@ function createDashboardServer(deps) {
             return h;
         },
 
-        'GET /api/config': () => settings.publicView(),
+        'GET /api/config': ({ token }) => (token && !token.scopes.includes('admin') ? redactSettings(settings.publicView()) : settings.publicView()),
         'POST /api/config': async ({ req, token }) => {
             const body = await readBody(req);
-            // Secrets only with a dashboard session or an admin token.
-            if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+            // Secrets and sensitive settings only with a session or an admin token.
+            if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k) || ADMIN_SETTINGS.has(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
             const changed = settings.update(body);
             log.info('[CONFIG] updated via dashboard:', changed.join(', '));
             return { success: true, config: settings.publicView() };
@@ -610,13 +611,17 @@ function createDashboardServer(deps) {
         'GET /api/v1/cache': () => deps.microcache.stats(),
         'GET /api/v1/atr': () => deps.atr.status(),
         // Config as code (src/config/ascode.js).
-        'GET /api/v1/config/export': () => ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore }),
+        'GET /api/v1/config/export': ({ token }) => {
+            const doc = ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore });
+            return token && !token.scopes.includes('admin') ? { ...doc, settings: redactSettings(doc.settings) } : doc;
+        },
         'POST /api/v1/config/validate': async ({ req }) => {
             const { errors, ok } = ascode.validateDoc((await readBody(req)).doc, { ruleStore: deps.ruleStore });
             return { ok, errors };
         },
-        'POST /api/v1/config/apply': async ({ req }) => {
+        'POST /api/v1/config/apply': async ({ req, token }) => {
             const body = await readBody(req);
+            if (token) for (const sc of scopesForDoc(body.doc)) if (!deps.tokens.allows(token, sc)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
             const check = ascode.validateDoc(body.doc, { ruleStore: deps.ruleStore });
             if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
             const changes = ascode.diffDoc(ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore }), check.clean);
@@ -921,6 +926,15 @@ function createDashboardServer(deps) {
         const total = scored.reduce((a, x) => a + x.weight, 0);
         const got = scored.filter((x) => x.ok).reduce((a, x) => a + x.weight, 0);
         return { score: total ? Math.round((got / total) * 100) : 0, checks };
+    }
+
+    // Webhook and channel URLs can hold secrets in their path: tokens without
+    // admin see only the origin.
+    function redactSettings(s) {
+        const out = { ...s };
+        if (Array.isArray(out.webhooks)) out.webhooks = out.webhooks.map((h) => ({ ...h, url: redactUrl(h.url) }));
+        if (out.notifications && Array.isArray(out.notifications.channels)) out.notifications = { ...out.notifications, channels: out.notifications.channels.map((c) => (c.url ? { ...c, url: redactUrl(c.url) } : c)) };
+        return out;
     }
 
     function originAllowed(req) {

@@ -18,6 +18,12 @@ const { startApp, startUpstream, request, cfHeaders, admin, makeDataDir } = requ
 const quiet = { info() {}, warn() {}, error() {} };
 const bearer = (ctx, token, method, p, body) => request(ctx.ports.dashboard, { method, path: p, headers: { authorization: `Bearer ${token}` }, body });
 
+test('safe lookup: internal addresses are refused for outbound webhooks', () => {
+    const { isPublicAddress } = require('../src/util/safe-lookup');
+    for (const a of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '::1', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1']) assert.equal(isPublicAddress(a), false, a);
+    for (const a of ['93.184.216.34', '2606:4700::6810:84e5', '8.8.8.8']) assert.equal(isPublicAddress(a), true, a);
+});
+
 test('scopeFor: reads, writes by area, admin fallback, never-by-token endpoints', () => {
     assert.equal(scopeFor('GET /api/bans'), 'read');
     assert.equal(scopeFor('POST /api/bans/add'), 'bans:write');
@@ -68,6 +74,18 @@ test('API tokens: scopes enforced, no CSRF needed, secrets need admin, tokens ca
         assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { cfApiToken: 'stolen' })).status, 403);
         assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { enableAccessLogs: true })).status, 200);
         assert.equal((await bearer(ctx, 'dsp_000000000000_' + 'a'.repeat(43), 'GET', '/api/bans')).status, 401);
+        // Sensitive settings need admin; webhook URLs are redacted for non-admin tokens.
+        assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { webhooks: [{ id: 'x', url: 'https://evil.example.com/' }] })).status, 403);
+        assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { ipWhitelist: ['0.0.0.0/0'] })).status, 403);
+        await admin(ctx, 'POST', '/api/config', { webhooks: [{ id: 'siem', url: 'https://siem.example.com/hooks/SECRETPATH' }] });
+        const seen = JSON.stringify((await bearer(ctx, tok, 'GET', '/api/config')).json) + JSON.stringify((await bearer(ctx, tok, 'GET', '/api/v1/config/export')).json) + JSON.stringify((await bearer(ctx, tok, 'GET', '/api/v1/webhooks')).json);
+        assert.equal(seen.includes('SECRETPATH'), false);
+        assert.ok(seen.includes('https://siem.example.com'));
+        // Config apply with routes needs routes:write as well.
+        const doc = (await bearer(ctx, tok, 'GET', '/api/v1/config/export')).json;
+        assert.equal((await bearer(ctx, tok, 'POST', '/api/v1/config/apply', { doc: { dasiiproxy: 'config', version: 1, vhosts: {} }, dryRun: true })).status, 403);
+        assert.equal((await bearer(ctx, tok, 'POST', '/api/v1/config/apply', { doc: { dasiiproxy: 'config', version: 1, settings: { enableAccessLogs: false } }, dryRun: true })).status, 200);
+        void doc;
         const audit = (await admin(ctx, 'GET', '/api/audit')).json;
         assert.ok(JSON.stringify(audit).includes(created.json.record.id));
         assert.equal((await admin(ctx, 'POST', '/api/v1/tokens/revoke', { id: created.json.record.id })).status, 200);

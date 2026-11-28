@@ -23,6 +23,7 @@
 const crypto = require('crypto');
 const https = require('https');
 const { t } = require('../i18n');
+const { safeLookup } = require('../util/safe-lookup');
 
 const RESOLVES = { 'upstream.up': 'upstream.down', 'attack.ended': 'attack.started' };
 const SEVERITY = {
@@ -37,6 +38,8 @@ const SEVERITY = {
     test: 'info',
 };
 const RANK = { info: 0, warning: 1, critical: 2 };
+// Marker for defaultPost: admin-configured webhook URLs use safeLookup.
+const SAFE = Symbol('safeLookup');
 const COLOR = { critical: 0xe5645f, warning: 0xe2a33b, info: 0x4cb782 };
 const MAX_HELD = 500;
 
@@ -140,7 +143,7 @@ function createNotifier({ getConfig, log, now = () => Date.now(), post = default
             const ts = String(Math.floor(m.time / 1000));
             const headers = { 'X-Dasii-Timestamp': ts, 'X-Dasii-Event': m.event };
             if (c.notifyWebhookSecret) headers['X-Dasii-Signature'] = `sha256=${crypto.createHmac('sha256', c.notifyWebhookSecret).update(`${ts}.${body}`).digest('hex')}`;
-            post(ch.url, body, headers, onError);
+            post(ch.url, body, { ...headers, [SAFE]: true }, onError);
             return true;
         }
         return false;
@@ -223,7 +226,8 @@ function createNotifier({ getConfig, log, now = () => Date.now(), post = default
 // POST JSON (object) or a prepared string body with extra headers.
 function defaultPost(url, body, headers, onError) {
     const data = typeof body === 'string' ? body : JSON.stringify(body);
-    const req = https.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers }, timeout: 10000 }, (res) => {
+    const safe = Boolean(headers && headers[SAFE]);
+    const req = https.request(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers }, timeout: 10000, ...(safe ? { lookup: safeLookup } : {}) }, (res) => {
         res.resume();
         if (res.statusCode >= 400) onError(new Error(`HTTP ${res.statusCode}`));
     });

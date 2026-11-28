@@ -14,6 +14,7 @@
 const crypto = require('crypto');
 const https = require('https');
 const { matches } = require('./notifier');
+const { safeLookup } = require('../util/safe-lookup');
 
 const MAX_QUEUE = 1000;
 const RETRY_MS = [1000, 10000, 60000];
@@ -75,7 +76,8 @@ function createWebhooks({ getConfig, log, now = () => Date.now(), send = default
     }
 
     function status() {
-        return { hooks: hooks().map((h) => ({ id: h.id, url: h.url, events: h.events || ['*'] })), queued, ...counters, recent: recent.slice() };
+        // URLs may carry secrets in their path: only the origin is shown.
+        return { hooks: hooks().map((h) => ({ id: h.id, url: redactUrl(h.url), events: h.events || ['*'] })), queued, ...counters, recent: recent.slice() };
     }
 
     return { emit, status };
@@ -88,7 +90,8 @@ function defaultSend(url, body, headers, done) {
         finished = true;
         done(err, status);
     };
-    const req = https.request(url, { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, timeout: 10000 }, (res) => {
+    // safeLookup refuses internal addresses at connect time (SSRF).
+    const req = https.request(url, { method: 'POST', headers: { ...headers, 'Content-Length': Buffer.byteLength(body) }, timeout: 10000, lookup: safeLookup }, (res) => {
         res.resume();
         res.on('end', () => end(null, res.statusCode));
     });
@@ -97,4 +100,13 @@ function defaultSend(url, body, headers, done) {
     req.end(body);
 }
 
-module.exports = { createWebhooks };
+function redactUrl(url) {
+    try {
+        const u = new URL(url);
+        return u.pathname === '/' && !u.search ? u.origin : `${u.origin}/…`;
+    } catch {
+        return '';
+    }
+}
+
+module.exports = { createWebhooks, redactUrl };

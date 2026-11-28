@@ -42,6 +42,20 @@ function scopeFor(key) {
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest();
 
+// Settings that can send data out, run code, open the proxy or change TLS:
+// only an admin token may change them (POST /api/config, config apply).
+const ADMIN_SETTINGS = new Set(['webhooks', 'plugins', 'notifications', 'ipWhitelist', 'https', 'acme', 'workers', 'cloudflareBanSync', 'statusPage', 'trustedProxies', 'maintenanceMode']);
+
+// Extra scopes a config document needs besides config:write.
+function scopesForDoc(doc) {
+    const need = new Set(['config:write']);
+    if (!doc || typeof doc !== 'object') return need;
+    if (doc.vhosts !== undefined) need.add('routes:write');
+    if (doc.rules !== undefined) need.add('rules:write');
+    if (doc.settings && typeof doc.settings === 'object' && Object.keys(doc.settings).some((k) => ADMIN_SETTINGS.has(k))) need.add('admin');
+    return need;
+}
+
 function createTokenStore({ file, log, now = () => Date.now() }) {
     let tokens = [];
     const writer = createDebouncedWriter(file, () => JSON.stringify(tokens, null, 2), { delayMs: 2000, mode: 0o600, onError: (e) => log.error('[TOKENS] save failed:', e.message) });
@@ -106,4 +120,4 @@ function createTokenStore({ file, log, now = () => Date.now() }) {
     return { create, verify, allows, revoke, list, load, flush: () => writer.flush() };
 }
 
-module.exports = { createTokenStore, scopeFor, SCOPES, NEVER_BY_TOKEN };
+module.exports = { createTokenStore, scopeFor, scopesForDoc, ADMIN_SETTINGS, SCOPES, NEVER_BY_TOKEN };
