@@ -71,3 +71,31 @@ machine. For more:
 | Dashboard unreachable from outside | By design. Use `ssh -L 8081:127.0.0.1:8081 user@server`. |
 | Locked out of the dashboard | `dasiiproxy set-password` on the server; the lock clears after 15 minutes. |
 | "Why was this blocked?" | Copy the request ID from the error page into Kayıtlar → "Neden engellendi?". |
+
+## Status page
+
+A public page for visitors, off by default:
+
+```json
+{ "statusPage": { "enabled": true, "host": "status.example.com", "title": "Hizmet durumu", "routes": [{ "domain": "shop.example.com", "label": "Mağaza" }, "api.example.com"] } }
+```
+
+Point `status.example.com` at the server in Cloudflare (it must not be a
+route). The proxy answers on that host after the usual IP, Kara Liste,
+origin and Hız Sınırı checks: `/` (HTML, no scripts, strict CSP, refreshes
+every 60 s) and `/status.json`. Only the listed routes appear, under their
+label if one is given. Uptime for the last 24 hours and 7 days comes from a
+sample per minute (kept in memory, 5-minute buckets; it starts over after a
+restart). Maintenance (Bakım Modu) does not count as downtime. While Saldırı
+Modu is active the page says that extra checks are on.
+
+## First-run wizard
+
+A fresh install has no dashboard password. At start dasiiproxy writes a
+one-time code to `<data dir>/setup-token` (mode 0600; the code is never
+logged) and the dashboard shows the setup wizard instead of the login:
+enter the code (`sudo cat /opt/dasiiproxy/setup-token`), choose the
+password, optionally the time zone and the first route. The code file is
+deleted afterwards and the wizard closes for good. `node bin/dasiiproxy.js
+set-password` still works and also closes it. Wrong codes count towards the
+login lockout.

@@ -1407,6 +1407,17 @@
             "next": "İleri",
             "back": "Geri",
             "finish": "Kurulumu bitir"
+        },
+        "statusPage": {
+            "title": "Durum sayfası",
+            "hint": "Ziyaretçilerin hizmetlerin çalışıp çalışmadığını görebileceği herkese açık sayfa. Yalnızca seçtiğiniz rotalar, verdiğiniz adlarla görünür.",
+            "enable": "Durum sayfasını aç",
+            "enableHint": "Alan adını Cloudflare'de bu sunucuya yönlendirin.",
+            "host": "Alan adı",
+            "hostHint": "Bir rota olmamalı; ör. durum.ornek.com.",
+            "pageTitle": "Başlık",
+            "routes": "Gösterilecek rotalar",
+            "routesHint": "Virgülle ayırın; ad vermek için alan=Ad yazın (ör. shop.ornek.com=Mağaza)."
         }
     },
     "setup": {

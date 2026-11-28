@@ -246,6 +246,14 @@ paths:
       summary: Replace upstream settings of a route (null removes a key)
       requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
       responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/setup:
+    get:
+      summary: Whether the first-run wizard is open (no password yet); public
+      responses: { '200': { description: '{ needed, codeFile }' } }
+    post:
+      summary: Finish first-run setup with the one-time code; sets the password, optional time zone and first route, logs in; public
+      requestBody: { content: { application/json: { schema: { type: object, required: [code, password], properties: { code: { type: string }, password: { type: string }, timezone: { type: string }, route: { type: object, properties: { domain: { type: string }, port: { type: string } } } } } } } }
+      responses: { '200': { description: '{ success, csrfToken } and a session cookie' }, '400': { description: 'password.weak, setup.timezone, setup.route' }, '401': { description: setup.code }, '409': { description: setup.done }, '429': { description: auth.locked } }
   /api/v1/tokens:
     get:
       summary: API tokens (never the secret) and the known scopes; dashboard session only

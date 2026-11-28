@@ -53,6 +53,8 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   another upstream, canary with promote/abort, drain; upstream editor on
   the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
   `docs/upstreams.md`.
+- Public status page (off by default) with uptime and labels; first-run
+  web wizard with a one-time setup code.
 - Scoped API tokens (hashed at rest, expiry, revoke, audit), outbound
   webhooks (signed, retried), `sdk/` client, config as code (`dasiiproxy
   config export|validate|diff|apply` and `/api/v1/config/*`), trusted plugin

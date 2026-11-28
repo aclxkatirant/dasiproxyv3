@@ -114,5 +114,12 @@
     "plugins": {
         "enabled": false,
         "list": []
+    },
+    "statusPage": {
+        "enabled": false,
+        "host": "",
+        "title": "",
+        "routes": [],
+        "showUptime": true
     }
 }

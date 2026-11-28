@@ -89,6 +89,7 @@ with types and ranges. Unknown keys are rejected.
 | `cfZoneId` | 32 hex | `""` | Cloudflare zone. The token (`cfApiToken`, secret) needs only `Zone.DNS:Edit` on this zone. |
 | `serverPublicIp` | IPv4 | `""` | Content of the A record. Detected at start when empty. |
 | `serverPublicIpv6` | IPv6 | `""` | Content of an AAAA record (optional). |
+| `statusPage` | object | `{ enabled: false }` | Public status page: `enabled`, `host` (its own host name, not a route), `title`, `routes` (domains or `{ domain, label }`), `showUptime` (true). See [operations.md](operations.md#status-page). |
 | `webhooks` | array | `[]` | Outbound webhooks `[{ id, url (https), enabled, events }]`, signed with `notifyWebhookSecret`. See [automation.md](automation.md). |
 | `plugins` | object | `{ enabled: false, list: [] }` | Trusted plugins from `<data dir>/plugins/` (read at startup). See [automation.md](automation.md). |
 | `cloudflareBanSync` | object | `{ enabled: false, mode: 'dry-run' }` | Mirror long bans into Cloudflare IP Access Rules: `enabled`, `mode` (`dry-run` or `apply`), `minMinutes` (60), `maxRules` (500), `intervalMinutes` (10). See [notifications.md](notifications.md). |

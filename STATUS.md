@@ -50,9 +50,14 @@ Plan: the "dasiiproxy v3.1" session prompt (S0-S13). One session per run.
   `src/config/ascode.js` + CLI `config`, `src/plugins/loader.js`, Ayarlar
   panels, docs/automation.md
 
+- S12: `src/status/page.js`, setup wizard (`/api/setup`, dashboard view),
+  status page settings, docs in operations.md
+
 ## Next
 
-- S12: status page; first-run web wizard.
+- S13: storage adapter (JSON default, node:sqlite when available),
+  `migrate-storage`, docs sweep (docs/upgrading.md 3.0 to 3.1), version
+  3.1.0, final report, release.
 
 ## Notes
 

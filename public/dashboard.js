@@ -505,6 +505,31 @@
         return box;
     }
 
+    // Public status page: switch, host, title, listed routes.
+    function statusPageForm() {
+        const sp = state.config.statusPage || {};
+        const host = input({ value: sp.host || '', spellcheck: 'false', placeholder: 'durum.ornek.com', 'aria-label': t('ui.statusPage.host') });
+        const title = input({ value: sp.title || '', maxlength: 80, 'aria-label': t('ui.statusPage.pageTitle') });
+        const routes = input({ value: (sp.routes || []).map((r) => (typeof r === 'string' ? r : `${r.domain}=${r.label}`)).join(', '), spellcheck: 'false', 'aria-label': t('ui.statusPage.routes') });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            toggle({ labelKey: 'ui.statusPage.enable', hintKey: 'ui.statusPage.enableHint', checked: sp.enabled === true, onChange: (v) => saveConfig({ statusPage: { ...(state.config.statusPage || {}), enabled: v } }) }),
+            h('div', { class: 'form-grid' }, [field('ui.statusPage.host', host, 'ui.statusPage.hostHint'), field('ui.statusPage.pageTitle', title), field('ui.statusPage.routes', routes, 'ui.statusPage.routesHint')]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        onSubmit(form, () => {
+            const list = routes.value
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean)
+                .map((x) => {
+                    const [domain, label] = x.split('=').map((y) => y.trim());
+                    return label ? { domain: domain.toLowerCase(), label } : domain.toLowerCase();
+                });
+            return saveConfig({ statusPage: { ...(state.config.statusPage || {}), host: host.value.trim().toLowerCase(), title: title.value.trim(), routes: list } });
+        });
+        return form;
+    }
+
     // API tokens: create (shown once), list, revoke.
     function tokensBox() {
         const box = h('div', {}, [skeleton(1)]);
@@ -2145,6 +2170,7 @@
                     ]),
                     panel('ui.atr.globalTitle', null, [atrSettings(c)]),
                     panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
+                    panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()]),
                     panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()]),
                     panel('ui.ascode.title', 'ui.ascode.hint', [ascodeBox()]),
                     panel('ui.automation.title', 'ui.automation.hint', [automationBox()]),
