@@ -154,7 +154,9 @@
         }
         if (!res.ok) {
             if (res.status === 401 && path !== '/api/login' && path !== '/api/password' && path !== '/api/2fa/disable') showLogin();
-            throw new ApiError(res.status, (data && data.error) || t('ui.common.failed'), data && data.code);
+            const err = new ApiError(res.status, (data && data.error) || t('ui.common.failed'), data && data.code);
+            err.path = data && data.path;
+            throw err;
         }
         return data;
     }
@@ -413,16 +415,19 @@
         ]);
         const facts = h('div', { class: 'row__facts' }, [
             healthChip(route),
-            route.maintenance ? null : h('span', { class: 'data', text: `127.0.0.1:${route.port}` }),
+            route.maintenance ? null : h('span', { class: 'data', text: route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}` }),
+            route.options.canary ? chip(t('ui.upstreams.canaryTag', { p: route.options.canary.percent }), 'warn') : null,
             st ? h('span', { text: t('ui.routes.requests', { n: num(st.requests) }) }) : null,
             st && st.errors ? chip(t('ui.routes.errors', { n: num(st.errors) }), 'alert') : null,
         ]);
         const edit = h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
         const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
+        const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
+        if (ups) ups.addEventListener('click', () => upstreamDialog(route, onChanged));
         const head = h('div', { class: 'row__head' }, [
             h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]),
             h('div', { class: 'row__main' }, [name, facts]),
-            h('div', { class: 'row__actions' }, [edit, del]),
+            h('div', { class: 'row__actions' }, [ups, edit, del]),
         ]);
         const body = h('div', { class: 'row__body', attrs: { id: bodyId, hidden: true } });
         row.append(head, body);
@@ -437,13 +442,16 @@
                 const o = route.options;
                 clear(body).append(
                     card(t('ui.routes.cardTarget'), [
-                        [t('ui.routes.address'), route.maintenance ? t('ui.routes.maintenance') : `127.0.0.1:${route.port}`],
+                        [t('ui.routes.address'), route.maintenance ? t('ui.routes.maintenance') : route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}`],
                         [t('ui.routes.timeout'), o.timeoutMs ? ms(o.timeoutMs) : t('ui.routes.default')],
                         [t('ui.routes.methods'), o.methods ? o.methods.join(', ') : t('ui.routes.default')],
                         [t('ui.routes.honeypot'), o.honeypot === false ? t('ui.common.off') : t('ui.common.on')],
                         [t('ui.routes.lastCheck'), routeHealth(route.domain) && routeHealth(route.domain).lastCheck ? clock(routeHealth(route.domain).lastCheck) : t('ui.common.none')],
                         [t('ui.routes.probe'), routeHealth(route.domain) ? ms(routeHealth(route.domain).latencyMs) : t('ui.common.none')],
                     ]),
+                    upstreamCard(route),
+                    cacheCard(route, onChanged),
+                    atrCard(route, onChanged),
                     card(t('ui.routes.cardTraffic'), [
                         [t('ui.routes.requestsLabel'), s ? num(s.requests) : t('ui.common.none')],
                         [t('ui.routes.errorsLabel'), s ? num(s.errors) : t('ui.common.none')],
@@ -475,6 +483,367 @@
         });
         return row;
     }
+    // Live upstream list of a route (health badges, weights, canary).
+    function upstreamCard(route) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.upstreams.title') }), skeleton(2)]);
+        if (route.maintenance) return box;
+        api('GET', '/api/v1/routes').then(
+            (all) => {
+                const r = all[route.domain];
+                box.lastChild.remove();
+                if (!r) return;
+                const list = h('ul', { class: 'list' });
+                for (const u of r.upstreams) {
+                    const badge = u.drain ? chip(t('ui.upstreams.draining'), 'warn') : u.down ? chip(t('ui.routes.down'), 'alert') : chip(t('ui.routes.active'), 'ok');
+                    const tags = [u.canary ? t('ui.upstreams.canaryTag', { p: r.canary.percent }) : null, u.backup ? t('ui.upstreams.backupTag') : null, t('ui.upstreams.weightTag', { w: u.weight }), u.protocol === 'https' ? 'HTTPS' : null].filter(Boolean).join(' · ');
+                    list.append(h('li', {}, [h('span', { class: 'grow' }, [h('div', { class: 'data', text: u.label }), h('div', { class: 'muted', text: tags })]), badge]));
+                }
+                box.append(h('p', { class: 'small muted', text: t('ui.upstreams.balanceIs', { b: tCode('upstreams.balance', r.balance) }) }), list);
+            },
+            (e) => box.append(errorState(e))
+        );
+        return box;
+    }
+
+    // Public status page: switch, host, title, listed routes.
+    function statusPageForm() {
+        const sp = state.config.statusPage || {};
+        const host = input({ value: sp.host || '', spellcheck: 'false', placeholder: 'durum.ornek.com', 'aria-label': t('ui.statusPage.host') });
+        const title = input({ value: sp.title || '', maxlength: 80, 'aria-label': t('ui.statusPage.pageTitle') });
+        const routes = input({ value: (sp.routes || []).map((r) => (typeof r === 'string' ? r : `${r.domain}=${r.label}`)).join(', '), spellcheck: 'false', 'aria-label': t('ui.statusPage.routes') });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            toggle({ labelKey: 'ui.statusPage.enable', hintKey: 'ui.statusPage.enableHint', checked: sp.enabled === true, onChange: (v) => saveConfig({ statusPage: { ...(state.config.statusPage || {}), enabled: v } }) }),
+            h('div', { class: 'form-grid' }, [field('ui.statusPage.host', host, 'ui.statusPage.hostHint'), field('ui.statusPage.pageTitle', title), field('ui.statusPage.routes', routes, 'ui.statusPage.routesHint')]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        onSubmit(form, () => {
+            const list = routes.value
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean)
+                .map((x) => {
+                    const [domain, label] = x.split('=').map((y) => y.trim());
+                    return label ? { domain: domain.toLowerCase(), label } : domain.toLowerCase();
+                });
+            return saveConfig({ statusPage: { ...(state.config.statusPage || {}), host: host.value.trim().toLowerCase(), title: title.value.trim(), routes: list } });
+        });
+        return form;
+    }
+
+    // API tokens: create (shown once), list, revoke.
+    function tokensBox() {
+        const box = h('div', {}, [skeleton(1)]);
+        async function draw() {
+            let r;
+            try {
+                r = await api('GET', '/api/v1/tokens');
+            } catch (e) {
+                return clear(box).append(errorState(e));
+            }
+            clear(box);
+            if (!r.tokens.length) box.append(h('p', { class: 'muted', text: t('ui.tokens.empty') }));
+            for (const tk of r.tokens) {
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.tokens.revoke', { name: tk.name }) } }, [icon('trash')]);
+                rm.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.tokens.revokeTitle'), body: t('ui.tokens.revokeBody', { name: tk.name }), confirm: t('ui.common.remove') }))) return;
+                    try {
+                        await api('POST', '/api/v1/tokens/revoke', { id: tk.id });
+                        draw();
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                box.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { text: tk.name }), h('div', { class: 'muted data', text: tk.scopes.join(', ') })]),
+                        chip(tk.expired ? t('ui.tokens.expired') : tk.expiresAt ? t('ui.tokens.expires', { when: when(tk.expiresAt) }) : t('ui.tokens.noExpiry'), tk.expired ? 'alert' : ''),
+                        h('span', { class: 'muted', text: tk.lastUsedAt ? t('ui.tokens.lastUsed', { when: when(tk.lastUsedAt) }) : t('ui.tokens.neverUsed') }),
+                        rm,
+                    ])
+                );
+            }
+            const name = input({ spellcheck: 'false', placeholder: 'ci-deploy', 'aria-label': t('ui.tokens.name') });
+            const days = input({ type: 'number', min: 1, max: 3650, placeholder: '90', 'aria-label': t('ui.tokens.days') });
+            const boxes = r.scopes.map((sc) => {
+                const cb = h('input', { attrs: { type: 'checkbox', value: sc, checked: sc === 'read' } });
+                return h('label', { class: 'check' }, [cb, h('span', { class: 'data', text: sc }), h('small', { class: 'muted', text: t(`ui.tokens.scopes.${sc.replace(':', '_')}`) })]);
+            });
+            const form = h('form', { attrs: { novalidate: true } }, [
+                h('div', { class: 'form-grid' }, [field('ui.tokens.name', name), field('ui.tokens.days', days, 'ui.tokens.daysHint')]),
+                h('fieldset', { class: 'checks' }, [h('legend', { text: t('ui.tokens.scopesTitle') }), ...boxes]),
+                h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.tokens.create'), attrs: { type: 'submit' } })]),
+            ]);
+            onSubmit(form, async () => {
+                const scopes = boxes.map((b) => b.querySelector('input')).filter((cb) => cb.checked).map((cb) => cb.value);
+                const res = await api('POST', '/api/v1/tokens', { name: name.value.trim(), scopes, expiresDays: days.value ? Number(days.value) : undefined });
+                showOnce({ title: t('ui.tokens.createdTitle'), body: t('ui.tokens.createdBody'), value: res.token });
+                draw();
+            });
+            box.append(form);
+        }
+        draw();
+        return box;
+    }
+
+    // Config as code: download the current document; apply happens via API/CLI.
+    function ascodeBox() {
+        const dl = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.ascode.export'), attrs: { type: 'button' } });
+        dl.addEventListener('click', async () => {
+            try {
+                const doc = await api('GET', '/api/v1/config/export');
+                const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+                const a = h('a', { attrs: { href: URL.createObjectURL(blob), download: 'dasiiproxy-config.json' } });
+                document.body.append(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+            } catch (e) {
+                fail(e);
+            }
+        });
+        return h('div', {}, [h('p', { class: 'muted data', text: t('ui.ascode.commands') }), h('div', { class: 'form-actions' }, [dl])]);
+    }
+
+    // Outbound webhooks and plugins: read-only status.
+    function automationBox() {
+        const box = h('div', {}, [skeleton(2)]);
+        Promise.all([api('GET', '/api/v1/webhooks'), api('GET', '/api/v1/plugins')])
+            .then(([w, p]) => {
+                clear(box);
+                box.append(h('h3', { class: 'card__title', text: t('ui.automation.webhooks') }));
+                if (!w.hooks.length) box.append(h('p', { class: 'muted', text: t('ui.automation.noWebhooks') }));
+                for (const hk of w.hooks) box.append(h('div', { class: 'cert-row' }, [h('strong', { class: 'grow data', text: hk.id }), h('span', { class: 'muted data', text: hk.events.join(', ') })]));
+                if (w.hooks.length) box.append(h('div', { class: 'chips' }, [chip(t('ui.automation.deliveries', { ok: num(w.delivered || 0), failed: num(w.failed || 0), queued: num(w.queued || 0) }), w.failed ? 'warn' : 'ok')]));
+                box.append(h('h3', { class: 'card__title', text: t('ui.automation.plugins') }));
+                if (!p.enabled || !p.plugins.length) box.append(h('p', { class: 'muted', text: t('ui.automation.noPlugins') }));
+                for (const pl of p.plugins) {
+                    box.append(
+                        h('div', { class: 'cert-row' }, [
+                            h('strong', { class: 'grow data', text: `${pl.name}${pl.version ? ` ${pl.version}` : ''}` }),
+                            chip(pl.loaded ? (pl.disabled ? t('ui.automation.pluginOff') : t('ui.automation.pluginOn')) : t(`ui.automation.pluginErrors.${(pl.error || 'plugins.setup').split('.')[1]}`), pl.loaded && !pl.disabled ? 'ok' : 'alert'),
+                        ])
+                    );
+                }
+            })
+            .catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
+    // Cluster workers: one line per worker and a rolling restart button.
+    function workersBox() {
+        const box = h('div', {}, [skeleton(1)]);
+        api('GET', '/api/v1/workers')
+            .then((r) => {
+                clear(box);
+                if (!r.cluster) return box.append(h('p', { class: 'muted', text: t('ui.workers.single') }));
+                const list = h('ul', { class: 'rule-list' });
+                for (const w of r.workers) list.append(h('li', { class: 'data', text: t('ui.workers.row', { slot: w.slot, role: t(`ui.workers.roles.${w.role}`), pid: w.pid, requests: num(w.requests), rss: bytes(w.rssBytes) }) }));
+                const restart = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.workers.restart'), attrs: { type: 'button' } });
+                restart.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.workers.restart'), body: t('ui.workers.restartConfirm'), confirm: t('ui.workers.restart'), danger: false }))) return;
+                    try {
+                        await api('POST', '/api/v1/workers/restart', {});
+                        toast(t('ui.workers.restarting'));
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                box.append(list, h('div', { class: 'form-actions' }, [restart]));
+            })
+            .catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
+    // Global dasiiATR settings: switch, capacity, reservation, wait.
+    function atrSettings(c) {
+        const a = c.atr || {};
+        const cap = input({ type: 'number', min: 1, max: 1000000, value: a.capacity || 512, 'aria-label': t('ui.atr.capacity') });
+        const res = input({ type: 'number', min: 0, max: 1000000, value: a.reservedCritical === undefined ? '' : a.reservedCritical, 'aria-label': t('ui.atr.reserved') });
+        const wait = input({ type: 'number', min: 0, max: 60000, value: a.maxWaitMs === undefined ? 2000 : a.maxWaitMs, 'aria-label': t('ui.atr.maxWait') });
+        const save = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.save'), attrs: { type: 'button' } });
+        save.addEventListener('click', () => {
+            const next = { ...(state.config.atr || {}), capacity: Number(cap.value), maxWaitMs: Number(wait.value) };
+            if (res.value === '') delete next.reservedCritical;
+            else next.reservedCritical = Number(res.value);
+            saveConfig({ atr: next }).catch(fail);
+        });
+        return h('div', {}, [
+            toggle({ labelKey: 'ui.atr.globalEnable', hintKey: 'ui.atr.globalHint', checked: a.enabled === true, onChange: (v) => saveConfig({ atr: { ...(state.config.atr || {}), enabled: v } }) }),
+            field('ui.atr.capacity', cap),
+            field('ui.atr.reserved', res),
+            field('ui.atr.maxWait', wait),
+            h('div', { class: 'form-actions' }, [save]),
+        ]);
+    }
+
+    // dasiiATR priority class and concurrency quota of a route.
+    function atrCard(route, onChanged) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.atr.title') })]);
+        if (route.maintenance) return box;
+        const cls = select(['critical', 'normal', 'low'].map((c) => [c, t(`ui.atr.classes.${c}`)]), route.options.priority || 'normal', { 'aria-label': t('ui.atr.priority') });
+        const quota = input({ type: 'number', min: 1, max: 100000, value: route.options.maxConcurrent || '', 'aria-label': t('ui.atr.quota') });
+        const save = (patch) =>
+            api('POST', '/api/v1/routes/upstreams', { domain: route.domain, ...patch })
+                .then((r) => {
+                    toast(t('ui.common.saved'));
+                    onChanged(r.vhosts);
+                })
+                .catch(fail);
+        cls.addEventListener('change', () => save({ priority: cls.value === 'normal' ? null : cls.value }));
+        quota.addEventListener('change', () => save({ maxConcurrent: quota.value ? Number(quota.value) : null }));
+        box.append(field('ui.atr.priority', cls, 'ui.atr.priorityHint'), field('ui.atr.quota', quota, 'ui.atr.quotaHint'));
+        return box;
+    }
+
+    // Microcache and compression switches of a route, with purge.
+    function cacheCard(route, onChanged) {
+        const box = h('div', { class: 'card' }, [h('div', { class: 'card__title', text: t('ui.cache.title') })]);
+        if (route.maintenance) return box;
+        const mc = route.options.microcache || { enabled: false, ttl: 5 };
+        const ttl = input({ type: 'number', min: 1, max: 10, value: mc.ttl || 5, 'aria-label': t('ui.cache.ttl') });
+        const save = (patch) =>
+            api('POST', '/api/v1/routes/upstreams', { domain: route.domain, ...patch }).then((r) => {
+                toast(t('ui.common.saved'));
+                onChanged(r.vhosts);
+            });
+        const purge = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cache.purge'), attrs: { type: 'button' } });
+        purge.addEventListener('click', async () => {
+            try {
+                const r = await api('POST', '/api/v1/cache/purge', { domain: route.domain });
+                toast(t('ui.cache.purged', { n: num(r.removed) }));
+            } catch (e) {
+                fail(e);
+            }
+        });
+        ttl.addEventListener('change', () => save({ microcache: { ...mc, enabled: true, ttl: Number(ttl.value) } }).catch(fail));
+        box.append(
+            toggle({ labelKey: 'ui.cache.enable', hintKey: 'ui.cache.enableHint', checked: mc.enabled === true, onChange: (v) => save({ microcache: v ? { ...mc, enabled: true, ttl: Number(ttl.value) || 5 } : null }) }),
+            field('ui.cache.ttl', ttl),
+            toggle({ labelKey: 'ui.cache.compress', hintKey: 'ui.cache.compressHint', checked: route.options.compress !== false, onChange: (v) => save({ compress: v ? null : false }) }),
+            h('div', { class: 'form-actions' }, [purge])
+        );
+        return box;
+    }
+
+    // Editor for the upstreams of a route: rows, balance, canary.
+    function upstreamDialog(route, onChanged) {
+        const titleId = 'upstream-dlg';
+        const o = route.options || {};
+        const rows = (o.upstreams || [{ host: '127.0.0.1', port: route.port }]).map((u) => ({ target: u.socket ? `unix:${u.socket}` : `${u.host.includes(':') ? `[${u.host}]` : u.host}:${u.port}`, weight: u.weight || 1, backup: Boolean(u.backup), drain: Boolean(u.drain), https: u.protocol === 'https', servername: u.servername || '', insecure: u.rejectUnauthorized === false }));
+        const canary = o.canary ? { target: o.canary.upstream.socket ? `unix:${o.canary.upstream.socket}` : `${o.canary.upstream.host}:${o.canary.upstream.port}`, percent: o.canary.percent, stickyBy: o.canary.stickyBy || 'ip' } : { target: '', percent: 10, stickyBy: 'ip' };
+        let balance = o.balance || 'round-robin';
+        const errorBox = h('div', { attrs: { role: 'alert' } });
+        const listBox = h('div', { class: 'cond-rows' });
+        const toUpstream = (r) => {
+            const m = /^unix:(.+)$/.exec(r.target.trim());
+            const tcp = /^\[([0-9a-fA-F:.]+)\]:(\d{1,5})$/.exec(r.target.trim()) || /^([^:[\]]+):(\d{1,5})$/.exec(r.target.trim());
+            const u = m ? { socket: m[1] } : tcp ? { host: tcp[1], port: Number(tcp[2]) } : { host: r.target.trim(), port: 0 };
+            if (Number(r.weight) !== 1) u.weight = Number(r.weight);
+            if (r.backup) u.backup = true;
+            if (r.drain) u.drain = true;
+            if (r.https) {
+                u.protocol = 'https';
+                if (r.servername) u.servername = r.servername.trim();
+                if (r.insecure) u.rejectUnauthorized = false;
+            }
+            return u;
+        };
+        function drawRows() {
+            clear(listBox);
+            rows.forEach((r, i) => {
+                const target = input({ value: r.target, spellcheck: 'false', placeholder: '10.0.0.5:3000', 'aria-label': t('ui.upstreams.target') });
+                target.addEventListener('input', () => (r.target = target.value));
+                const weight = input({ type: 'number', min: 1, max: 100, value: r.weight, 'aria-label': t('ui.upstreams.weight') });
+                weight.addEventListener('input', () => (r.weight = weight.value));
+                const flags = h('div', { class: 'chips' });
+                for (const [k, label] of [['backup', 'ui.upstreams.backup'], ['drain', 'ui.upstreams.drain'], ['https', 'ui.upstreams.https'], ['insecure', 'ui.upstreams.insecure']]) {
+                    const cb = h('input', { attrs: { type: 'checkbox', checked: r[k] } });
+                    cb.addEventListener('change', () => {
+                        r[k] = cb.checked;
+                        if (k === 'https') drawRows();
+                    });
+                    if (k === 'insecure' && !r.https) continue;
+                    flags.append(h('label', { class: 'chip chip--plain' }, [cb, t(label)]));
+                }
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', disabled: rows.length === 1, 'aria-label': t('ui.upstreams.remove') } }, [icon('trash')]);
+                rm.addEventListener('click', () => {
+                    rows.splice(i, 1);
+                    drawRows();
+                });
+                const cells = [target, weight];
+                if (r.https) {
+                    const sn = input({ value: r.servername, spellcheck: 'false', placeholder: 'api.ornek.com', 'aria-label': t('ui.upstreams.servername') });
+                    sn.addEventListener('input', () => (r.servername = sn.value));
+                    cells.push(sn);
+                }
+                listBox.append(h('div', { class: 'cond-row' }, [...cells, rm]), flags);
+            });
+            const add = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('plus'), t('ui.upstreams.add')]);
+            add.addEventListener('click', () => {
+                rows.push({ target: '', weight: 1, backup: false, drain: false, https: false, servername: '', insecure: false });
+                drawRows();
+            });
+            listBox.append(add);
+        }
+        const bal = select(['round-robin', 'weighted', 'least-conn', 'ip-hash'].map((b) => [b, tCode('upstreams.balance', b)]), balance);
+        bal.addEventListener('change', () => (balance = bal.value));
+        const cTarget = input({ value: canary.target, spellcheck: 'false', placeholder: '10.0.0.9:3000' });
+        const cPercent = input({ type: 'number', min: 0, max: 100, value: canary.percent });
+        const cSticky = select([['ip', t('ui.upstreams.stickyIp')], ['session', t('ui.upstreams.stickySession')]], canary.stickyBy);
+        const canaryActions = h('div', { class: 'form-actions' });
+        const finish = async (action) => {
+            if (!(await confirmDialog({ title: t(`ui.upstreams.${action}Title`), body: t(`ui.upstreams.${action}Body`), confirm: t(`ui.upstreams.${action}`), danger: action === 'abort' }))) return;
+            try {
+                const r = await api('POST', '/api/v1/routes/canary', { domain: route.domain, action });
+                toast(t('ui.common.saved'));
+                close();
+                onChanged(r.vhosts);
+            } catch (e) {
+                fail(e);
+            }
+        };
+        if (o.canary) {
+            const promote = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.upstreams.promote'), attrs: { type: 'button' } });
+            const abort = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.upstreams.abort'), attrs: { type: 'button' } });
+            promote.addEventListener('click', () => finish('promote'));
+            abort.addEventListener('click', () => finish('abort'));
+            canaryActions.append(promote, abort);
+        }
+        const save = h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'button' } });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
+        const dialog = h('div', { class: 'dialog dialog--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+            h('h2', { text: t('ui.upstreams.dialogTitle', { domain: route.domain }), attrs: { id: titleId } }),
+            h('p', { text: t('ui.upstreams.dialogHelp') }),
+            errorBox,
+            listBox,
+            field('ui.upstreams.balanceLabel', bal, 'ui.upstreams.balanceHint'),
+            h('h3', { class: 'small', text: t('ui.upstreams.canary') }),
+            h('p', { class: 'small muted', text: t('ui.upstreams.canaryHelp') }),
+            h('div', { class: 'form-grid' }, [field('ui.upstreams.canaryTarget', cTarget), field('ui.upstreams.canaryPercent', cPercent), field('ui.upstreams.sticky', cSticky)]),
+            canaryActions,
+            h('div', { class: 'dialog__actions' }, [cancel, save]),
+        ]);
+        const close = openLayer(dialog);
+        cancel.addEventListener('click', close);
+        save.addEventListener('click', async () => {
+            clear(errorBox);
+            save.disabled = true;
+            try {
+                const body = { domain: route.domain, upstreams: rows.map(toUpstream), balance, canary: null };
+                if (cTarget.value.trim()) body.canary = { upstream: toUpstream({ target: cTarget.value, weight: 1 }), percent: Number(cPercent.value), stickyBy: cSticky.value };
+                const r = await api('POST', '/api/v1/routes/upstreams', body);
+                toast(t('ui.common.saved'));
+                close();
+                onChanged(r.vhosts);
+            } catch (e) {
+                clear(errorBox).append(errorState(e));
+            } finally {
+                save.disabled = false;
+            }
+        });
+        drawRows();
+    }
+
     function card(title, facts) {
         const dl = h('dl', { class: 'card__facts' });
         for (const [k, v] of facts) dl.append(h('dt', { text: k }), h('dd', { class: 'data', text: v }));
@@ -550,6 +919,21 @@
             ])
         );
         wrap.append(h('h3', { class: 'small', text: t('ui.decision.steps') }), traceList(d.trace || []));
+        // A user rule decided: offer to open it in the rule editor.
+        if (d.rule && String(d.reason || '').startsWith('rule.')) {
+            const open = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('rules'), t('ui.decision.openRule', { rule: d.rule })]);
+            open.addEventListener('click', () => {
+                try {
+                    sessionStorage.setItem('openRule', d.rule);
+                } catch {
+                    // storage blocked: the page still opens
+                }
+                if (close) close();
+                location.hash = '#/rules';
+                if (state.page === 'rules') route();
+            });
+            wrap.append(h('div', { class: 'form-actions' }, [open]));
+        }
         if (d.ip) {
             const banBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.ban'), attrs: { type: 'button' } });
             const allowBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.whitelist'), attrs: { type: 'button' } });
@@ -583,6 +967,58 @@
             return false;
         }
     }
+    // Threat score drawer: score, top signals, reset and whitelist.
+    async function openScore(ip, session) {
+        const titleId = 'score-title';
+        const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+        const content = h('div', {}, [skeleton(4)]);
+        const drawer = h('aside', { class: 'drawer', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+            h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.score.figure') }), h('h2', { text: t('ui.score.title'), attrs: { id: titleId } })]), closeBtn]),
+            content,
+        ]);
+        const close = openLayer(drawer, { drawer: true });
+        closeBtn.addEventListener('click', close);
+        try {
+            const q = `/api/v1/score?ip=${encodeURIComponent(ip)}${session ? `&session=${encodeURIComponent(session)}` : ''}`;
+            const e = await api('GET', q);
+            clear(content).append(h('p', { class: 'small muted data', text: ip }));
+            if (!e.enabled) return content.append(h('p', { class: 'small', text: t('ui.score.disabled') }));
+            const kind = e.score >= 75 ? 'alert' : e.score >= 25 ? 'warn' : 'ok';
+            content.append(
+                h('div', { class: 'score', text: num(e.score, 1) }, [h('small', { text: '/100' })]),
+                h('div', { class: `meter meter--${kind}` }, [h('span')]),
+                h('p', { class: 'small muted', text: t('ui.score.halfLife', { m: num(e.halfLifeMinutes) }) }),
+                h('h3', { class: 'small', text: t('ui.score.signalsTitle') })
+            );
+            content.querySelector('.meter > span').style.width = `${Math.min(100, e.score)}%`;
+            if (!e.signals.length) content.append(h('p', { class: 'small muted', text: t('ui.score.noSignals') }));
+            else {
+                const tbody = h('tbody');
+                for (const sg of e.signals) tbody.append(h('tr', {}, [h('td', { text: t(`ui.score.signals.${sg.name}`) }), h('td', { text: num(sg.value, 1) }), h('td', { text: t('ui.score.signalLine', { count: num(sg.count) }) })]));
+                content.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['signal', 'value', 'count'].map((k) => h('th', { text: t(`ui.score.col.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+            }
+            const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.score.reset'), attrs: { type: 'button' } });
+            const allow = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.decision.whitelist'), attrs: { type: 'button' } });
+            reset.addEventListener('click', async () => {
+                try {
+                    await api('POST', '/api/v1/score/reset', { ip });
+                    toast(t('ui.score.resetDone'));
+                    close();
+                } catch (err) {
+                    fail(err);
+                }
+            });
+            allow.addEventListener('click', () => whitelistIp(ip).then((ok) => ok && close()));
+            content.append(h('div', { class: 'form-actions' }, [reset, allow]));
+        } catch (err) {
+            clear(content).append(errorState(err));
+        }
+    }
+    function scoreButton(ip, session) {
+        const b = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.score.button'), attrs: { type: 'button', 'aria-label': t('ui.score.open', { ip }) } });
+        b.addEventListener('click', () => openScore(ip, session));
+        return b;
+    }
     async function whitelistIp(ip) {
         const ok = await confirmDialog({ title: t('ui.whitelist.addTitle', { ip }), body: t('ui.whitelist.addBody', { ip }), confirm: t('ui.whitelist.addConfirm'), danger: false });
         if (!ok) return false;
@@ -601,10 +1037,12 @@
         { id: 'overview', icon: 'overview', render: renderOverview },
         { id: 'routes', icon: 'routes', render: renderRoutes },
         { id: 'security', icon: 'security', render: renderSecurity },
+        { id: 'rules', icon: 'rules', render: renderRules },
         { id: 'sessions', icon: 'sessions', render: renderSessions },
         { id: 'bans', icon: 'bans', render: renderBans },
         { id: 'logs', icon: 'logs', render: renderLogs },
         { id: 'integrations', icon: 'integrations', render: renderIntegrations },
+        { id: 'certs', icon: 'key', render: renderCerts },
         { sep: true },
         { id: 'settings', icon: 'settings', render: renderSettings },
         { id: 'audit', icon: 'audit', render: renderAudit },
@@ -682,6 +1120,10 @@
             if (e.key === 'Enter' && /^[0-9a-f-]{36}$/i.test(q)) openDecision(q);
         });
 
+        // Load state (dasiiATR), shown only when capacity management is on.
+        const loadLine = h('p', { class: 'muted', attrs: { hidden: true } });
+        root.append(loadLine);
+
         // Recent security events
         const eventsBox = h('div', {}, [skeleton(3)]);
         root.append(sectionHead(t('ui.overview.events')), h('div', { class: 'panel' }, [eventsBox]));
@@ -716,6 +1158,12 @@
                     tileKind: kind,
                     chipList: failing ? [{ text: t('ui.overview.postureOpen', { n: failing }), kind: 'warn' }] : [{ text: t('ui.overview.postureAllGood'), kind: 'ok' }],
                 });
+            }
+            const atr = live.atr;
+            loadLine.hidden = !(atr && atr.enabled);
+            if (atr && atr.enabled) {
+                const queued = atr.queued.critical + atr.queued.normal + atr.queued.low;
+                loadLine.textContent = `${t('ui.atr.load')}: ${t('ui.atr.loadLine', { inFlight: num(atr.inFlight), queued: num(queued), shed: num(atr.shed) })}`;
             }
             clear(eventsBox);
             if (!live.recentBlocks.length) eventsBox.append(emptyState(t('ui.overview.noEvents')));
@@ -888,6 +1336,77 @@
             ])
         );
 
+        // Attack mode (Saldiri Modu)
+        const attackBox = h('div', {}, [skeleton(3)]);
+        root.append(sectionHead(t('ui.attack.title')), panel(null, 'ui.attack.desc', [attackBox]));
+        function drawAttack(st) {
+            clear(attackBox);
+            const kind = st.state === 'attack' ? 'alert' : st.state === 'normal' ? 'ok' : 'warn';
+            attackBox.append(
+                h('div', { class: 'chips' }, [chip(t(`ui.attack.states.${st.state}`), kind), st.override ? chip(t('ui.attack.override', { mode: st.override }), 'plain') : null]),
+                h('p', { class: 'small muted', text: t('ui.attack.since', { when: when(st.since) }) })
+            );
+            const start = h('button', { class: 'btn btn--danger btn--compact', text: t('ui.attack.start'), attrs: { type: 'button', disabled: st.override === 'on' } });
+            const stop = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.attack.stop'), attrs: { type: 'button', disabled: st.override === 'off' } });
+            const auto = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.attack.release'), attrs: { type: 'button', disabled: !st.override } });
+            const set = async (mode) => {
+                try {
+                    drawAttack(await api('POST', '/api/v1/attack', { mode }));
+                    toast(t('ui.common.saved'));
+                } catch (e) {
+                    fail(e);
+                }
+            };
+            start.addEventListener('click', async () => {
+                if (await confirmDialog({ title: t('ui.attack.startTitle'), body: t('ui.attack.startBody'), confirm: t('ui.attack.start') })) set('on');
+            });
+            stop.addEventListener('click', () => set('off'));
+            auto.addEventListener('click', () => set('auto'));
+            attackBox.append(
+                h('div', { class: 'form-actions' }, [start, stop, auto]),
+                toggle({ labelKey: 'ui.attack.auto', hintKey: 'ui.attack.autoHint', checked: st.auto, onChange: (v) => saveConfig({ attackMode: { ...(state.config.attackMode || {}), enabled: v } }) }),
+                h('h3', { class: 'small', text: st.state === 'attack' || st.state === 'recovering' ? t('ui.attack.effectsTitle') : t('ui.attack.effectsInactive') })
+            );
+            const fx = h('ul', { class: 'list' });
+            for (const [k, v] of Object.entries(st.effects)) {
+                if (v === false || (typeof v === 'number' && v >= 1)) continue;
+                fx.append(h('li', { text: t(`ui.attack.effects.${k}`, { v: typeof v === 'number' ? num(v, 2) : '' }) }));
+            }
+            attackBox.append(fx, h('h3', { class: 'small', text: t('ui.attack.timeline') }));
+            if (!st.history.length) attackBox.append(h('p', { class: 'small muted', text: t('ui.attack.timelineEmpty') }));
+            const tl = h('ol', { class: 'list' });
+            for (const e of st.history.slice(0, 10)) {
+                tl.append(h('li', {}, [h('time', { class: 'muted', text: when(e.time) }), h('span', { class: 'grow', text: `${t(`ui.attack.states.${e.from}`)} → ${t(`ui.attack.states.${e.to}`)}` }), h('span', { class: 'muted', text: e.reasons.map((r) => tCode('attack.reasons', r)).join(', ') })]));
+            }
+            attackBox.append(tl);
+        }
+        api('GET', '/api/v1/attack').then(drawAttack, (e) => clear(attackBox).append(errorState(e)));
+
+        // Threat scoring (dasiiShield)
+        const ts = { ...(c.threatScore || {}) };
+        const tp = { warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80, ...(ts.policy || {}) };
+        const half = input({ type: 'number', min: 1, max: 1440, value: ts.halfLifeMinutes || 30 });
+        const warnIn = input({ type: 'number', min: 1, value: tp.warn });
+        const rlIn = input({ type: 'number', min: 1, value: tp.rateLimit });
+        const banIn = input({ type: 'number', min: 1, value: tp.ban });
+        const perMin = input({ type: 'number', min: 1, value: tp.rateLimitPerMinute });
+        const scoreForm = h('form', { attrs: { novalidate: true } }, [
+            h('div', { class: 'form-grid' }, [field('ui.score.halfLife', half), field('ui.score.warn', warnIn), field('ui.score.rateLimit', rlIn), field('ui.score.ban', banIn), field('ui.score.perMinute', perMin)]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        const scoreSave = (patch) => saveConfig({ threatScore: { ...(state.config.threatScore || {}), ...patch } });
+        onSubmit(scoreForm, () =>
+            scoreSave({ halfLifeMinutes: Number(half.value), policy: { ...((state.config.threatScore || {}).policy || {}), warn: Number(warnIn.value), rateLimit: Number(rlIn.value), ban: Number(banIn.value), rateLimitPerMinute: Number(perMin.value) } })
+        );
+        root.append(
+            sectionHead(t('ui.score.settingsTitle')),
+            panel(null, 'ui.score.settingsDesc', [
+                toggle({ labelKey: 'ui.score.enable', hintKey: 'ui.score.enableHint', checked: ts.enabled === true, onChange: (v) => scoreSave({ enabled: v }) }),
+                toggle({ labelKey: 'ui.score.policyEnable', hintKey: 'ui.score.policyHint', checked: Boolean(tp.enabled), onChange: (v) => scoreSave({ policy: { ...((state.config.threatScore || {}).policy || {}), enabled: v } }) }),
+                scoreForm,
+            ])
+        );
+
         // Whitelist
         const wlInput = input({ placeholder: t('ui.whitelist.placeholder'), spellcheck: 'false', autocomplete: 'off' });
         const wlList = h('ul', { class: 'list' });
@@ -961,7 +1480,7 @@
                                 h('td', { class: 'data', text: parts[2] || '' }),
                                 h('td', { class: 'data', text: s.sid }),
                                 h('td', {}, [s.isBanned ? chip(t('ui.sessions.banned'), 'alert') : chip(t('ui.sessions.active'), 'ok')]),
-                                h('td', { class: 'actions' }, [btn]),
+                                h('td', { class: 'actions' }, [scoreButton(s.ip, s.sid), btn]),
                             ])
                         );
                     }
@@ -1044,7 +1563,7 @@
                         h('td', {}, [chip(tCode('banSources', b.source), b.source === 'manual' ? 'plain' : 'warn')]),
                         h('td', { text: when(b.createdAt) }),
                         h('td', { text: b.expiresAt ? when(b.expiresAt) : t('ui.bans.permanent') }),
-                        h('td', { class: 'actions' }, [rm]),
+                        h('td', { class: 'actions' }, [b.target.includes('/') ? null : scoreButton(b.target), rm]),
                     ])
                 );
             }
@@ -1197,6 +1716,131 @@
         draw();
         return box;
     }
+    // ------------------------------------------------------------ certificates
+    function renderCerts(root) {
+        root.append(pageHead(t('ui.titles.certs'), t('ui.certs.subtitle')));
+        const listBox = h('div', {}, [skeleton(3)]);
+        const httpsBox = h('div');
+        const acmeBox = h('div');
+        root.append(
+            sectionHead(t('ui.certs.listTitle')),
+            h('div', { class: 'panel' }, [listBox]),
+            h('div', { class: 'grid-2' }, [
+                h('div', {}, [panel('ui.certs.importTitle', 'ui.certs.importHint', [importForm()]), panel('ui.certs.httpsTitle', 'ui.certs.httpsHint', [httpsBox])]),
+                h('div', {}, [panel('ui.certs.acmeTitle', 'ui.certs.acmeHint', [acmeBox]), panel('ui.certs.originPullTitle', 'ui.certs.originPullHint', [originPullForm()])]),
+            ])
+        );
+        let status = null;
+        async function load() {
+            try {
+                status = await api('GET', '/api/v1/certs');
+                draw();
+            } catch (e) {
+                clear(listBox).append(errorState(e));
+            }
+        }
+        function draw() {
+            clear(listBox);
+            if (!status.certs.length) listBox.append(emptyState(t('ui.certs.empty')));
+            for (const c of status.certs) {
+                const kind = c.expired ? 'alert' : c.daysLeft < 21 ? 'warn' : 'ok';
+                const del = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.certs.delete', { name: c.name }) } }, [icon('trash')]);
+                del.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.certs.deleteTitle'), body: t('ui.certs.deleteBody', { name: c.name }), confirm: t('ui.common.remove') }))) return;
+                    try {
+                        await api('POST', '/api/v1/certs/delete', { name: c.name });
+                        toast(t('ui.certs.deleted'));
+                        load();
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                listBox.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { class: 'data', text: c.name }), h('div', { class: 'muted data', text: c.names.join(', ') })]),
+                        chip(c.expired ? t('ui.certs.expired') : t('ui.certs.daysLeft', { n: num(c.daysLeft) }), kind),
+                        c.cloudflareOrigin ? chip(t('ui.certs.cloudflareOrigin')) : chip(c.issuer || t('ui.common.none')),
+                        h('span', { class: 'muted', text: when(c.validTo) }),
+                        del,
+                    ])
+                );
+            }
+            drawHttps();
+            drawAcme();
+        }
+        function drawHttps() {
+            const s = status.https;
+            const c = state.config.https || {};
+            clear(httpsBox).append(
+                h('div', { class: 'chips' }, [chip(s.listening ? t('ui.certs.listening', { port: s.port }) : t('ui.certs.notListening'), s.listening ? 'ok' : '')]),
+                toggle({ labelKey: 'ui.certs.httpsEnable', hintKey: 'ui.certs.restartHint', checked: c.enabled === true, onChange: (v) => saveConfig({ https: { ...c, enabled: v } }) }),
+                toggle({
+                    labelKey: 'ui.certs.originPullEnable',
+                    hintKey: status.originPullCa ? 'ui.certs.restartHint' : 'ui.certs.originPullNeedsCa',
+                    checked: c.originPull === true,
+                    disabled: !status.originPullCa && c.originPull !== true,
+                    onChange: (v) => saveConfig({ https: { ...(state.config.https || {}), originPull: v } }),
+                })
+            );
+        }
+        function drawAcme() {
+            const a = status.acme;
+            const c = state.config.acme || {};
+            const domains = input({ value: (c.domains || []).join(', '), spellcheck: 'false', placeholder: 'ornek.com, www.ornek.com', 'aria-label': t('ui.certs.acmeDomains') });
+            const email = input({ type: 'email', value: c.email || '', 'aria-label': t('ui.certs.acmeEmail') });
+            const save = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.save'), attrs: { type: 'button' } });
+            save.addEventListener('click', () =>
+                saveConfig({ acme: { ...(state.config.acme || {}), email: email.value.trim(), domains: domains.value.split(',').map((d) => d.trim().toLowerCase()).filter(Boolean) } })
+                    .then(load)
+                    .catch(fail)
+            );
+            const issue = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.certs.acmeIssue'), attrs: { type: 'button', disabled: !a.enabled || !a.domains.length || a.running } });
+            issue.addEventListener('click', async () => {
+                try {
+                    await api('POST', '/api/v1/certs/acme', {});
+                    toast(t('ui.certs.acmeStarted'));
+                    setTimeout(load, 3000);
+                } catch (e) {
+                    fail(e);
+                }
+            });
+            const line = a.lastError ? chip(t('ui.certs.acmeError', { error: a.lastError }), 'alert') : a.lastIssued ? chip(t('ui.certs.acmeIssued', { when: when(a.lastIssued) }), 'ok') : chip(a.running ? t('ui.certs.acmeRunning') : t('ui.certs.acmeIdle'));
+            clear(acmeBox).append(
+                toggle({ labelKey: 'ui.certs.acmeEnable', hintKey: 'ui.certs.acmeEnableHint', checked: c.enabled === true, onChange: (v) => saveConfig({ acme: { ...(state.config.acme || {}), enabled: v } }).then(load) }),
+                field('ui.certs.acmeDomains', domains, 'ui.certs.acmeDomainsHint'),
+                field('ui.certs.acmeEmail', email),
+                h('div', { class: 'chips' }, [line]),
+                h('div', { class: 'form-actions' }, [save, issue])
+            );
+        }
+        function importForm() {
+            const name = input({ spellcheck: 'false', placeholder: 'ornek-com', 'aria-label': t('ui.certs.name') });
+            const cert = h('textarea', { class: 'input textarea', attrs: { rows: 6, spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----', 'aria-label': t('ui.certs.cert') } });
+            const key = h('textarea', { class: 'input textarea', attrs: { rows: 6, spellcheck: 'false', placeholder: '-----BEGIN PRIVATE KEY-----', 'aria-label': t('ui.certs.key') } });
+            const form = h('form', { attrs: { novalidate: true } }, [field('ui.certs.name', name, 'ui.certs.nameHint'), field('ui.certs.cert', cert), field('ui.certs.key', key), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.certs.import'), attrs: { type: 'submit' } })])]);
+            onSubmit(form, async () => {
+                await api('POST', '/api/v1/certs', { name: name.value.trim().toLowerCase(), cert: cert.value, key: key.value });
+                key.value = '';
+                cert.value = '';
+                toast(t('ui.certs.imported'));
+                load();
+            });
+            return form;
+        }
+        function originPullForm() {
+            const pem = h('textarea', { class: 'input textarea', attrs: { rows: 5, spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----', 'aria-label': t('ui.certs.originPullCa') } });
+            const form = h('form', { attrs: { novalidate: true } }, [field('ui.certs.originPullCa', pem), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--secondary', text: t('ui.common.save'), attrs: { type: 'submit' } })])]);
+            onSubmit(form, async () => {
+                await api('POST', '/api/v1/certs/origin-pull-ca', { pem: pem.value });
+                pem.value = '';
+                toast(t('ui.certs.originPullSaved'));
+                load();
+            });
+            return form;
+        }
+        load();
+    }
+
     function renderIntegrations(root) {
         const c = state.config;
         root.append(pageHead(t('ui.titles.integrations'), t('ui.integrations.subtitle')));
@@ -1264,9 +1908,159 @@
                     ]),
                     panel('ui.integrations.metricsTitle', 'ui.integrations.metricsDesc', [metricsStatus, h('div', { class: 'form-actions' }, [genMetrics])]),
                 ]),
-            ])
+            ]),
+            sectionHead(t('ui.notify.title')),
+            h('div', { class: 'grid-2' }, [
+                h('div', {}, [panel('ui.notify.channelsTitle', 'ui.notify.channelsHint', [notifyChannels()]), panel('ui.notify.rulesTitle', null, [notifyRules()])]),
+                h('div', {}, [
+                    panel('ui.notify.telegramTitle', 'ui.notify.telegramHint', [secretForm('telegramBotToken', 'ui.notify.telegramToken', 'ui.notify.telegramPlaceholder')]),
+                    panel('ui.notify.webhookTitle', 'ui.notify.webhookHint', [secretForm('notifyWebhookSecret', 'ui.notify.webhookSecret', 'ui.notify.webhookPlaceholder')]),
+                ]),
+            ]),
+            sectionHead(t('ui.cfsync.title')),
+            h('div', { class: 'grid-2' }, [h('div', {}, [panel('ui.cfsync.bansTitle', 'ui.cfsync.bansHint', [banSyncBox()])]), h('div', {}, [panel('ui.cfsync.dnsTitle', 'ui.cfsync.dnsHint', [dnsBox()])])])
         );
         return {};
+    }
+
+    // Notification channels: list with switch, events, severity, test, remove; add form.
+    function notifyChannels() {
+        const box = h('div');
+        const current = () => {
+            const n = state.config.notifications || {};
+            return Array.isArray(n.channels) ? n.channels.map((c) => ({ ...c })) : [{ id: 'discord', type: 'discord', enabled: true, events: ['*'] }];
+        };
+        const save = (channels) => saveConfig({ notifications: { ...(state.config.notifications || {}), channels } }).then(draw);
+        function draw() {
+            clear(box);
+            const list = current();
+            for (const [i, ch] of list.entries()) {
+                const events = input({ value: (ch.events || ['*']).join(', '), spellcheck: 'false', 'aria-label': t('ui.notify.events') });
+                const sev = select(['info', 'warning', 'critical'].map((s) => [s, t(`ui.notify.severity.${s}`)]), ch.minSeverity || 'info', { 'aria-label': t('ui.notify.minSeverity') });
+                const testBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.notify.test'), attrs: { type: 'button' } });
+                testBtn.addEventListener('click', async () => {
+                    try {
+                        await api('POST', '/api/v1/notify/test', { channel: ch.id });
+                        toast(t('ui.notify.testSent'));
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.notify.remove', { id: ch.id }) } }, [icon('trash')]);
+                rm.addEventListener('click', () => save(list.filter((_, j) => j !== i)).catch(fail));
+                const apply = () => {
+                    list[i] = { ...ch, events: events.value.split(',').map((e) => e.trim()).filter(Boolean), minSeverity: sev.value };
+                    save(list).catch(fail);
+                };
+                events.addEventListener('change', apply);
+                sev.addEventListener('change', apply);
+                box.append(
+                    h('div', { class: 'cert-row' }, [
+                        h('div', { class: 'grow' }, [h('strong', { class: 'data', text: ch.id }), h('div', { class: 'muted', text: t(`ui.notify.types.${ch.type}`) + (ch.chatId ? ` · ${ch.chatId}` : '') + (ch.url ? ` · ${ch.url}` : '') })]),
+                        toggle({ labelKey: 'ui.notify.enabled', checked: ch.enabled !== false, onChange: (v) => ((list[i] = { ...ch, enabled: v }), save(list)) }),
+                        field('ui.notify.events', events),
+                        field('ui.notify.minSeverity', sev),
+                        testBtn,
+                        rm,
+                    ])
+                );
+            }
+            const type = select(['telegram', 'webhook', 'discord'].map((x) => [x, t(`ui.notify.types.${x}`)]), 'telegram', { 'aria-label': t('ui.notify.type') });
+            const id = input({ spellcheck: 'false', placeholder: 'ops', 'aria-label': t('ui.notify.id') });
+            const target = input({ spellcheck: 'false', placeholder: t('ui.notify.targetPlaceholder'), 'aria-label': t('ui.notify.target') });
+            const add = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.notify.add'), attrs: { type: 'button' } });
+            add.addEventListener('click', () => {
+                const ch = { id: id.value.trim().toLowerCase(), type: type.value, enabled: true, events: ['*'] };
+                if (ch.type === 'telegram') ch.chatId = target.value.trim();
+                if (ch.type === 'webhook') ch.url = target.value.trim();
+                save([...current(), ch]).catch(fail);
+            });
+            box.append(h('div', { class: 'form-grid' }, [field('ui.notify.type', type), field('ui.notify.id', id), field('ui.notify.target', target, 'ui.notify.targetHint'), h('div', { class: 'form-actions' }, [add])]));
+        }
+        draw();
+        return box;
+    }
+
+    // Shared rules: cooldown, quiet hours, digest.
+    function notifyRules() {
+        const n = state.config.notifications || {};
+        const q = n.quietHours || {};
+        const cooldown = input({ type: 'number', min: 0, max: 1440, value: n.cooldownMinutes === undefined ? 5 : n.cooldownMinutes, 'aria-label': t('ui.notify.cooldown') });
+        const digest = input({ type: 'number', min: 0, max: 1440, value: n.digestMinutes === undefined ? 60 : n.digestMinutes, 'aria-label': t('ui.notify.digest') });
+        const start = input({ type: 'number', min: 0, max: 23, value: q.start === undefined ? 23 : q.start, 'aria-label': t('ui.notify.quietStart') });
+        const end = input({ type: 'number', min: 0, max: 23, value: q.end === undefined ? 7 : q.end, 'aria-label': t('ui.notify.quietEnd') });
+        const form = h('form', { attrs: { novalidate: true } }, [
+            toggle({ labelKey: 'ui.notify.quiet', hintKey: 'ui.notify.quietHint', checked: q.enabled === true, onChange: (v) => saveConfig({ notifications: { ...(state.config.notifications || {}), quietHours: { ...((state.config.notifications || {}).quietHours || {}), enabled: v } } }) }),
+            h('div', { class: 'form-grid' }, [field('ui.notify.quietStart', start), field('ui.notify.quietEnd', end), field('ui.notify.cooldown', cooldown, 'ui.notify.cooldownHint'), field('ui.notify.digest', digest, 'ui.notify.digestHint')]),
+            h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        onSubmit(form, () => {
+            const cur = state.config.notifications || {};
+            return saveConfig({ notifications: { ...cur, cooldownMinutes: Number(cooldown.value), digestMinutes: Number(digest.value), quietHours: { ...(cur.quietHours || {}), start: Number(start.value), end: Number(end.value) } } });
+        });
+        return form;
+    }
+
+    // Cloudflare ban sync: switch, mode, plan, run.
+    function banSyncBox() {
+        const box = h('div');
+        async function draw(st) {
+            const c = state.config.cloudflareBanSync || {};
+            const mode = select([['dry-run', t('ui.cfsync.modeDry')], ['apply', t('ui.cfsync.modeApply')]], c.mode || 'dry-run', { 'aria-label': t('ui.cfsync.mode') });
+            mode.addEventListener('change', () => saveConfig({ cloudflareBanSync: { ...(state.config.cloudflareBanSync || {}), mode: mode.value } }).catch(fail));
+            const run = (apply) => async () => {
+                try {
+                    draw(await api('POST', '/api/v1/cloudflare/bans/sync', { apply }));
+                } catch (e) {
+                    fail(e);
+                }
+            };
+            const plan = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cfsync.plan'), attrs: { type: 'button' } });
+            plan.addEventListener('click', run(false));
+            const apply = h('button', { class: 'btn btn--primary btn--compact', text: t('ui.cfsync.apply'), attrs: { type: 'button', disabled: (c.mode || 'dry-run') !== 'apply' } });
+            apply.addEventListener('click', run(true));
+            const p = st && st.plan;
+            clear(box).append(
+                toggle({ labelKey: 'ui.cfsync.enable', hintKey: 'ui.cfsync.enableHint', checked: c.enabled === true, onChange: (v) => saveConfig({ cloudflareBanSync: { ...(state.config.cloudflareBanSync || {}), enabled: v } }).then(() => draw(st)) }),
+                field('ui.cfsync.mode', mode, 'ui.cfsync.modeHint'),
+                h('div', { class: 'chips' }, [
+                    st && st.lastError ? chip(t('ui.cfsync.error', { error: st.lastError }), 'alert') : null,
+                    p ? chip(t('ui.cfsync.planLine', { create: num(p.create.length), del: num(p.delete.length), foreign: num(p.foreign), skipped: num(p.skipped.length) }), p.drift ? 'warn' : 'ok') : chip(t('ui.cfsync.noRun')),
+                    st && st.mode === 'apply' ? chip(t('ui.cfsync.applied', { created: num(st.applied.created), deleted: num(st.applied.deleted), failed: num(st.applied.failed) })) : null,
+                ]),
+                h('div', { class: 'form-actions' }, [plan, apply])
+            );
+        }
+        api('GET', '/api/v1/cloudflare/bans').then(draw).catch((e) => clear(box).append(errorState(e)));
+        return box;
+    }
+
+    // DNS state of every route with a fix button for missing records.
+    function dnsBox() {
+        const box = h('div', {}, [skeleton(2)]);
+        const load = () =>
+            api('GET', '/api/v1/cloudflare/dns')
+                .then((r) => {
+                    clear(box);
+                    if (!r.routes.length) return box.append(emptyState(t('ui.routes.empty')));
+                    for (const d of r.routes) {
+                        const kind = d.state === 'ok' ? 'ok' : d.state === 'off' || d.state === 'foreign' ? '' : 'warn';
+                        const fix = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.cfsync.fix'), attrs: { type: 'button', hidden: !['missing', 'differs'].includes(d.state) } });
+                        fix.addEventListener('click', async () => {
+                            try {
+                                await api('POST', '/api/v1/cloudflare/dns/sync', { domain: d.domain });
+                                toast(t('ui.common.saved'));
+                                load();
+                            } catch (e) {
+                                fail(e);
+                            }
+                        });
+                        box.append(h('div', { class: 'cert-row' }, [h('strong', { class: 'grow data', text: d.domain }), chip(t(`ui.cfsync.dnsStates.${d.state}`), kind), fix]));
+                    }
+                })
+                .catch((e) => clear(box).append(errorState(e)));
+        load();
+        return box;
     }
 
     // ---------------------------------------------------------- settings
@@ -1371,6 +2165,15 @@
                 h('div', {}, [panel('ui.password.title', 'ui.password.desc', [pwForm]), panel('ui.totp.title', 'ui.totp.desc', [totpBox])]),
                 h('div', {}, [
                     panel('ui.settings.appearance', null, [field('ui.settings.theme', theme), field('ui.settings.timezone', tz)]),
+                    panel('ui.cache.globalTitle', null, [
+                        toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
+                    ]),
+                    panel('ui.atr.globalTitle', null, [atrSettings(c)]),
+                    panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
+                    panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()]),
+                    panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()]),
+                    panel('ui.ascode.title', 'ui.ascode.hint', [ascodeBox()]),
+                    panel('ui.automation.title', 'ui.automation.hint', [automationBox()]),
                     panel('ui.settings.logsTitle', null, [
                         toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
                         toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),
@@ -1418,6 +2221,438 @@
         return {};
     }
 
+    // ------------------------------------------------------- rule engine
+    function renderRules(root) {
+        const RF = window.RulesForm;
+        let view = null;
+        const addBtn = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.rules.add')]);
+        const historyBtn = h('button', { class: 'btn btn--secondary', attrs: { type: 'button' } }, [icon('clock'), t('ui.rules.history')]);
+        root.append(pageHead(t('ui.titles.rules'), t('ui.rules.subtitle'), h('div', { class: 'form-actions' }, [historyBtn, addBtn])));
+        const head = h('div');
+        const listBox = h('div', {}, [skeleton(6)]);
+        root.append(head, h('p', { class: 'small muted', text: t('ui.rules.orderHelp') }), listBox);
+
+        const nameOf = (it) => (it.builtin ? t(`ui.rules.builtin.${it.check}`) : it.name);
+        function modeChip(it) {
+            if (!it.enabled) return chip(t('ui.rules.modeOff'), 'idle');
+            return it.mode === 'monitor' ? chip(t('ui.rules.modeMonitor'), 'warn') : chip(t('ui.rules.modeEnforce'), 'ok');
+        }
+        async function call(method, path, body, okKey) {
+            try {
+                const r = await api(method, path, body);
+                view = r;
+                draw();
+                if (okKey) toast(t(okKey));
+                return true;
+            } catch (e) {
+                fail(e);
+                return false;
+            }
+        }
+        function draw() {
+            const items = RF.mergedList(view);
+            const order = items.map((i) => i.id);
+            clear(head).append(sectionHead(t('ui.rules.listTitle'), t('ui.rules.count', { n: view.rules.length, max: view.limits.maxRules }), h('span', { class: 'count-pill', text: t('ui.rules.version', { v: view.version }) })));
+            const list = h('ol', { class: 'rule-list', attrs: { 'aria-label': t('ui.rules.listTitle') } });
+            items.forEach((it, idx) => list.append(item(it, idx, order)));
+            clear(listBox).append(list);
+            if (!view.rules.length) listBox.append(h('p', { class: 'small muted', text: t('ui.rules.empty') }));
+        }
+        function item(it, idx, order) {
+            const name = nameOf(it);
+            const up = h('button', { class: 'icon-btn', attrs: { type: 'button', disabled: idx === 0, 'aria-label': t('ui.rules.moveUp', { name }) } }, [icon('chevron', 'icon flip')]);
+            const down = h('button', { class: 'icon-btn', attrs: { type: 'button', disabled: idx === order.length - 1, 'aria-label': t('ui.rules.moveDown', { name }) } }, [icon('chevron')]);
+            up.addEventListener('click', () => call('POST', '/api/v1/rules/reorder', { order: RF.move(order, it.id, -1) }));
+            down.addEventListener('click', () => call('POST', '/api/v1/rules/reorder', { order: RF.move(order, it.id, 1) }));
+            const sw = h('input', { attrs: { type: 'checkbox', role: 'switch', checked: it.enabled, disabled: Boolean(it.locked) || it.id === 'builtin:country', 'aria-label': t('ui.rules.enable', { name }) } });
+            sw.addEventListener('change', async () => {
+                if (!(await call('POST', '/api/v1/rules/toggle', { id: it.id, enabled: sw.checked }))) sw.checked = !sw.checked;
+            });
+            const actions = [up, down, h('label', { class: 'toggle toggle--bare' }, [sw, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })])];
+            const canMode = !it.builtin || it.id === 'builtin:waf';
+            if (canMode && it.enabled) {
+                const mode = select([['monitor', t('ui.rules.modeMonitor')], ['enforce', t('ui.rules.modeEnforce')]], it.mode, { 'aria-label': t('ui.rules.modeOf', { name }) });
+                mode.classList.add('select--compact');
+                mode.addEventListener('change', () => call('POST', '/api/v1/rules/toggle', { id: it.id, mode: mode.value }));
+                actions.push(mode);
+            }
+            if (it.builtin) {
+                const go = h('a', { class: 'icon-btn', attrs: { href: '#/security', 'aria-label': t('ui.rules.builtinSettings', { name }) } }, [icon('settings')]);
+                actions.push(go);
+            } else {
+                const edit = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.rules.edit', { name }) } }, [icon('edit')]);
+                const dup = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.rules.duplicate', { name }) } }, [icon('copy')]);
+                const del = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.rules.delete', { name }) } }, [icon('trash')]);
+                edit.addEventListener('click', () => editor(it));
+                dup.addEventListener('click', () => {
+                    const copy = { ...it, id: RF.uniqueId(`${it.id}-kopya`, view.rules.map((r) => r.id)), name: t('ui.rules.copyOf', { name }), mode: 'monitor' };
+                    editor(copy, true);
+                });
+                del.addEventListener('click', async () => {
+                    if (!(await confirmDialog({ title: t('ui.rules.deleteTitle', { name }), body: t('ui.rules.deleteBody'), confirm: t('ui.rules.deleteConfirm') }))) return;
+                    call('POST', '/api/v1/rules/delete', { id: it.id }, 'ui.rules.deleted');
+                });
+                actions.push(edit, dup, del);
+            }
+            const li = h('li', { class: 'rule-item', attrs: { draggable: 'true' }, data: { id: it.id } }, [
+                h('span', { class: 'rule-item__grip', attrs: { 'aria-hidden': 'true' } }, [icon('grip')]),
+                h('div', { class: 'rule-item__main' }, [
+                    h('div', { class: 'rule-item__name' }, [h('span', { class: it.builtin ? '' : 'data', text: name }), it.builtin ? chip(t('ui.rules.builtinBadge'), 'plain') : null]),
+                    h('div', { class: 'row__facts' }, [
+                        modeChip(it),
+                        it.builtin ? null : chip(tCode('ruleActions', it.action.type), 'plain'),
+                        h('span', { text: t('ui.rules.hits', { h1: num(it.hits.h1), h24: num(it.hits.h24) }) }),
+                        h('span', { text: t('ui.rules.priority', { n: it.priority }) }),
+                    ]),
+                ]),
+                h('div', { class: 'rule-item__actions' }, actions),
+            ]);
+            // Drag to reorder; the arrow buttons do the same from the keyboard.
+            li.addEventListener('dragstart', (e) => {
+                e.dataTransfer.setData('text/plain', it.id);
+                e.dataTransfer.effectAllowed = 'move';
+                li.classList.add('is-dragging');
+            });
+            li.addEventListener('dragend', () => li.classList.remove('is-dragging'));
+            li.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                li.classList.add('is-target');
+            });
+            li.addEventListener('dragleave', () => li.classList.remove('is-target'));
+            li.addEventListener('drop', (e) => {
+                e.preventDefault();
+                li.classList.remove('is-target');
+                const id = e.dataTransfer.getData('text/plain');
+                if (order.includes(id) && id !== it.id) call('POST', '/api/v1/rules/reorder', { order: RF.dropBefore(order, id, it.id) });
+            });
+            return li;
+        }
+
+        // ---- editor drawer ----
+        function editor(rule, isNew = false) {
+            const creating = !rule || isNew;
+            const s = rule ? RF.toState(rule) : RF.emptyState();
+            const titleId = 'rule-editor-title';
+            const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+            const errorBox = h('div', { attrs: { role: 'alert' } });
+            const body = h('div');
+            const jsonArea = h('textarea', { class: 'input textarea', attrs: { rows: 16, spellcheck: 'false', 'aria-label': t('ui.rules.jsonView') } });
+            let jsonMode = false;
+            const result = h('div', { attrs: { 'aria-live': 'polite' } });
+
+            const current = () => (jsonMode ? JSON.parse(jsonArea.value) : RF.toRule(s));
+            const candidate = () => {
+                const r = current();
+                return [...view.rules.filter((x) => x.id !== r.id).map(({ hits, ...rest }) => (void hits, rest)), r];
+            };
+            const showError = (e) => {
+                const friendly = e.code && lookup(`ui.ruleErrors.${codeKey(e.code)}`);
+                clear(errorBox).append(h('div', { class: 'state-error', text: typeof friendly === 'string' ? t('ui.rules.errorAt', { message: friendly, path: e.path || '' }) : e.message }));
+            };
+
+            function condRows(group) {
+                const box = h('div', { class: 'cond-rows' });
+                s[group].forEach((row, i) => {
+                    const def = RF.fieldDef(row.kind);
+                    if (!def.ops.includes(row.op)) row.op = def.ops[0];
+                    const kind = select(RF.FIELDS.map((f) => [f.kind, tCode('ruleFields', f.kind)]), row.kind, { 'aria-label': t('ui.rules.field') });
+                    kind.addEventListener('change', () => {
+                        row.kind = kind.value;
+                        row.value = '';
+                        redraw();
+                    });
+                    const op = select(def.ops.map((o) => [o, tCode('ruleOps', o)]), row.op, { 'aria-label': t('ui.rules.operator') });
+                    op.addEventListener('change', () => {
+                        row.op = op.value;
+                        redraw();
+                    });
+                    let value;
+                    if (row.op === 'exists') {
+                        value = select([['true', t('ui.rules.existsYes')], ['false', t('ui.rules.existsNo')]], String(row.value) === 'false' ? 'false' : 'true', { 'aria-label': t('ui.rules.value') });
+                        row.value = value.value;
+                    } else if (def.type === 'uaClass' && (row.op === 'eq' || row.op === 'neq')) {
+                        value = select(RF.UA_CLASSES.map((c) => [c, t(`ui.bots.${c}`)]), row.value || RF.UA_CLASSES[0], { 'aria-label': t('ui.rules.value') });
+                        row.value = value.value;
+                    } else {
+                        value = input({ value: row.value, spellcheck: 'false', 'aria-label': t('ui.rules.value'), placeholder: tCode('rulePlaceholders', def.type) });
+                    }
+                    value.addEventListener('input', () => (row.value = value.value));
+                    value.addEventListener('change', () => (row.value = value.value));
+                    const cells = [kind];
+                    if (def.named) {
+                        const name = input({ value: row.name, spellcheck: 'false', 'aria-label': t('ui.rules.fieldName'), placeholder: row.kind === 'header' ? 'x-api-key' : 'id' });
+                        name.addEventListener('input', () => (row.name = name.value));
+                        cells.push(name);
+                    }
+                    const rm = h('button', { class: 'icon-btn icon-btn--danger', attrs: { type: 'button', 'aria-label': t('ui.rules.removeCondition') } }, [icon('trash')]);
+                    rm.addEventListener('click', () => {
+                        s[group].splice(i, 1);
+                        redraw();
+                    });
+                    box.append(h('div', { class: 'cond-row' }, [...cells, op, value, rm]));
+                });
+                const add = h('button', { class: 'btn btn--secondary btn--compact', attrs: { type: 'button' } }, [icon('plus'), t('ui.rules.addCondition')]);
+                add.addEventListener('click', () => {
+                    s[group].push({ kind: 'path', name: '', op: 'startsWith', value: '' });
+                    redraw();
+                });
+                box.append(add);
+                return box;
+            }
+
+            function actionFields() {
+                const a = s.action;
+                const bind = (el, key) => {
+                    el.addEventListener('input', () => (a[key] = el.value));
+                    el.addEventListener('change', () => (a[key] = el.value));
+                    return el;
+                };
+                const type = select(RF.ACTIONS.map((x) => [x, tCode('ruleActions', x)]), a.type);
+                type.addEventListener('change', () => {
+                    a.type = type.value;
+                    if (a.type === 'redirect' && ![301, 302, 307, 308].includes(Number(a.status))) a.status = 302;
+                    if (a.type === 'block' && ![400, 401, 403, 404, 410, 429, 451, 503].includes(Number(a.status))) a.status = 403;
+                    redraw();
+                });
+                const grid = h('div', { class: 'form-grid' }, [field('ui.rules.action', type, `ui.ruleActionHelp.${a.type}`)]);
+                if (a.type === 'block') {
+                    grid.append(
+                        field('ui.rules.status', bind(select([400, 401, 403, 404, 410, 429, 451, 503].map((c) => [c, String(c)]), a.status), 'status')),
+                        field('ui.rules.message', bind(select([['', t('ui.rules.messageNone')], ...['default', 'region', 'maintenance', 'tooMany'].map((m) => [m, t(`proxy.ruleMessages.${m}`)])], a.message), 'message'))
+                    );
+                } else if (a.type === 'rate_limit') {
+                    grid.append(
+                        field('ui.rules.rateKey', bind(select([['ip', t('ui.rules.keyIp')], ['ip+host', t('ui.rules.keyIpHost')], ['ip+path', t('ui.rules.keyIpPath')]], a.key), 'key')),
+                        field('ui.rules.rateLimit', bind(input({ type: 'number', min: 1, value: a.limit }), 'limit')),
+                        field('ui.rules.rateWindow', bind(input({ type: 'number', min: 1, max: 3600, value: a.window }), 'window'))
+                    );
+                } else if (a.type === 'tag') grid.append(field('ui.rules.tag', bind(input({ value: a.tag, spellcheck: 'false' }), 'tag')));
+                else if (a.type === 'redirect') {
+                    grid.append(field('ui.rules.status', bind(select([301, 302, 307, 308].map((c) => [c, String(c)]), a.status), 'status')), field('ui.rules.location', bind(input({ value: a.location, spellcheck: 'false', placeholder: '/yeni-adres' }), 'location'), 'ui.rules.locationHint'));
+                } else if (a.type === 'set_header') {
+                    grid.append(
+                        field('ui.rules.headerTarget', bind(select([['response', t('ui.rules.targetResponse')], ['request', t('ui.rules.targetRequest')]], a.target), 'target')),
+                        field('ui.rules.headerName', bind(input({ value: a.name, spellcheck: 'false', placeholder: 'x-frame-options' }), 'name')),
+                        field('ui.rules.headerValue', bind(input({ value: a.value, spellcheck: 'false' }), 'value'))
+                    );
+                } else if (a.type === 'route') {
+                    const hosts = Object.keys((state.summary && state.summary.vhosts) || {});
+                    grid.append(field('ui.rules.routeTo', bind(hosts.length ? select(hosts.map((x) => [x, x]), a.to || hosts[0]) : input({ value: a.to }), 'to')));
+                    if (hosts.length && !a.to) a.to = hosts[0];
+                }
+                return grid;
+            }
+
+            function redraw() {
+                clear(body);
+                if (jsonMode) return body.append(jsonArea);
+                const name = input({ value: s.name, maxlength: 100, required: true });
+                const id = input({ value: s.id, spellcheck: 'false', disabled: !creating });
+                name.addEventListener('input', () => {
+                    s.name = name.value;
+                    if (creating && !isNew && !id.dataset.touched) {
+                        s.id = RF.uniqueId(RF.slug(name.value), view.rules.map((r) => r.id));
+                        id.value = s.id;
+                    }
+                });
+                id.addEventListener('input', () => {
+                    s.id = id.value;
+                    id.dataset.touched = '1';
+                });
+                const prio = input({ type: 'number', min: 0, max: 100000, value: s.priority });
+                prio.addEventListener('input', () => (s.priority = prio.value));
+                const hosts = input({ value: s.hosts, spellcheck: 'false' });
+                hosts.addEventListener('input', () => (s.hosts = hosts.value));
+                const stop = h('input', { attrs: { type: 'checkbox', checked: s.stopOnMatch } });
+                stop.addEventListener('change', () => (s.stopOnMatch = stop.checked));
+                body.append(
+                    h('div', { class: 'form-grid' }, [field('ui.rules.name', name), field('ui.rules.id', id, 'ui.rules.idHint')]),
+                    field('ui.rules.mode', segmented('rule-mode', [['monitor', t('ui.rules.modeMonitor')], ['enforce', t('ui.rules.modeEnforce')]], s.mode, (v) => (s.mode = v), 'ui.rules.mode'), 'ui.rules.modeHint'),
+                    h('div', { class: 'form-grid' }, [field('ui.rules.priorityLabel', prio, 'ui.rules.priorityHint'), field('ui.rules.hosts', hosts, 'ui.rules.hostsHint')]),
+                    h('h3', { class: 'small', text: t('ui.rules.whenAll') }),
+                    condRows('all'),
+                    h('h3', { class: 'small', text: t('ui.rules.whenAny') }),
+                    condRows('any'),
+                    h('h3', { class: 'small', text: t('ui.rules.then') }),
+                    actionFields(),
+                    h('label', { class: 'toggle' }, [h('span', { class: 'toggle__text' }, [h('strong', { text: t('ui.rules.stopOnMatch') }), h('small', { text: t('ui.rules.stopOnMatchHint') })]), stop, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })])
+                );
+            }
+
+            const jsonBtn = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.jsonView'), attrs: { type: 'button', 'aria-pressed': 'false' } });
+            jsonBtn.addEventListener('click', () => {
+                clear(errorBox);
+                try {
+                    if (jsonMode) Object.assign(s, RF.toState(JSON.parse(jsonArea.value)));
+                    else jsonArea.value = JSON.stringify(RF.toRule(s), null, 2);
+                } catch {
+                    return showError({ message: t('ui.rules.jsonInvalid') });
+                }
+                jsonMode = !jsonMode;
+                jsonBtn.textContent = t(jsonMode ? 'ui.rules.formView' : 'ui.rules.jsonView');
+                jsonBtn.setAttribute('aria-pressed', String(jsonMode));
+                redraw();
+            });
+
+            // Test with a made-up request, and replay on recent traffic.
+            const tIp = input({ value: '203.0.113.10', spellcheck: 'false' });
+            const routeHosts = Object.keys((state.summary && state.summary.vhosts) || {});
+            const tHost = routeHosts.length ? select(routeHosts.map((x) => [x, x]), routeHosts[0]) : input({ placeholder: 'ornek.com' });
+            const tUrl = input({ value: '/', spellcheck: 'false' });
+            const testBtn = h('button', { class: 'btn btn--secondary', text: t('ui.rules.test'), attrs: { type: 'button' } });
+            const dryBtn = h('button', { class: 'btn btn--secondary', text: t('ui.rules.dryRun'), attrs: { type: 'button' } });
+            testBtn.addEventListener('click', async () => {
+                clear(errorBox);
+                try {
+                    const r = await api('POST', '/api/v1/rules/test', { request: { ip: tIp.value.trim(), host: tHost.value.trim(), url: tUrl.value.trim() || '/', headers: { 'user-agent': navigator.userAgent } }, rules: candidate() });
+                    const mine = r.matched.some((m) => m.id === current().id);
+                    clear(result).append(
+                        h('div', { class: 'chips' }, [
+                            r.action === 'proxy' ? chip(t('ui.decision.allowed'), 'ok') : chip(tCode('ruleOutcomes', r.action), 'alert'),
+                            mine ? chip(t('ui.rules.testMatched'), 'warn') : chip(t('ui.rules.testNotMatched'), 'idle'),
+                        ]),
+                        traceList(r.trace)
+                    );
+                } catch (e) {
+                    showError(e);
+                }
+            });
+            dryBtn.addEventListener('click', async () => {
+                clear(errorBox);
+                try {
+                    const r = await api('POST', '/api/v1/rules/dry-run', { rules: candidate() });
+                    clear(result);
+                    if (!r.samples) return result.append(emptyState(t('ui.rules.dryRunEmpty')));
+                    result.append(h('p', { class: 'small', text: t('ui.rules.dryRunSummary', { samples: num(r.samples), changed: num(r.changed), blocked: num(r.final.reject + r.final.drop) }) }));
+                    const tbody = h('tbody');
+                    for (const row of r.rules) {
+                        const known = RF.mergedList(view).find((x) => x.id === row.id);
+                        tbody.append(h('tr', {}, [h('td', { class: 'data', text: known ? nameOf(known) : row.id }), h('td', {}, [row.mode === 'monitor' ? chip(t('ui.rules.modeMonitor'), 'warn') : chip(t('ui.rules.modeEnforce'), 'ok')]), h('td', { text: num(row.matches) })]));
+                    }
+                    if (r.rules.length) result.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['rule', 'mode', 'matches'].map((k) => h('th', { text: t(`ui.rules.dryCol.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+                } catch (e) {
+                    showError(e);
+                }
+            });
+
+            const save = h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'button' } });
+            const drawer = h('aside', { class: 'drawer drawer--wide', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+                h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.rules.figure') }), h('h2', { text: creating ? t('ui.rules.addTitle') : t('ui.rules.editTitle', { name: rule.name }), attrs: { id: titleId } })]), h('div', { class: 'form-actions' }, [jsonBtn, closeBtn])]),
+                errorBox,
+                body,
+                h('div', { class: 'form-actions' }, [save]),
+                h('h3', { class: 'small', text: t('ui.rules.tryTitle') }),
+                h('p', { class: 'small muted', text: t('ui.rules.tryHelp') }),
+                h('div', { class: 'form-grid' }, [field('ui.whatif.ip', tIp), field('ui.whatif.host', tHost), field('ui.whatif.path', tUrl)]),
+                h('div', { class: 'form-actions' }, [testBtn, dryBtn]),
+                result,
+            ]);
+            const close = openLayer(drawer, { drawer: true });
+            closeBtn.addEventListener('click', close);
+            save.addEventListener('click', async () => {
+                clear(errorBox);
+                save.disabled = true;
+                try {
+                    const r = current();
+                    view = await api('POST', creating ? '/api/v1/rules' : '/api/v1/rules/update', r);
+                    toast(t('ui.rules.saved', { name: r.name }));
+                    close();
+                    draw();
+                } catch (e) {
+                    showError(e instanceof SyntaxError ? { message: t('ui.rules.jsonInvalid') } : e);
+                } finally {
+                    save.disabled = false;
+                }
+            });
+            redraw();
+        }
+
+        // ---- version history drawer ----
+        async function history() {
+            const titleId = 'rule-history-title';
+            const closeBtn = h('button', { class: 'icon-btn', attrs: { type: 'button', 'aria-label': t('ui.common.close') } }, [icon('close')]);
+            const content = h('div', {}, [skeleton(5)]);
+            const drawer = h('aside', { class: 'drawer', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
+                h('div', { class: 'drawer__head' }, [h('div', {}, [h('div', { class: 'figure', text: t('ui.rules.figure') }), h('h2', { text: t('ui.rules.history'), attrs: { id: titleId } })]), closeBtn]),
+                content,
+            ]);
+            const close = openLayer(drawer, { drawer: true });
+            closeBtn.addEventListener('click', close);
+            try {
+                const versions = await api('GET', '/api/v1/rules/versions');
+                clear(content);
+                if (!versions.length) return content.append(emptyState(t('ui.rules.historyEmpty')));
+                for (const v of versions) {
+                    const diffBox = h('div');
+                    const showDiff = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.showDiff'), attrs: { type: 'button', 'aria-expanded': 'false' } });
+                    showDiff.addEventListener('click', async () => {
+                        if (diffBox.firstChild) {
+                            clear(diffBox);
+                            return showDiff.setAttribute('aria-expanded', 'false');
+                        }
+                        try {
+                            const now = await api('GET', `/api/v1/rules/version?version=${v.version}`);
+                            const prev = versions.some((x) => x.version === v.version - 1) ? await api('GET', `/api/v1/rules/version?version=${v.version - 1}`) : { rules: [] };
+                            const diff = RF.diffRules(prev.rules, now.rules);
+                            const list = h('ul', { class: 'list' });
+                            if (!diff.length) list.append(h('li', { class: 'muted', text: t('ui.rules.diffNone') }));
+                            for (const d of diff) {
+                                list.append(
+                                    h('li', {}, [
+                                        chip(tCode('ruleDiff', d.change), d.change === 'added' ? 'ok' : d.change === 'removed' ? 'alert' : 'warn'),
+                                        h('span', { class: 'grow data', text: d.id }),
+                                        d.fields ? h('span', { class: 'muted', text: d.fields.map((f) => tCode('ruleDiffFields', f)).join(', ') }) : null,
+                                    ])
+                                );
+                            }
+                            diffBox.append(list);
+                            showDiff.setAttribute('aria-expanded', 'true');
+                        } catch (e) {
+                            diffBox.append(errorState(e));
+                        }
+                    });
+                    const isCurrent = v.version === view.version;
+                    const back = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.rules.rollback'), attrs: { type: 'button', disabled: isCurrent } });
+                    back.addEventListener('click', async () => {
+                        if (!(await confirmDialog({ title: t('ui.rules.rollbackTitle', { v: v.version }), body: t('ui.rules.rollbackBody'), confirm: t('ui.rules.rollback'), danger: false }))) return;
+                        if (await call('POST', '/api/v1/rules/rollback', { version: v.version }, 'ui.rules.rolledBack')) close();
+                    });
+                    content.append(
+                        h('div', { class: 'panel' }, [
+                            h('div', { class: 'card__title' }, [h('span', { text: t('ui.rules.version', { v: v.version }) }), isCurrent ? chip(t('ui.rules.current'), 'ok') : null]),
+                            h('p', { class: 'small muted data', text: `${when(Date.parse(v.time))} · ${v.author}` }),
+                            h('div', { class: 'chips' }, [
+                                v.summary.added.length ? chip(t('ui.rules.sumAdded', { n: v.summary.added.length }), 'ok') : null,
+                                v.summary.changed.length ? chip(t('ui.rules.sumChanged', { n: v.summary.changed.length }), 'warn') : null,
+                                v.summary.removed.length ? chip(t('ui.rules.sumRemoved', { n: v.summary.removed.length }), 'alert') : null,
+                                v.summary.builtins ? chip(t('ui.rules.sumOrder'), 'plain') : null,
+                                v.summary.note ? chip(t('ui.rules.sumRollback'), 'plain') : null,
+                            ]),
+                            h('div', { class: 'form-actions' }, [showDiff, back]),
+                            diffBox,
+                        ])
+                    );
+                }
+            } catch (e) {
+                clear(content).append(errorState(e));
+            }
+        }
+
+        addBtn.addEventListener('click', () => editor(null));
+        historyBtn.addEventListener('click', history);
+        api('GET', '/api/v1/rules').then(
+            (v) => {
+                view = v;
+                draw();
+                const open = sessionStorageGet('openRule');
+                const target = open && view.rules.find((r) => r.id === open);
+                if (target) editor(target);
+            },
+            (e) => clear(listBox).append(errorState(e))
+        );
+        return {};
+    }
+
     // ============================================================ shell
     function currentTheme() {
         try {
@@ -1433,6 +2668,24 @@
         } catch {
             // storage blocked; the theme still applies for this visit
         }
+    }
+
+    // Banner above every page while attack mode is active or traffic is
+    // elevated; fed by the live summary.
+    function drawAttackBanner(live) {
+        const a = live && live.attack;
+        let banner = $('attack-banner');
+        if (!a || a.state === 'normal') {
+            if (banner) banner.remove();
+            return;
+        }
+        if (!banner) {
+            banner = h('div', { class: 'attack-banner', attrs: { id: 'attack-banner', role: 'status' } });
+            $('main').prepend(banner);
+        }
+        const key = a.state === 'attack' ? 'ui.attack.banner' : a.state === 'recovering' ? 'ui.attack.bannerRecovering' : 'ui.attack.bannerElevated';
+        banner.className = `attack-banner attack-banner--${a.state}`;
+        clear(banner).append(h('span', { class: 'live-dot live-dot--alert' }), h('strong', { text: t(key) }), h('a', { attrs: { href: '#/security' }, text: t('ui.attack.bannerLink') }));
     }
 
     function navButton(p, bottom) {
@@ -1485,6 +2738,7 @@
         state.summary = s;
         state.config = s.config;
         state.live = s.live;
+        drawAttackBanner(s.live);
         state.tz = s.config.timezone || 'Europe/Istanbul';
         $('profile-version').textContent = t('ui.profile.version', { version: s.version });
     }
@@ -1501,6 +2755,7 @@
             } catch {
                 return;
             }
+            drawAttackBanner(state.live);
             if (state.pageApi && state.pageApi.onLive) state.pageApi.onLive(state.live);
         });
         es.addEventListener('error', async () => {
@@ -1720,6 +2975,79 @@
         });
     }
 
+    // First-run wizard inside the login card: code + password, then time zone
+    // and an optional first route; one request at the end.
+    async function showWizard() {
+        let info = { needed: true, codeFile: 'setup-token' };
+        try {
+            info = await api('GET', '/api/setup');
+        } catch {
+            // keep defaults
+        }
+        if (!info.needed) return;
+        const card = document.querySelector('.login__card');
+        const form = $('login-form');
+        form.hidden = true;
+        const code = input({ autocomplete: 'off', spellcheck: 'false', 'aria-label': t('ui.wizard.code') });
+        const pw = input({ type: 'password', autocomplete: 'new-password', 'aria-label': t('ui.wizard.password') });
+        const pw2 = input({ type: 'password', autocomplete: 'new-password', 'aria-label': t('ui.wizard.passwordAgain') });
+        let zone = 'Europe/Istanbul';
+        try {
+            zone = Intl.DateTimeFormat().resolvedOptions().timeZone || zone;
+        } catch {
+            // default
+        }
+        const tz = input({ value: zone, spellcheck: 'false', 'aria-label': t('ui.wizard.timezone') });
+        const domain = input({ spellcheck: 'false', placeholder: 'ornek.com', 'aria-label': t('ui.wizard.domain') });
+        const port = input({ type: 'number', min: 1, max: 65535, placeholder: '3000', 'aria-label': t('ui.wizard.port') });
+        const err = h('p', { class: 'login__error', attrs: { role: 'alert' } });
+        const step1 = h('div', {}, [h('p', { class: 'muted small', text: t('ui.wizard.codeHint', { file: info.codeFile || 'setup-token' }) }), field('ui.wizard.code', code), field('ui.wizard.password', pw, 'ui.wizard.passwordHint'), field('ui.wizard.passwordAgain', pw2)]);
+        const step2 = h('div', { attrs: { hidden: true } }, [field('ui.wizard.timezone', tz), h('p', { class: 'muted small', text: t('ui.wizard.routeHint') }), field('ui.wizard.domain', domain), field('ui.wizard.port', port)]);
+        const next = h('button', { class: 'btn btn--primary', text: t('ui.wizard.next'), attrs: { type: 'button' } });
+        const back = h('button', { class: 'btn btn--secondary', text: t('ui.wizard.back'), attrs: { type: 'button', hidden: true } });
+        const finish = h('button', { class: 'btn btn--primary', text: t('ui.wizard.finish'), attrs: { type: 'submit', hidden: true } });
+        const wizard = h('form', { attrs: { novalidate: true, id: 'setup-form' } }, [h('h2', { text: t('ui.wizard.title') }), step1, step2, err, h('div', { class: 'form-actions' }, [back, next, finish])]);
+        next.addEventListener('click', () => {
+            err.textContent = '';
+            if (!code.value.trim()) return (err.textContent = t('ui.wizard.codeMissing'));
+            if (pw.value !== pw2.value) return (err.textContent = t('ui.wizard.mismatch'));
+            step1.hidden = true;
+            step2.hidden = false;
+            next.hidden = true;
+            back.hidden = false;
+            finish.hidden = false;
+        });
+        back.addEventListener('click', () => {
+            step1.hidden = false;
+            step2.hidden = true;
+            next.hidden = false;
+            back.hidden = true;
+            finish.hidden = true;
+        });
+        wizard.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            finish.disabled = true;
+            err.textContent = '';
+            try {
+                const body = { code: code.value.trim(), password: pw.value, timezone: tz.value.trim() };
+                if (domain.value.trim()) body.route = { domain: domain.value.trim().toLowerCase(), port: port.value.trim() };
+                const r = await api('POST', '/api/setup', body);
+                state.csrf = r.csrfToken;
+                state.session = await api('GET', '/api/session');
+                wizard.remove();
+                form.hidden = false;
+                await showApp();
+            } catch (x) {
+                err.textContent = x.message;
+                if (x.code === 'setup.code' || x.code === 'password.weak') back.click();
+            } finally {
+                finish.disabled = false;
+            }
+        });
+        card.append(wizard);
+        code.focus();
+    }
+
     function applyStaticText() {
         for (const n of document.querySelectorAll('[data-i18n]')) n.textContent = t(n.dataset.i18n);
         for (const n of document.querySelectorAll('[data-i18n-label]')) n.setAttribute('aria-label', t(n.dataset.i18nLabel));
@@ -1745,7 +3073,7 @@
                 await showApp();
             } else {
                 showLogin();
-                if (!s.passwordSet) $('login-error').textContent = t('ui.login.noPassword');
+                if (!s.passwordSet) showWizard();
             }
         } catch (e) {
             showLogin();

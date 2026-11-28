@@ -15,7 +15,24 @@ const { createMetrics } = require('./stats/metrics');
 const { createDecisionLog } = require('./stats/decisions');
 const { createVerifier } = require('./security/bots');
 const { createHealth } = require('./proxy/health');
+const { createBalancer } = require('./proxy/balancer');
+const { createMicrocache } = require('./proxy/cache');
+const { createAtr } = require('./proxy/atr');
+const { createTlsManager } = require('./tls/manager');
+const { createBanSync } = require('./integrations/cfbans');
+const { createTokenStore } = require('./admin/tokens');
+const { createWebhooks } = require('./integrations/webhooks');
+const { createPluginHost } = require('./plugins/loader');
+const { createStatusPage } = require('./status/page');
+const { createStorage } = require('./storage');
 const { createNotifier } = require('./integrations/notifier');
+const { createCloudflareClient } = require('./integrations/cloudflare');
+const { createRuleStore } = require('./rules/store');
+const { createThreatScore } = require('./security/score');
+const { createAttackMode } = require('./security/attack');
+const { monitorEventLoopDelay } = require('perf_hooks');
+const { createRuleEngine } = require('./rules/engine');
+const { normalizeHost } = require('./config/vhosts');
 const { createIpResolver, canonicalIp, buildBlockList, contains } = require('./security/ip');
 const { createBanStore } = require('./security/bans');
 const { createRateLimiter } = require('./security/ratelimit');
@@ -23,18 +40,17 @@ const { createVhostStore } = require('./config/vhosts');
 const { createSettings } = require('./config/settings');
 const { createPipeline } = require('./proxy/pipeline');
 const { createForwarder } = require('./proxy/forward');
-const { createDebouncedWriter } = require('./util/atomic-write');
+const { createDebouncedWriter, writeFileAtomic, writeFileAtomicSync } = require('./util/atomic-write');
 const { createDpSessionApi, generateApiKey } = require('./sessions/api');
 const { createAuth } = require('./admin/auth');
 const { createAuditLog } = require('./admin/audit');
 const { createDashboardServer } = require('./admin/server');
 const { hashPasswordSync } = require('./admin/password');
-const { t } = require('./i18n');
+const { t, loadLocale } = require('./i18n');
 const { version } = require('../package.json');
 
 const ROOT_DIR = path.join(__dirname, '..');
 const MAX_DP_SESSIONS = 50000;
-const CF_COMMENT = 'Added via dasiiproxy';
 const CHEAP_REJECT = new Set(['blacklist', 'origin.notCloudflare', 'host.invalid', 'honeypot']);
 const ERROR_PAGE_CSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ERROR_CODES = [400, 401, 403, 404, 405, 413, 414, 429, 500, 502, 503, 504, 505];
@@ -57,12 +73,44 @@ function createApp(options = {}) {
     const watchers = [];
     const writers = [];
     let dashboardPort = 8081;
+    // Cluster role (src/cluster/supervisor.js): null for a single process,
+    // else { role: 'leader' | 'follower', slot, send(msg), onMessage(fn) }.
+    // The leader serves the dashboard and owns every data file; followers
+    // only proxy, send bans and samples to the leader, and reload the files
+    // the leader writes.
+    const clusterRole = options.cluster || null;
+    const follower = Boolean(clusterRole && clusterRole.role === 'follower');
+    // Outbound webhooks (leader / single process only). Set up below once
+    // settings exist; events before that are dropped.
+    let webhooks = null;
+    let pluginHost = null;
+    const emitEvent = (event, data) => {
+        if (webhooks) webhooks.emit(event, data);
+        if (pluginHost) pluginHost.emit(event, data);
+    };
+    const NO_WRITER = { schedule() {}, flush: () => Promise.resolve() };
 
     const settings = createSettings({ dataDir, env: options.env || process.env, log, hashLegacyPassword: hashPasswordSync });
     settings.load();
     const cfg = () => settings.get();
+    if (!follower) webhooks = createWebhooks({ getConfig: cfg, log, ...(options.webhookSend ? { send: options.webhookSend } : {}) });
+    // Trusted plugins (off by default); every worker loads them.
+    pluginHost = createPluginHost({ dataDir, getConfig: cfg, getPublicConfig: () => settings.publicView(), log });
+    pluginHost.load();
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
+
+    // ---- TLS (HTTPS listener, certificates, ACME) ----
+    const tlsManager = createTlsManager({
+        dataDir,
+        getConfig: cfg,
+        log,
+        // ACME challenge answers must reach every worker.
+        broadcast: (msg) => clusterRole && !follower && clusterRole.send(msg),
+        fetchImpl: options.acmeFetch,
+        acmePollMs: options.acmePollMs,
+    });
+    let httpsServer = null;
 
 
     const logsDir = path.join(dataDir, 'logs');
@@ -111,7 +159,7 @@ function createApp(options = {}) {
         if (res.headersSent) return res.destroy();
         const headers = { 'Cache-Control': 'no-store', 'X-Request-Id': ctx.requestId, ...extraHeaders };
         if (status === 429) headers['Retry-After'] = '60';
-        if (status === 503) headers['Retry-After'] = '300';
+        if (status === 503 && !headers['Retry-After']) headers['Retry-After'] = '300';
         if (cfg().preferDefaultStaticPages === false || !staticPagesCache[status]) {
             res.writeHead(status, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' });
             return res.end(status + ' ' + http.STATUS_CODES[status] + '\nRequest ID: ' + ctx.requestId + '\n');
@@ -121,9 +169,54 @@ function createApp(options = {}) {
         res.end(renderErrorPage(status, ctx));
     }
 
-    const notifier = createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
+    // Followers stay silent: health and attack events are also seen by the
+    // leader, so one alert goes out per cluster.
+    const notifier = follower ? { notify() {}, tick() {}, test: () => ({ ok: false, code: 'notify.notConfigured' }), status: () => null } : createNotifier({ getConfig: cfg, log, timeZone: () => cfg().timezone });
+    {
+        const timer = setInterval(() => notifier.tick(), 60000);
+        timer.unref();
+        timers.push(timer);
+    }
 
+    const balancer = createBalancer();
+    // Capacity-aware admission (off by default); loopDelay is the attack
+    // sampler's event-loop histogram of the current window.
+    const atr = createAtr({ getSettings: cfg, getLoopDelayMs: () => loopDelay.percentile(99) / 1e6 });
+    const microcache = createMicrocache({ maxEntries: cfg().microcacheMaxEntries || 10000, maxBytes: (cfg().microcacheMaxMB || 64) * 1024 * 1024 });
+
+    // Answer from a cache entry.
+    function sendCached(req, res, ctx, entry, label) {
+        const headers = stripForCache(entry.headers);
+        for (const [k, v] of Object.entries(ctx.responseHeaders || {})) if (!headers.has(k.toLowerCase())) headers.set(k.toLowerCase(), v);
+        // Rule response headers apply to cached answers exactly as to forwarded ones.
+        if (ctx.ruleResponseHeaders) for (const [k, v] of ctx.ruleResponseHeaders) headers.set(k, v);
+        if (ctx.cacheHeader) headers.set('x-dasii-cache', label);
+        headers.set('age', String(Math.max(0, Math.floor((Date.now() - entry.storedAt) / 1000))));
+        headers.set('content-length', String(entry.body.length));
+        const raw = [];
+        for (const [k, v] of headers) for (const x of [].concat(v)) raw.push(k, String(x));
+        res.writeHead(entry.status, raw);
+        res.end(req.method === 'HEAD' ? undefined : entry.body);
+    }
+    const CACHE_DROP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'content-length', 'age', 'x-dasii-cache', 'set-cookie', 'upgrade', 'te', 'trailer', 'proxy-connection']);
+    function stripForCache(h) {
+        const m = new Map();
+        for (const [k, v] of Object.entries(h)) if (!CACHE_DROP.has(k) && !['__proto__', 'constructor', 'prototype'].includes(k)) m.set(k, v);
+        return m;
+    }
+    // Compression settings for a request, or null: only for clients that did
+    // not come through Cloudflare (it compresses), never under attack or
+    // when the event loop is busy.
+    function compressionFor(route, ctx) {
+        const c = cfg().compression;
+        if (!c || c.enabled !== true || route.options.compress === false) return null;
+        if (ctx.client && ctx.client.viaCloudflare) return null;
+        // loopDelay: the attack sampler's histogram of the current window (cheap).
+        if (attack.active() || loopDelay.percentile(99) / 1e6 > (c.maxEventLoopDelayMs || 100)) return null;
+        return { minBytes: c.minBytes || 1024, gzipLevel: c.gzipLevel || 6, brotliQuality: c.brotliQuality || 4 };
+    }
     const forwarder = createForwarder({
+        balancer,
         log,
         shouldReplace,
         errorResponse: (res, status, ctx) => sendError(res, status, ctx),
@@ -137,7 +230,34 @@ function createApp(options = {}) {
 
     // ---- Blacklist (IPs and CIDR ranges, optional expiry) ----
     const blacklistPath = path.join(dataDir, 'blacklist.json');
-    const banStore = createBanStore({ file: blacklistPath, log });
+    const banStore = createBanStore({ file: blacklistPath, log, readOnly: follower });
+    // A follower applies a ban at once and asks the leader to store it.
+    // Until the leader's file shows it, the ban is re-applied after every
+    // reload of blacklist.json (kept for 60 s).
+    const pendingBans = new Map(); // target -> { opts, at }
+    function storeBan(target, opts) {
+        const entry = banStore.ban(target, opts);
+        if (!follower && entry) emitEvent('ban.created', { target, source: opts.source || 'manual', reason: opts.reason || '' });
+        if (follower && entry) {
+            pendingBans.set(target, { opts, at: Date.now() });
+            clusterRole.send({ type: 'ban', target, opts });
+        }
+        return entry;
+    }
+    function reloadBans() {
+        const parsed = banStore.load() === true;
+        if (!follower) return;
+        const t = Date.now();
+        for (const [target, p] of pendingBans) {
+            // Confirmed only when the leader's file was read and holds the ban
+            // with at least the same expiry; a later disappearance is an unban.
+            const e = parsed ? banStore.get(target) : null;
+            const until = Number.isFinite(p.opts.durationMs) ? p.at + p.opts.durationMs : null;
+            const covered = e && (e.expiresAt === null || (until !== null && e.expiresAt >= until - 1000));
+            if (t - p.at > 60000 || covered) pendingBans.delete(target);
+            if (!covered && t - p.at <= 60000) banStore.ban(target, { ...p.opts, durationMs: Number.isFinite(p.opts.durationMs) ? Math.max(1000, p.opts.durationMs - (t - p.at)) : p.opts.durationMs });
+        }
+    }
     banStore.load();
     writers.push(banStore);
 
@@ -163,18 +283,23 @@ function createApp(options = {}) {
         // a ban; a range covering the IP does not stop an exact entry.
         ban(ip, opts) {
             const before = banStore.get(ip);
-            const entry = banStore.ban(ip, opts);
+            const entry = storeBan(ip, opts);
             return Boolean(entry) && entry !== before;
         },
-        unban: (ip) => banStore.remove(ip),
+        unban(ip) {
+            const removed = banStore.remove(ip);
+            // The supervisor forgets the ban and every follower drops it.
+            if (removed && clusterRole && !follower) clusterRole.send({ type: 'unban', target: ip });
+            return removed;
+        },
     };
 
     const limiter = createRateLimiter({
-        getSettings: cfg,
+        getSettings: () => effectiveConfig(),
         onBan(ip, key, durationMs, strike) {
             // Ban the whole IPv6 /64, since the limiter counts it as one client.
             const target = key.includes('/') ? key : ip;
-            banStore.ban(target, { reason: `rate limit (strike ${strike})`, source: 'rateLimit', durationMs });
+            storeBan(target, { reason: `rate limit (strike ${strike})`, source: 'rateLimit', durationMs });
             log.warn('[AUTO BAN]', target, `${Math.round(durationMs / 60000)} min`);
         },
     });
@@ -198,6 +323,7 @@ function createApp(options = {}) {
     const health = createHealth({
         vhosts,
         intervalMs: options.healthIntervalMs || 30000,
+        onUpstream: (u, ok) => balancer.setActive(u, ok),
         onChange(host, status) {
             log.warn('[HEALTH]', host, status);
             notifier.notify(status === 'down' ? 'upstream.down' : 'upstream.up', host, status === 'down' ? t('notify.upstreamDown') : null);
@@ -209,8 +335,10 @@ function createApp(options = {}) {
     // hotDomainDetect is read per event so it can be switched at runtime.
     function startWatchers() {
         const reloaders = {
-            [path.basename(vhostsPath)]: () => vhosts.load(),
-            [path.basename(blacklistPath)]: () => banStore.load(),
+            [path.basename(vhostsPath)]: () => reloadVhosts(),
+            [path.basename(blacklistPath)]: () => reloadBans(),
+            'rules.json': () => ruleStore.load(),
+            'attack-control.json': () => follower || readAttackControl(),
             [path.basename(settings.paths.configPath)]: () => {
                 try {
                     settings.load();
@@ -226,7 +354,8 @@ function createApp(options = {}) {
             try {
                 const w = fs.watch(dir, (eventType, filename) => {
                     const fn = filename && reloaders[String(filename)];
-                    if (!fn || !cfg().hotDomainDetect) return;
+                    // Followers always follow the leader's files.
+                    if (!fn || (!cfg().hotDomainDetect && !follower)) return;
                     clearTimeout(pending.get(fn));
                     pending.set(fn, setTimeout(fn, 150));
                 });
@@ -239,25 +368,40 @@ function createApp(options = {}) {
     }
 
     // ---- dpsession: fingerprint -> session UUID ----
-    const dpSessionsPath = path.join(dataDir, 'dpsessions.json');
+    // Sessions and statistics go through the storage adapter (json or sqlite).
+    const storage = createStorage({ dataDir, kind: cfg().storage, log });
     let dpSessions = new Map();
     {
-        const { value, error } = readJson(dpSessionsPath, {});
+        const { value, error } = storage.read('dpsessions');
         if (error) log.error('[dpSession ERROR] dpsessions.json could not be read:', error.message);
         else dpSessions = new Map(Object.entries(value || {}));
         log.info('[dpSession] loaded', dpSessions.size, 'session(s)');
     }
-    const sessionsWriter = createDebouncedWriter(dpSessionsPath, () => JSON.stringify(Object.fromEntries(dpSessions)), {
+    const sessionsWriter = follower ? NO_WRITER : storage.writer('dpsessions', () => JSON.stringify(Object.fromEntries(dpSessions)), {
         delayMs: 2000,
         onError: (e) => log.error('[dpSession ERROR] save failed:', e.message),
     });
     writers.push(sessionsWriter);
+    // First-seen times for the rule field session.age (memory only; sessions
+    // loaded from disk count from process start).
+    const dpFirstSeen = new Map();
+    const startedAt = Date.now();
+    function getSessionAge(ip, req) {
+        const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
+        const fingerprint = `${ip}|${ua}|${String(req.headers['accept-language'] || 'unknown').slice(0, 128)}`;
+        const seen = dpFirstSeen.get(fingerprint);
+        if (seen) return Math.floor((Date.now() - seen) / 1000);
+        return dpSessions.has(fingerprint) ? Math.floor((Date.now() - startedAt) / 1000) : 0;
+    }
     function getDpSession(ip, req) {
         const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
         const acceptLang = String(req.headers['accept-language'] || 'unknown').slice(0, 128);
         const fingerprint = `${ip}|${ua}|${acceptLang}`;
         const existing = dpSessions.get(fingerprint);
         if (existing) return existing;
+        dpFirstSeen.set(fingerprint, Date.now());
+        attackWindow.newSessions++;
+        if (dpFirstSeen.size > MAX_DP_SESSIONS) dpFirstSeen.delete(dpFirstSeen.keys().next().value);
         if (dpSessions.size >= MAX_DP_SESSIONS) {
             // Drop the oldest 10% (Map keeps insertion order), not everything.
             let n = MAX_DP_SESSIONS / 10;
@@ -279,9 +423,8 @@ function createApp(options = {}) {
 
     // ---- Metrics (live, rolling window, history) ----
     const metrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
-    const metricsPath = path.join(dataDir, 'stats.json');
-    metrics.restore(readJson(metricsPath, null).value);
-    const metricsWriter = createDebouncedWriter(metricsPath, () => JSON.stringify(metrics), {
+    metrics.restore(storage.read('stats').value || null);
+    const metricsWriter = follower ? NO_WRITER : storage.writer('stats', () => JSON.stringify(metrics), {
         delayMs: 1000,
         onError: (e) => log.error('[STATS] save failed:', e.message),
     });
@@ -322,14 +465,106 @@ function createApp(options = {}) {
     // ---- Proxy server ----
     const decisions = createDecisionLog();
     const botVerifier = options.botVerifier || createVerifier();
-    const pipeline = createPipeline({
+    // ---- Attack mode (Saldiri Modu) ----
+    // While active, the settings below are seen through effectiveConfig():
+    // stricter per-client limit, stricter bot policy, lower score thresholds.
+    // The derived object is cached so compiled rule sets are reused.
+    const attack = createAttackMode({ getSettings: cfg, onTransition: (from, to, info) => onAttackTransition(from, to, info) });
+    let memoBase = null;
+    let memoEffects = null;
+    let memoOut = null;
+    function effectiveConfig() {
+        const c = cfg();
+        const e = attack.effects();
+        if (!e) return c;
+        if (c === memoBase && e === memoEffects) return memoOut;
+        const out = { ...c };
+        if (Number.isFinite(e.rateLimitFactor) && e.rateLimitFactor > 0 && e.rateLimitFactor < 1 && c.rateLimit) {
+            out.rateLimit = { ...c.rateLimit, limit: Math.max(1, Math.floor(c.rateLimit.limit * e.rateLimitFactor)) };
+        }
+        if (e.strictBots) out.botPolicy = { ...(c.botPolicy || {}), 'ai-training': 'block', 'ai-search': 'block', 'seo-tools': 'block' };
+        if (Number.isFinite(e.scoreThresholdFactor) && e.scoreThresholdFactor > 0 && e.scoreThresholdFactor < 1 && c.threatScore && c.threatScore.policy) {
+            const p = c.threatScore.policy;
+            const f = (v) => (Number.isFinite(v) ? Math.max(1, Math.floor(v * e.scoreThresholdFactor)) : v);
+            out.threatScore = { ...c.threatScore, policy: { ...p, warn: f(p.warn ?? 30), rateLimit: f(p.rateLimit ?? 50), ban: f(p.ban ?? 80) } };
+        }
+        memoBase = c;
+        memoEffects = e;
+        memoOut = out;
+        return out;
+    }
+
+    // ---- Threat scoring (dasiiShield), off by default ----
+    const threatScore = createThreatScore({ getSettings: effectiveConfig });
+    timers.push(setInterval(() => threatScore.sweep(), 60000));
+    // The dpsession id of a request without creating one.
+    function sessionIdFor(ip, req) {
+        const ua = String(req.headers['user-agent'] || 'unknown').slice(0, MAX_FINGERPRINT_PART);
+        return dpSessions.get(`${ip}|${ua}|${String(req.headers['accept-language'] || 'unknown').slice(0, 128)}`);
+    }
+
+    // ---- Rule engine: built-in packs plus user rules ----
+    const ruleStore = createRuleStore({
+        file: path.join(dataDir, 'rules.json'),
+        historyFile: path.join(dataDir, 'rules-history.json'),
+        log,
+        validateOptions: () => ({ messageKeys: Object.keys(loadLocale('tr').proxy.ruleMessages || {}), normalizeHost }),
+    });
+    ruleStore.load();
+    const ruleEngine = createRuleEngine({
+        getConfig: effectiveConfig,
+        getRuleSet: () => ruleStore.get(),
+        vhosts,
         botVerifier,
+        getSessionAge,
+        getScore: (ip, req) => threatScore.get(ip, sessionIdFor(ip, req)),
         onHoneypot(ip) {
             const minutes = cfg().honeypotBanMinutes;
             if (minutes > 0) {
                 const durationMs = minutes * 60 * 1000;
                 if (lists.ban(ip, { source: 'honeypot', reason: 'honeypot', durationMs })) log.warn('[HONEYPOT BAN]', ip, `${minutes} min`);
             }
+        },
+        onWafMatch(rule, ctx) {
+            threatScore.signal(ctx.ip, 'wafMonitor');
+            log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
+        },
+        onRuleLog(id, ctx) {
+            logBlock({ reason: `rule.log:${id}` }, ctx);
+        },
+    });
+    timers.push(setInterval(() => ruleEngine.sweep(), 60000));
+
+    // Ring buffer of recent request summaries (no bodies) for rule dry runs.
+    const SAMPLE_MAX = 2000;
+    const samples = new Array(SAMPLE_MAX);
+    let sampleNext = 0;
+    let sampleCount = 0;
+    function recordSample(req, ctx, whitelisted) {
+        samples[sampleNext] = { method: req.method, url: req.url.length > 2048 ? req.url.slice(0, 2048) : req.url, headers: req.headers, client: ctx.client, whitelisted };
+        sampleNext = (sampleNext + 1) % SAMPLE_MAX;
+        if (sampleCount < SAMPLE_MAX) sampleCount++;
+    }
+    // Newest first, at most n.
+    function recentSamples(n) {
+        const out = [];
+        for (let i = 1; i <= Math.min(n, sampleCount); i++) out.push(samples[(sampleNext - i + SAMPLE_MAX) % SAMPLE_MAX]);
+        return out;
+    }
+
+    const pipeline = createPipeline({
+        rules: ruleEngine,
+        recordSample,
+        // Default score policy (off unless threatScore.policy.enabled).
+        scorePolicy(ip, req, live) {
+            const p = threatScore.policy(ip, sessionIdFor(ip, req), live);
+            if (!p) return null;
+            if (p.level === 'ban') {
+                if (live && lists.ban(ip, { source: 'score', reason: `score ${Math.round(p.score)}`, durationMs: p.durationMs })) log.warn('[SCORE BAN]', ip, Math.round(p.score));
+                return { result: 'match', detail: `ban:${Math.round(p.score)}`, decision: { action: 'reject', status: 403, reason: 'score.ban' } };
+            }
+            if (p.level === 'rateLimit' && p.limited) return { result: 'match', detail: `rateLimit:${Math.round(p.score)}`, decision: { action: 'reject', status: 429, reason: 'score.rateLimit' } };
+            return { result: p.level === 'warn' ? 'monitor' : 'pass', detail: `${p.level}:${Math.round(p.score)}` };
         },
         ipResolver,
         lists,
@@ -339,10 +574,8 @@ function createApp(options = {}) {
         dashboardPort: () => dashboardPort,
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
+            if (ctx.ip && decision.reason !== 'score.ban' && decision.reason !== 'score.rateLimit') threatScore.signalForReason(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
-        },
-        onWafMatch(rule, ctx) {
-            log.warn('[WAF MONITOR]', rule, ctx.ip, ctx.host || '-');
         },
     });
 
@@ -353,6 +586,13 @@ function createApp(options = {}) {
         // request ID is still there to contest a block. The connection stays
         // open: behind Cloudflare, closing it would only make the edge
         // reconnect to the origin.
+        const fx = attack.effects();
+        if (fx) {
+            // Under attack: banned clients get no answer at all, and clients
+            // that reached us directly (not via Cloudflare) lose keep-alive.
+            if (fx.dropBanned && decision.reason === 'blacklist') return res.socket.destroy();
+            if (fx.shortKeepAlive && !(ctx.client && ctx.client.viaCloudflare)) res.setHeader('Connection', 'close');
+        }
         if (CHEAP_REJECT.has(decision.reason)) {
             res.writeHead(decision.status, {
                 'Cache-Control': 'no-store',
@@ -384,18 +624,29 @@ function createApp(options = {}) {
         return h;
     }
 
-    const proxyServer = http.createServer((req, res) => {
+    function proxyHandler(req, res) {
+        // ACME HTTP-01 answers come first (only while an issuance runs).
+        if (tlsManager.answerChallenge(req, res)) return;
+        if (tlsManager.clientRejected(req.socket)) return req.socket.destroy();
         const reqStartTime = Date.now();
         metrics.requestStarted();
         let proxied = false;
         let finishedHost = null;
         res.once('close', () => {
             metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
+            if (proxied) {
+                attackWindow.proxied++;
+                if (res.statusCode >= 500) attackWindow.s5xx++;
+            }
+            if (proxied && res.statusCode >= 400 && threatScore.enabled()) threatScore.signal(decision.ctx.ip, res.statusCode >= 500 ? 'error5xx' : 'error4xx');
             if (proxied && !decision.ctx.upstreamFailed && res.headersSent) health.markSuccess(finishedHost);
         });
 
         const decision = pipeline.evaluate(req);
         finishedHost = decision.ctx.host;
+        attackWindow.requests++;
+        if (decision.action !== 'proxy') attackWindow.blocked++;
+        if (decision.ctx.ip && attackWindow.ips.size < 100000) attackWindow.ips.add(decision.ctx.ip);
         const ctx = decision.ctx;
         ctx.requestId = crypto.randomUUID();
         res.setHeader('X-Request-Id', ctx.requestId);
@@ -407,49 +658,92 @@ function createApp(options = {}) {
         if ((decision.action === 'proxy' || decision.reason === 'host.unknown') && dpSessionApi.matches(req, host)) {
             return dpSessionApi.handle(req, res, ip);
         }
+        // The public status page also has its own host name (not a route).
+        if (decision.reason === 'host.unknown' && statusPage.matches(host)) return statusPage.handle(req, res);
         if (decision.action === 'reject') return sendRejection(res, decision);
+        // Rule actions: drop closes the socket without an answer; redirect
+        // sends the validated location.
+        if (decision.action === 'drop') return res.socket.destroy();
+        if (decision.action === 'redirect') {
+            res.writeHead(decision.status, { Location: decision.location, 'Cache-Control': 'no-store', 'Content-Length': '0' });
+            return res.end();
+        }
+        const target = ctx.routeOverride || route;
+        const targetHost = ctx.routeOverrideHost || host;
 
         const maxBody = route.options.maxBodyBytes ?? cfg().maxBodyBytes;
         const declared = Number(req.headers['content-length'] || 0);
         if (maxBody && declared > maxBody) return sendError(res, 413, ctx, { Connection: 'close' });
 
         const dpSessionId = getDpSession(ip, req);
+        ctx.sessionId = dpSessionId;
+        ctx.routeHost = targetHost;
+        threatScore.observe(ip, req);
         if (cfg().enableAccessLogs) logRequest(ip, req.method, host, req.url, dpSessionId);
+
+        if (pluginHost.active()) {
+            const blocked = pluginHost.checkRequest({ ip, host, method: req.method, path: req.url, headers: req.headers });
+            if (blocked) {
+                metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
+                return sendError(res, blocked.status, ctx);
+            }
+        }
 
         ctx.responseHeaders = securityHeaders(route);
         ctx.maxBodyBytes = maxBody;
         // Circuit breaker: a target known to be down fails fast.
-        if (health.isDown(host)) return sendError(res, 502, ctx);
-        proxied = true;
-        forwarder.web(req, res, route, ctx);
-    });
+        if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
+        ctx.compress = compressionFor(target, ctx);
+        const scheme = ctx.client && ctx.client.viaCloudflare ? (/"scheme":"http"/.test(String(req.headers['cf-visitor'] || '')) ? 'http' : 'https') : req.socket.encrypted ? 'https' : 'http';
+        const cached = microcache.lookup(req, target, targetHost, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides) });
+        if (cached) {
+            ctx.cacheHeader = cached.settings.header;
+            if (cached.type === 'hit') {
+                sendCached(req, res, ctx, cached.entry, 'HIT');
+                if (cached.refresh) refreshInBackground(req, target, ctx, cached.refresh);
+                return;
+            }
+            if (cached.type === 'wait') {
+                return cached.promise.then((entry) => {
+                    if (res.destroyed) return;
+                    if (entry && microcache.matches(entry, req)) return sendCached(req, res, ctx, entry, 'COALESCED');
+                    // No usable answer: this request goes upstream and needs a slot like any other.
+                    return admitAndForward();
+                });
+            }
+            if (cached.type === 'miss') ctx.cacheCapture = cached.capture;
+            else if (ctx.cacheHeader) res.setHeader('X-Dasii-Cache', 'BYPASS');
+        }
+        return admitAndForward();
 
-    // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
-    // usual reuse so the origin does not drop sockets Cloudflare still uses.
-    proxyServer.keepAliveTimeout = 75000;
-    proxyServer.headersTimeout = 80000;
-    proxyServer.requestTimeout = 300000;
-    proxyServer.maxHeadersCount = 200;
-    proxyServer.on('clientError', (err, socket) => {
-        if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-        else socket.destroy();
-    });
+        // Admission (dasiiATR) before forwarding. Cache hits never take a slot.
+        function admitAndForward() {
+            const adm = atr.admit(targetHost, target);
+            const go = (a) => {
+                if (a && !a.ok) {
+                    if (ctx.cacheCapture) ctx.cacheCapture.abort();
+                    metrics.requestBlocked(`atr.${a.reason}`, ip);
+                    return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
+                }
+                if (a) res.once('close', a.release);
+                if (res.destroyed) return a && a.release();
+                proxied = true;
+                forwarder.web(req, res, target, ctx);
+            };
+            if (adm && typeof adm.then === 'function') return adm.then(go);
+            return go(adm);
+        }
+    }
+    const proxyServer = http.createServer(proxyHandler);
 
     // Upgraded (WebSocket) sockets are not covered by closeAllConnections(),
     // so track every client socket to be able to shut down cleanly.
     const clientSockets = new Set();
-    proxyServer.on('connection', (socket) => {
-        clientSockets.add(socket);
-        metrics.connectionOpened();
-        socket.on('close', () => {
-            clientSockets.delete(socket);
-            metrics.connectionClosed();
-        });
-    });
 
     // Per-IP cap on open WebSocket connections (B16).
     const wsPerIp = new Map();
-    proxyServer.on('upgrade', (req, socket, head) => {
+    function onUpgrade(req, socket, head) {
+        if (tlsManager.clientRejected(socket)) return socket.destroy();
         socket.on('error', (e) => log.warn('[WS SOCKET ERROR]', e.code || e.message));
         const decision = pipeline.evaluate(req);
         decision.ctx.requestId = crypto.randomUUID();
@@ -457,6 +751,10 @@ function createApp(options = {}) {
         const reject = (status) =>
             socket.end('HTTP/1.1 ' + status + ' ' + http.STATUS_CODES[status] + '\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
         if (decision.action === 'reject') return reject(decision.status);
+        if (decision.action === 'drop') return socket.destroy();
+        if (decision.action === 'redirect') {
+            return socket.end(`HTTP/1.1 ${decision.status} ${http.STATUS_CODES[decision.status]}\r\nLocation: ${decision.location}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+        }
         const ip = decision.ctx.ip;
         const open = wsPerIp.get(ip) || 0;
         if (open >= (cfg().maxWebSocketsPerIp || 50)) return reject(429);
@@ -466,90 +764,286 @@ function createApp(options = {}) {
             if (n <= 0) wsPerIp.delete(ip);
             else wsPerIp.set(ip, n);
         });
-        if (health.isDown(decision.ctx.host)) return reject(502);
-        forwarder.ws(req, socket, head, decision.ctx.route, decision.ctx);
-    });
+        decision.ctx.routeHost = decision.ctx.routeOverrideHost || decision.ctx.host;
+        if (health.isDown(decision.ctx.routeHost) || balancer.routeDown(decision.ctx.routeOverride || decision.ctx.route)) return reject(502);
+        forwarder.ws(req, socket, head, decision.ctx.routeOverride || decision.ctx.route, decision.ctx);
+    }
+
+    // Timeouts, limits, socket tracking and WebSocket upgrades for every
+    // proxy listener (HTTP and HTTPS).
+    function wireProxyServer(server) {
+        // Timeouts and limits (B16). keepAliveTimeout stays above Cloudflare's
+        // usual reuse so the origin does not drop sockets Cloudflare still uses.
+        server.keepAliveTimeout = 75000;
+        server.headersTimeout = 80000;
+        server.requestTimeout = 300000;
+        server.maxHeadersCount = 200;
+        server.on('clientError', (err, socket) => {
+            if (socket.writable && !socket.destroyed) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+            else socket.destroy();
+        });
+        server.on('connection', (socket) => {
+            clientSockets.add(socket);
+            metrics.connectionOpened();
+            socket.on('close', () => {
+                clientSockets.delete(socket);
+                metrics.connectionClosed();
+            });
+        });
+        server.on('upgrade', onUpgrade);
+    }
+    wireProxyServer(proxyServer);
 
     // ---- Dashboard ----
-    // Cloudflare API call; resolves { status, body } and never rejects on HTTP errors.
-    function cloudflareApi(method, apiPath, payload) {
-        const data = payload ? JSON.stringify(payload) : null;
-        return new Promise((resolve, reject) => {
-            const req = https.request(
-                {
-                    method,
-                    hostname: 'api.cloudflare.com',
-                    path: `/client/v4${apiPath}`,
-                    timeout: 15000,
-                    headers: {
-                        Authorization: `Bearer ${cfg().cfApiToken}`,
-                        ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}),
-                    },
-                },
-                (res) => {
-                    let body = '';
-                    res.setEncoding('utf8');
-                    res.on('data', (c) => {
-                        if (body.length < 1024 * 1024) body += c;
-                    });
-                    res.on('end', () => resolve({ status: res.statusCode, body }));
-                }
-            );
-            req.on('timeout', () => req.destroy(new Error('timeout')));
-            req.on('error', reject);
-            req.end(data);
-        });
-    }
+    const cloudflare = createCloudflareClient({ getConfig: cfg, log, baseUrl: options.cloudflareBaseUrl });
 
-    // Creates a proxied A record unless one with this name already exists.
-    async function createCloudflareRecord(domain) {
-        const c = cfg();
-        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId && c.serverPublicIp)) return;
-        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
-        try {
-            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
-            if (found.status === 200) {
-                const records = JSON.parse(found.body).result || [];
-                if (records.some((r) => ['A', 'AAAA', 'CNAME'].includes(r.type))) {
-                    log.info('[CLOUDFLARE] DNS record already exists:', domain);
-                    return;
-                }
-            }
-            const wanted = [['A', c.serverPublicIp]];
-            if (c.serverPublicIpv6) wanted.push(['AAAA', c.serverPublicIpv6]);
-            for (const [type, content] of wanted) {
-                const res = await cloudflareApi('POST', zone, { type, name: domain, content, proxied: true, comment: CF_COMMENT });
-                if (res.status === 200 || res.status === 201) log.info('[CLOUDFLARE] DNS record created:', type, domain);
-                else log.error('[CLOUDFLARE ERROR]', res.status, res.body.slice(0, 500));
-            }
-        } catch (err) {
-            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
-        }
+    // Cloudflare ban sync (leader only; dry-run unless mode is apply).
+    const banSync = createBanSync({ getConfig: cfg, request: cloudflare.request, listBans: () => banStore.list(), log });
+    if (!follower) {
+        let lastSync = 0;
+        const timer = setInterval(() => {
+            const s = banSync.settings();
+            if (!s.enabled || Date.now() - lastSync < s.intervalMinutes * 60000) return;
+            lastSync = Date.now();
+            banSync
+                .run({ apply: true })
+                .then((st) => {
+                    if (st.mode === 'dry-run' && st.plan && st.plan.drift > 0) notifier.notify('cloudflare.drift', 'global', { create: st.plan.create.length, delete: st.plan.delete.length });
+                })
+                .catch(() => {});
+        }, 60000);
+        timer.unref();
+        timers.push(timer);
     }
-
     const audit = createAuditLog({ file: path.join(dataDir, 'audit.log'), log });
     writers.push(audit);
-    // On route removal, delete only the records dasiiproxy created itself
-    // (marked by their comment); hand-made records are never touched.
-    async function deleteCloudflareRecords(domain) {
-        const c = cfg();
-        if (!(c.enableCloudflare && c.cfApiToken && c.cfZoneId)) return;
-        const zone = `/zones/${encodeURIComponent(c.cfZoneId)}/dns_records`;
-        try {
-            const found = await cloudflareApi('GET', `${zone}?name=${encodeURIComponent(domain)}`);
-            if (found.status !== 200) return log.error('[CLOUDFLARE ERROR]', found.status, found.body.slice(0, 500));
-            for (const r of JSON.parse(found.body).result || []) {
-                if (r.comment !== CF_COMMENT || !/^[a-f0-9]{32}$/.test(String(r.id))) continue;
-                const del = await cloudflareApi('DELETE', `${zone}/${r.id}`);
-                if (del.status === 200) log.info('[CLOUDFLARE] DNS record deleted:', r.type, domain);
-                else log.error('[CLOUDFLARE ERROR]', del.status, del.body.slice(0, 500));
-            }
-        } catch (err) {
-            log.error('[CLOUDFLARE ERROR] request failed:', err.message);
+    // Stale-while-revalidate: refetch once without a client attached.
+    function refreshInBackground(req, route, ctx, capture) {
+        const fake = new (require('stream').Writable)({ write: (c, e, cb) => cb() });
+        fake.headersSent = false;
+        fake.writeHead = () => {
+            fake.headersSent = true;
+        };
+        fake.setHeader = () => {};
+        const bgCtx = { ...ctx, cacheCapture: capture, compress: null, requestId: `${ctx.requestId}-refresh` };
+        const bgReq = { method: 'GET', url: req.url, headers: { ...req.headers }, socket: req.socket };
+        forwarder.web(bgReq, fake, route, bgCtx);
+    }
+
+    // Reload routes and drop agents and balancer state of upstreams that
+    // are gone.
+    function reloadVhosts() {
+        vhosts.load();
+        const keep = new Set();
+        for (const [, r] of vhosts.entries()) {
+            if (r.maintenance) continue;
+            for (const u of r.upstreams) keep.add(u.key);
+            if (r.canary) keep.add(r.canary.upstream.key);
         }
+        forwarder.prune(keep);
+        balancer.forget(keep);
+    }
+
+    // ---- Attack mode: sampling, transitions, effects ----
+    const attackWindow = { requests: 0, blocked: 0, proxied: 0, s5xx: 0, newSessions: 0, remoteIps: 0, ips: new Set() };
+    const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+    loopDelay.enable();
+    let lastSample = Date.now();
+    function attackTick() {
+        const t = Date.now();
+        const secs = Math.max(0.001, (t - lastSample) / 1000);
+        lastSample = t;
+        const w = attackWindow;
+        const m = {
+            rps: w.requests / secs,
+            // Followers' unique IPs are summed; one IP on two workers counts twice.
+            uniqueIps: (w.ips.size + w.remoteIps) / secs,
+            newSessions: w.newSessions / secs,
+            blockRatio: w.requests ? w.blocked / w.requests : 0,
+            upstream5xxRatio: w.proxied ? w.s5xx / w.proxied : 0,
+            eventLoopDelayMs: loopDelay.percentile(99) / 1e6,
+        };
+        loopDelay.reset();
+        w.requests = w.blocked = w.proxied = w.s5xx = w.newSessions = w.remoteIps = 0;
+        w.ips.clear();
+        attack.sample(m);
+        return m;
+    }
+    const attackSampleSeconds = Math.max(1, Math.min(60, (cfg().attackMode && cfg().attackMode.sampleSeconds) || 5));
+    if (options.attackSampling !== false && !follower) {
+        const timer = setInterval(attackTick, attackSampleSeconds * 1000);
+        timer.unref();
+        timers.push(timer);
+    }
+
+    // Cloudflare level to restore when the attack ends; persisted so a
+    // restart in the middle of an attack still restores it.
+    const attackStatePath = path.join(dataDir, 'attack-state.json');
+    let cfRestore = readJson(attackStatePath, {}).value?.cloudflareRestore || null;
+    function saveAttackState() {
+        const st = attack.status();
+        writeFileAtomic(attackStatePath, JSON.stringify({ state: st.state, since: st.since, override: st.override, cloudflareRestore: cfRestore, history: st.history.slice(0, 20) }, null, 2)).catch((e) =>
+            log.error('[ATTACK] state save failed:', e.message)
+        );
+    }
+    async function restoreCloudflare() {
+        if (!cfRestore) return true;
+        const ok = await cloudflare.setSecurityLevel(cfRestore);
+        if (ok) {
+            log.info('[ATTACK] Cloudflare security level restored to', cfRestore);
+            cfRestore = null;
+            saveAttackState();
+        }
+        return ok;
+    }
+    // Restores that failed are retried every minute until they succeed.
+    timers.push(
+        setInterval(() => {
+            if (cfRestore && !attack.active()) restoreCloudflare();
+        }, 60000)
+    );
+    async function onAttackTransition(from, to, info) {
+        const wasActive = from === 'attack' || from === 'recovering';
+        const isActive = to === 'attack' || to === 'recovering';
+        audit.record('attack.transition', null, { from, to, reasons: info.reasons.join(','), manual: info.manual });
+        log.warn('[ATTACK]', from, '->', to, info.reasons.join(','));
+        const summary = { from: t(`notify.attackStates.${from}`), to: t(`notify.attackStates.${to}`), peakRps: Math.round(info.peak.rps), peakBlockRatio: `${Math.round(info.peak.blockRatio * 100)}%` };
+        if (to === 'elevated') notifier.notify('attack.elevated', 'global', summary);
+        if (to === 'attack' && from === 'recovering') notifier.notify('attack.escalated', 'global', summary);
+        else if (to === 'attack') notifier.notify('attack.started', 'global', summary);
+        if (to === 'normal' && wasActive) notifier.notify('attack.ended', 'global', summary);
+        saveAttackState();
+        broadcastAttack();
+        const fx = attack.status().effects;
+        if (isActive && !wasActive && fx.cloudflareUnderAttack) {
+            const prev = await cloudflare.getSecurityLevel();
+            if (prev && prev !== 'under_attack') {
+                cfRestore = cfRestore || prev;
+                saveAttackState();
+                await cloudflare.setSecurityLevel('under_attack');
+            }
+        }
+        if (!isActive && wasActive) await restoreCloudflare();
+    }
+    function setAttackOverride(mode, who) {
+        const st = attack.setOverride(mode, who);
+        saveAttackState();
+        broadcastAttack();
+        return st;
+    }
+    function broadcastAttack() {
+        if (!clusterRole || follower) return;
+        const st = attack.status();
+        clusterRole.send({ type: 'attack', state: st.state, since: st.since, override: st.override });
+    }
+    // CLI control: attack-control.json { mode: 'on' | 'off' | 'auto' }.
+    const attackControlPath = path.join(dataDir, 'attack-control.json');
+    let lastControl = null;
+    function readAttackControl() {
+        const { value } = readJson(attackControlPath, null);
+        if (!value || typeof value.mode !== 'string' || !value.at || value.at === lastControl) return;
+        lastControl = value.at;
+        const mode = value.mode === 'auto' ? null : value.mode;
+        if (mode === 'on' || mode === 'off' || mode === null) setAttackOverride(mode, 'cli');
+    }
+    if (!follower) readAttackControl();
+
+    // ---- Cluster: snapshots to the leader, messages from the supervisor ----
+    const workerSnapshots = new Map(); // slot -> last snapshot (leader only)
+    function ownSnapshot() {
+        return {
+            slot: clusterRole.slot,
+            role: clusterRole.role,
+            pid: process.pid,
+            time: Date.now(),
+            requests: metrics.snapshot().totals.requests,
+            rssBytes: process.memoryUsage().rss,
+            inFlight: atr.status().inFlight,
+        };
+    }
+    // Followers hand their attack window to the leader and start a new one.
+    function takeWindow() {
+        const w = attackWindow;
+        const out = { requests: w.requests, blocked: w.blocked, proxied: w.proxied, s5xx: w.s5xx, newSessions: w.newSessions, ips: w.ips.size };
+        w.requests = w.blocked = w.proxied = w.s5xx = w.newSessions = 0;
+        w.ips.clear();
+        return out;
+    }
+    const count = (v) => (Number.isInteger(v) && v > 0 ? v : 0);
+    function onClusterMessage(msg) {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'reload') return reload();
+        if (follower) {
+            if (msg.type === 'acme') tlsManager.applyRemoteChallenge(msg);
+            else if (msg.type === 'attack') attack.mirror(msg);
+            else if (msg.type === 'unban' && typeof msg.target === 'string') {
+                pendingBans.delete(msg.target);
+                banStore.remove(msg.target);
+            }
+            return;
+        }
+        if (msg.type === 'ban' && typeof msg.target === 'string' && msg.opts && typeof msg.opts === 'object') {
+            if (banStore.ban(msg.target, msg.opts)) emitEvent('ban.created', { target: msg.target, source: String(msg.opts.source || ''), reason: String(msg.opts.reason || '') });
+        }
+        else if (msg.type === 'hello') broadcastAttack();
+        else if (msg.type === 'snapshot' && Number.isInteger(msg.slot)) {
+            const { window: w, ...rest } = msg;
+            workerSnapshots.set(msg.slot, rest);
+            if (w && typeof w === 'object') {
+                attackWindow.requests += count(w.requests);
+                attackWindow.blocked += count(w.blocked);
+                attackWindow.proxied += count(w.proxied);
+                attackWindow.s5xx += count(w.s5xx);
+                attackWindow.newSessions += count(w.newSessions);
+                attackWindow.remoteIps += count(w.ips);
+            }
+        }
+    }
+    function workersStatus() {
+        if (!clusterRole) return null;
+        const t = Date.now();
+        const own = ownSnapshot();
+        const list = [own];
+        for (const [slot, s] of workerSnapshots) {
+            if (t - s.time > 15000) workerSnapshots.delete(slot);
+            else if (slot !== own.slot) list.push({ slot, role: s.role, pid: s.pid, time: s.time, requests: s.requests, rssBytes: s.rssBytes, inFlight: s.inFlight });
+        }
+        return list.sort((a, b) => a.slot - b.slot);
+    }
+    if (clusterRole) {
+        clusterRole.onMessage(onClusterMessage);
+        if (follower) {
+            const timer = setInterval(() => clusterRole.send({ type: 'snapshot', ...ownSnapshot(), window: takeWindow() }), options.snapshotIntervalMs || 2000);
+            timer.unref();
+            timers.push(timer);
+        }
+    }
+
+    const setupTokenFile = path.join(dataDir, 'setup-token');
+
+    // ---- Public status page (off by default) ----
+    const statusPage = createStatusPage({
+        getConfig: cfg,
+        normalizeHost,
+        attackActive: () => attack.active(),
+        stateOf(domain) {
+            const r = vhosts.get(domain);
+            if (!r) return 'unknown';
+            if (r.maintenance) return 'maintenance';
+            if (health.isDown(domain) || balancer.routeDown(r)) return 'down';
+            return health.statusOf(domain) === 'up' ? 'up' : 'unknown';
+        },
+    });
+    {
+        const timer = setInterval(() => statusPage.tick(), 60000);
+        timer.unref();
+        timers.push(timer);
     }
 
     const auth = createAuth();
+    // API tokens are read and written by the leader (the dashboard owner).
+    const tokens = createTokenStore({ file: path.join(dataDir, 'api-tokens.json'), log });
+    if (!follower) writers.push(tokens);
     const authSweep = setInterval(() => auth.sweep(), 60 * 1000);
     authSweep.unref();
     timers.push(authSweep);
@@ -564,8 +1058,34 @@ function createApp(options = {}) {
         metrics,
         decisions,
         pipeline,
+        ruleStore,
+        ruleEngine,
+        threatScore,
+        balancer,
+        microcache,
+        atr,
         health,
-        onVhostRemoved: (domain) => deleteCloudflareRecords(domain),
+        attack,
+        attackControl: (mode, who) => setAttackOverride(mode, who),
+        tls: tlsManager,
+        statusPage,
+        setupTokenFile,
+        plugins: pluginHost,
+        tokens,
+        dataDir,
+        vhostsFile: vhostsPath,
+        reloadVhosts: () => reloadVhosts(),
+        webhooks,
+        // Dashboard/API changes (audit events) go to outbound webhooks; manual
+        // bans are emitted by storeBan already.
+        onEvent: (event, data) => event !== 'ban.created' && emitEvent(event, data),
+        banSync,
+        cloudflare,
+        notifier,
+        workers: clusterRole ? { status: workersStatus, rollingRestart: () => clusterRole.send({ type: 'rollingRestart' }) } : null,
+        recentSamples,
+        health,
+        onVhostRemoved: (domain) => cloudflare.deleteRecords(domain),
         audit,
         reload: () => reload(),
         logsDir,
@@ -573,7 +1093,7 @@ function createApp(options = {}) {
         ipResolver,
         version,
         generateApiKey,
-        onVhostAdded: createCloudflareRecord,
+        onVhostAdded: (domain) => cloudflare.ensureRecords(domain),
         getDashboardPort: () => dashboardPort,
         isReady: () => ready,
     });
@@ -615,8 +1135,33 @@ function createApp(options = {}) {
         proxyHost = '0.0.0.0',
         dashboardPort: dPort = cfg().dashboardPort,
         dashboardHost = cfg().dashboardHost,
+        httpsPort,
+        httpsHost,
     } = {}) {
         startWatchers();
+        const hs = tlsManager.httpsSettings();
+        if (hs.enabled) {
+            try {
+                httpsServer = https.createServer(tlsManager.serverOptions(), proxyHandler);
+                wireProxyServer(httpsServer);
+                tlsManager.attach(httpsServer);
+                tlsManager.watch();
+            } catch (e) {
+                // Origin pulls on without a CA: no HTTPS listener (fail closed).
+                httpsServer = null;
+                log.error('[TLS] HTTPS listener not started:', e.code || e.message);
+            }
+        }
+        if (!follower) {
+            const renew = setInterval(() => {
+                tlsManager.renewTick();
+                // Certificates that ACME does not renew: warn two weeks ahead.
+                for (const c of tlsManager.store.list()) if (!c.expired && c.daysLeft < 14) notifier.notify('certs.expiring', c.name, { daysLeft: c.daysLeft });
+            }, 12 * 60 * 60 * 1000);
+            renew.unref();
+            timers.push(renew);
+            setTimeout(() => tlsManager.renewTick(), 30000).unref();
+        }
         if (options.healthChecks !== false) health.start();
         if (options.detectPublicIp !== false) detectPublicIp();
         if (options.refreshCloudflareRanges !== false && cfg().cloudflareIpRefresh !== false) {
@@ -625,14 +1170,23 @@ function createApp(options = {}) {
             timer.unref();
             timers.push(timer);
         }
-        if (!cfg().dashboardPasswordHash) {
-            log.warn('[DASHBOARD] no password set; run: node bin/dasiiproxy.js set-password');
+        if (!cfg().dashboardPasswordHash && !follower) {
+            // First-run wizard: a one-time code in a 0600 file (never logged).
+            try {
+                if (!fs.existsSync(setupTokenFile)) writeFileAtomicSync(setupTokenFile, `${crypto.randomBytes(9).toString('base64url')}\n`, { mode: 0o600 });
+                log.warn('[SETUP] no dashboard password yet: open the dashboard and enter the code from', setupTokenFile, '(or run: node bin/dasiiproxy.js set-password)');
+            } catch (e) {
+                log.warn('[DASHBOARD] no password set; run: node bin/dasiiproxy.js set-password', e.message);
+            }
         }
         const ports = {
             proxy: await listen(proxyServer, proxyPort, proxyHost),
-            dashboard: await listen(dashboardServer, dPort, dashboardHost),
+            // Followers do not serve the dashboard.
+            dashboard: follower ? null : await listen(dashboardServer, dPort, dashboardHost),
         };
-        dashboardPort = ports.dashboard;
+        if (httpsServer) ports.https = await listen(httpsServer, httpsPort === undefined ? hs.port : httpsPort, httpsHost || hs.host);
+        dashboardPort = follower ? dPort : ports.dashboard;
+        if (clusterRole) clusterRole.send({ type: 'hello', slot: clusterRole.slot });
         ready = true;
         log.info('[START] dasiiproxy', version, 'proxy:', ports.proxy, 'dashboard:', `${dashboardHost}:${ports.dashboard}`);
         return ports;
@@ -645,13 +1199,16 @@ function createApp(options = {}) {
         } catch (e) {
             log.error('[CONFIG ERROR]', e.message);
         }
-        vhosts.load();
-        banStore.load();
+        reloadVhosts();
+        reloadBans();
+        ruleStore.load();
+        if (!follower) readAttackControl();
         log.info('[RELOAD] configuration reloaded');
     }
 
     async function close() {
         for (const timer of timers) clearInterval(timer);
+        loopDelay.disable();
         health.stop();
         for (const w of watchers) w.close();
         forwarder.close();
@@ -661,15 +1218,17 @@ function createApp(options = {}) {
                 s.close(() => resolve());
                 s.closeAllConnections();
             });
-        const stopped = Promise.all([stop(proxyServer), stop(dashboardServer)]);
+        tlsManager.close();
+        const stopped = Promise.all([stop(proxyServer), stop(dashboardServer), httpsServer ? stop(httpsServer) : null]);
         for (const socket of clientSockets) socket.destroy();
         await stopped;
         metricsWriter.schedule();
         await Promise.all(writers.map((w) => w.flush()));
+        storage.close();
         metrics.close();
     }
 
-    return { proxyServer, dashboardServer, start, close, reload, log, ipResolver, settings, auth, getConfig: cfg };
+    return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, getConfig: cfg };
 }
 
 module.exports = { createApp };

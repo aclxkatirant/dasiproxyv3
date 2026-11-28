@@ -2,6 +2,101 @@
 
 All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+## [3.1.0] - 2026-11-28
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Every new feature is
+off or in monitor/dry-run mode by default.
+
+### Fixed
+
+- Upstream or client headers named `__proto__`, `constructor` or `prototype`
+  are never forwarded.
+- `install.sh` no longer aborts without a terminal (Docker, CI, cron): the
+  terminal check now opens `/dev/tty` instead of testing its permissions.
+
+### Changed
+
+- Cloudflare DNS code moved to `src/integrations/cloudflare.js`. Records
+  dasiiproxy created are now updated in place when the server IP changes;
+  records made by hand (or CNAMEs) are reported as foreign and left alone.
+
+### Added
+
+- Rule engine ("Kural Motoru"): data-driven rules with conditions on host,
+  path, method, query, headers, IP/CIDR, country, bot class, request rate
+  and session age; actions allow, block, drop, rate_limit, tag, redirect,
+  set_header, route and log; monitor mode; versions with rollback; test and
+  dry-run endpoints under `/api/v1/rules`. No user regular expressions.
+  The honeypot, WAF, method, User-Agent and bot checks are built-in packs in
+  the same ordered list with unchanged behaviour. See `docs/rules.md`.
+- Dashboard page Kural Motoru: ordered rule list (drag or arrow buttons),
+  mode and on/off switches, hit counters, editor with guided form and JSON
+  view, test and dry run before saving, version history with diff and
+  rollback; the "Neden engellendi?" drawer links to the deciding rule.
+- Adaptive threat scoring ("dasiiShield", off by default): per-client
+  (IPv6 per /64) and per-session scores from weighted signals (honeypot,
+  WAF, fake crawlers, rule blocks, rate limits, request spikes, header
+  anomalies, ban matches, error responses) with exponential decay, bounded
+  memory and explanations; the `score` rule field; an optional policy
+  (warn, stricter rate limit, escalating temporary bans); score drawer on
+  Oturumlar and Yasaklar; `dasii_threat_score_*` metrics. See
+  `docs/scoring.md`.
+- Automatic attack mode ("Saldırı Modu", detection off by default): state
+  machine normal, elevated, attack, recovering with EWMA baselines,
+  hysteresis and minimum durations; while active: stricter per-client
+  limit, strict bot policy, lower score thresholds, no keep-alive for
+  direct clients, banned clients dropped, optional Cloudflare "Under
+  Attack" level that is always restored afterwards (retried until it
+  works); manual control in the dashboard, API and `dasiiproxy attack
+  on|off|auto|status`; Discord alerts with peak stats; banner and timeline
+  in the dashboard. See `docs/attack-mode.md`.
+- Several upstreams per route (TCP, Unix sockets, HTTPS with certificate
+  checks), load balancing (round-robin, weighted, least-conn, ip-hash),
+  per-upstream health with backups, one retry of idempotent requests on
+  another upstream, canary with promote/abort, drain; upstream editor on
+  the Rotalar page; `dasiiproxy upstream add|remove|drain`. See
+  `docs/upstreams.md`.
+- Storage adapter for sessions and statistics: JSON (default) or
+  `node:sqlite`; `dasiiproxy migrate-storage --to sqlite|json`.
+- Public status page (off by default) with uptime and labels; first-run
+  web wizard with a one-time setup code.
+- Scoped API tokens (hashed at rest, expiry, revoke, audit), outbound
+  webhooks (signed, retried), `sdk/` client, config as code (`dasiiproxy
+  config export|validate|diff|apply` and `/api/v1/config/*`), trusted plugin
+  system (`plugins`, off by default).
+- Notification center: Discord, Telegram and HMAC-signed webhooks, routing
+  by event and severity, dedup, quiet hours with digest, test button;
+  certificate expiry alerts.
+- Cloudflare ban sync (off, dry-run by default) into IP Access Rules with
+  drift detection and alerts; read-only DNS status per route with a fix
+  action.
+- HTTPS listener (off by default): SNI certificate store with live reload,
+  self-signed fallback, Cloudflare Origin Certificate import, Authenticated
+  Origin Pulls (mTLS, fail closed without a CA), ACME HTTP-01 issuance and
+  renewal (tested against a mock CA), Sertifikalar page, `/api/v1/certs*`.
+- Worker processes (`workers`, `DASIIPROXY_WORKERS`; default 1 keeps the
+  single process): node:cluster supervisor, leader owns files and the
+  dashboard, followers send bans and attack samples over IPC, attack state
+  mirrored, rolling restart (dashboard, API, SIGUSR2), crash respawn with
+  backoff.
+- dasiiATR 2 capacity management (off by default): priority classes per
+  route (`critical`, `normal`, `low`), reserved capacity for critical,
+  per-route `maxConcurrent`, bounded FIFO queues, shedding low then normal,
+  503 with `Retry-After`; `/api/v1/atr`, metrics, dashboard controls;
+  `migrate` converts v2 `priority_sites.json`.
+- Microcache per route (off by default): 1-10 s for anonymous GET/HEAD,
+  request coalescing, conservative stale-while-revalidate, Vary-aware keys,
+  purge (dashboard, API), `X-Dasii-Cache` header, metrics.
+- Compression (off by default) with gzip/brotli for clients that did not
+  come through Cloudflare; paused under attack mode or a busy event loop.
+- Settings `blockedCountries` (country pack, off by default) and
+  `botRulesEnabled`.
+- `scripts/test-install.sh`: installs and updates in a clean `ubuntu:24.04`
+  container and checks owners, modes, the unit file and the running
+  service; runs in CI.
+
 ## 3.0.0 - 2026-11-28
 
 A rewrite-level release: from "a proxy with filters" to a self-hosted

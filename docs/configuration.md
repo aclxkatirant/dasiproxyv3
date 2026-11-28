@@ -14,8 +14,10 @@ with types and ranges. Unknown keys are rejected.
 | File | Mode | Content |
 | --- | --- | --- |
 | `config.json` | 0600 | Settings below (no secrets). Start from `config.example.json`. |
-| `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`. |
+| `secrets.json` | 0600 | `dashboardPasswordHash` (scrypt), `totpSecret`, `dpSessionApiKey`, `cfApiToken`, `discordWebhook`, `metricsToken`, `telegramBotToken`, `notifyWebhookSecret`. |
 | `vhosts.json` | 0600 | Routes, see below. |
+| `rules.json` | 0600 | User rules of the rule engine and the order of the built-in packs. See [rules.md](rules.md). |
+| `rules-history.json` | 0600 | Last 50 versions of the rule set, for rollback. |
 | `blacklist.json` | 0600 | Bans: `[{ "target", "reason", "source", "createdAt", "expiresAt" }]`. A plain v2 list of IPs also loads. |
 | `dpsessions.json` | 0600 | Fingerprint to session ID map. |
 | `stats.json` | 0600 | Hourly traffic history (30 days). |
@@ -54,6 +56,16 @@ with types and ranges. Unknown keys are rejected.
 | `honeypotPaths` | path[] | built-in list | Replace the honeypot path list. |
 | `botPolicy` | object | `{}` | `{ "ai-training" \| "ai-search" \| "seo-tools" \| "search-engines": "allow" \| "block" }`. |
 | `blockAIBots` | bool | `false` | v2 switch: blocks both AI categories unless `botPolicy` says otherwise. |
+| `https` | object | `{ enabled: false }` | HTTPS listener: `enabled`, `port` (443), `host` (`0.0.0.0`), `minVersion` (`TLSv1.2` or `TLSv1.3`), `defaultCert` (certificate name), `originPull` (mTLS with the stored CA). Read at startup. See [https.md](https.md). |
+| `acme` | object | `{ enabled: false }` | ACME HTTP-01: `enabled`, `directoryUrl` (https, Let's Encrypt production), `email`, `domains` (no wildcards, at most 50), `renewDays` (30). See [https.md](https.md). |
+| `storage` | `json` or `sqlite` | `json` | Backend for sessions and statistics (read at startup); `sqlite` needs `node:sqlite`, else JSON is used. Switch with `dasiiproxy migrate-storage --to sqlite`. |
+| `workers` | 1-64 | `1` | Worker processes (read at startup; restart to change). See [workers.md](workers.md). |
+| `atr` | object | `{ enabled: false }` | Capacity management: `enabled`, `capacity` (512), `reservedCritical` (capacity/8, at most 64), `queueSize` (256), `maxWaitMs` (2000), `shedLowAt` (0.85), `shedNormalAt` (0.97), `eventLoopShedMs` (150), `retryAfterSeconds` (5). See [atr.md](atr.md). |
+| `compression` | object | `{ enabled: false }` | gzip/brotli for clients that did not come through Cloudflare: `enabled`, `minBytes` (1024), `gzipLevel` (6), `brotliQuality` (4), `maxEventLoopDelayMs` (100; above it compression pauses). Off under attack mode. See [caching.md](caching.md). |
+| `attackMode` | object | `{ enabled: false }` | Automatic attack mode, see [attack-mode.md](attack-mode.md): `enabled` (automatic detection), `sampleSeconds` (5), `minStateSeconds` (60), `calmSeconds` (300), `hotSamplesToElevate` (2), `hotSamplesToAttack` (3), `baselineHalfLifeMinutes` (30), `thresholds`, `effects`. |
+| `threatScore` | object | `{ enabled: false }` | Adaptive threat scoring, see [scoring.md](scoring.md): `enabled`, `halfLifeMinutes` (30), `maxScore` (100), `signalCap` (60), `spikePer10s` (50), `weights` per signal (0-100), `policy` `{ enabled: false, warn: 30, rateLimit: 50, rateLimitPerMinute: 20, ban: 80 }`. |
+| `botRulesEnabled` | bool | `true` | Switch of the built-in bot pack (`builtin:bots`). Off: no bot policy and no crawler verification. |
+| `blockedCountries` | string[] | `[]` | Two-letter country codes (from `CF-IPCountry`, trusted only through Cloudflare) that get 403. Empty: the country pack is off. |
 | `verifySearchBots` | bool | `true` | Verify Googlebot, Bingbot, Applebot, YandexBot and PetalBot by reverse and forward DNS; confirmed fakes get 403. |
 | `allowedMethods` | string[] | GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS | Global method allow-list (405 with `Allow`). |
 | `minUserAgentLength` | int 0-64 | `5` | Shorter User-Agents get 403. |
@@ -78,6 +90,11 @@ with types and ranges. Unknown keys are rejected.
 | `cfZoneId` | 32 hex | `""` | Cloudflare zone. The token (`cfApiToken`, secret) needs only `Zone.DNS:Edit` on this zone. |
 | `serverPublicIp` | IPv4 | `""` | Content of the A record. Detected at start when empty. |
 | `serverPublicIpv6` | IPv6 | `""` | Content of an AAAA record (optional). |
+| `statusPage` | object | `{ enabled: false }` | Public status page: `enabled`, `host` (its own host name, not a route), `title`, `routes` (domains or `{ domain, label }`), `showUptime` (true). See [operations.md](operations.md#status-page). |
+| `webhooks` | array | `[]` | Outbound webhooks `[{ id, url (https), enabled, events }]`, signed with `notifyWebhookSecret`. See [automation.md](automation.md). |
+| `plugins` | object | `{ enabled: false, list: [] }` | Trusted plugins from `<data dir>/plugins/` (read at startup). See [automation.md](automation.md). |
+| `cloudflareBanSync` | object | `{ enabled: false, mode: 'dry-run' }` | Mirror long bans into Cloudflare IP Access Rules: `enabled`, `mode` (`dry-run` or `apply`), `minMinutes` (60), `maxRules` (500), `intervalMinutes` (10). See [notifications.md](notifications.md). |
+| `notifications` | object | one Discord channel | Notification center: `cooldownMinutes` (5), `digestMinutes` (60), `quietHours` `{ enabled, start, end }`, `channels` `[{ id, type: discord, telegram or webhook, enabled, events, minSeverity, chatId, url }]`. See [notifications.md](notifications.md). |
 | `enableDpSessionApi` | bool | `false` | dpsession ban API; needs `dpSessionApiDomain` and a key. |
 | `dpSessionApiDomain` | host | `""` | Host name the API answers on. |
 
@@ -91,6 +108,8 @@ wins and cannot be changed from the dashboard:
 | --- | --- |
 | `DASIIPROXY_DPSESSION_API_KEY` | dpsession API key (at least 43 characters, from `dasiiproxy gen-key`) |
 | `DASIIPROXY_CF_API_TOKEN` | Cloudflare API token |
+| `DASIIPROXY_TELEGRAM_BOT_TOKEN` | Telegram bot token (`123456:ABC...`) |
+| `DASIIPROXY_NOTIFY_WEBHOOK_SECRET` | HMAC key for signed webhooks (16-256 characters) |
 | `DASIIPROXY_DISCORD_WEBHOOK` | Discord webhook URL (`https://discord.com/api/webhooks/...`) |
 | `DASIIPROXY_METRICS_TOKEN` | Bearer token for `/metrics` |
 | `DASIIPROXY_ADMIN_PASSWORD` | Used once by `setup.js --non-interactive` to set the password |
@@ -102,6 +121,8 @@ wins and cannot be changed from the dashboard:
 | `DASIIPROXY_DATA_DIR` | code directory | Data directory. |
 | `DASIIPROXY_PROXY_PORT` / `_HOST` | `80` / `0.0.0.0` | Proxy listener. |
 | `DASIIPROXY_DASHBOARD_PORT` / `_HOST` | from config | Dashboard listener. |
+| `DASIIPROXY_HTTPS_PORT` / `_HOST` | from config `https` | HTTPS listener (when `https.enabled`). |
+| `DASIIPROXY_WORKERS` | config `workers` | Number of worker processes (1-64). |
 | `DASIIPROXY_LOG_FORMAT` | `text` | `json` for one JSON object per line. |
 | `DASIIPROXY_LOG_LEVEL` | `info` | `warn` or `error` to print less. |
 | `DASIIPROXY_REPO`, `DASIIPROXY_REF` | this repo, `main` | `install.sh`: source and tag/branch/commit to install. |
@@ -130,3 +151,11 @@ always `127.0.0.1:<port>`. Per-route options:
 | `wsIdleMs` | 1000-86400000 | 600000 | WebSocket idle timeout. |
 | `maxBodyBytes` | bytes | global | Body limit for this route. |
 | `honeypot` | bool | `true` | `false` for sites that really serve e.g. `/wp-login.php`. |
+| `upstreams` | list | `127.0.0.1:<port>` | Several upstreams, see [upstreams.md](upstreams.md). With a list, `port` may be left out. |
+| `balance` | `round-robin`/`weighted`/`least-conn`/`ip-hash` | `round-robin` | How requests are spread. |
+| `canary` | object | none | `{ upstream, percent (0-100), stickyBy: ip/session }` |
+| `maxSocketsPerUpstream` | 1-4096 | 512 | Keep-alive socket limit per upstream. |
+| `microcache` | object | off | `{ enabled, ttl (1-10 s), statuses, maxBodyBytes, staleWhileRevalidate (0-5 s), ignoreCookies, header }`, see [caching.md](caching.md). |
+| `compress` | bool | `true` | `false` disables compression for this route. |
+| `priority` | `critical`, `normal`, `low` | `normal` | dasiiATR priority class, see [atr.md](atr.md). |
+| `maxConcurrent` | 1-100000 | none | Requests of this route in flight at once (dasiiATR). |

@@ -7,12 +7,17 @@
 const http = require('http');
 const os = require('os');
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { t } = require('../i18n');
 const { canonicalIp } = require('../security/ip');
 const { normalizeTarget } = require('../security/bans');
 const { safeEqual } = require('../sessions/api');
-const { ValidationError } = require('../config/settings');
+const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
+const { ValidationError, SECRET_KEYS } = require('../config/settings');
+const { scopeFor, scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
+const { redactUrl } = require('../integrations/webhooks');
+const ascode = require('../config/ascode');
 const { hashPassword, verifyPassword, passwordProblem } = require('./password');
 const { generateSecret, verifyTotp, otpauthUrl } = require('./totp');
 
@@ -37,9 +42,32 @@ const AUDIT_EVENTS = {
     'POST /api/bans/add': 'ban.created',
     'POST /api/bans/remove': 'ban.removed',
     'POST /api/reload': 'config.reloaded',
+    'POST /api/v1/score/reset': 'score.reset',
+    'POST /api/v1/attack': 'attack.override',
+    'POST /api/v1/routes/upstreams': 'vhost.upstreams',
+    'POST /api/v1/routes/canary': 'vhost.canary',
+    'POST /api/v1/cache/purge': 'cache.purged',
+    'POST /api/v1/workers/restart': 'workers.restarted',
+    'POST /api/v1/certs': 'certs.imported',
+    'POST /api/v1/tokens': 'tokens.created',
+    'POST /api/setup': 'setup.completed',
+    'POST /api/v1/config/apply': 'config.applied',
+    'POST /api/v1/tokens/revoke': 'tokens.revoked',
+    'POST /api/v1/cloudflare/bans/sync': 'cloudflare.banSync',
+    'POST /api/v1/cloudflare/dns/sync': 'cloudflare.dnsSync',
+    'POST /api/v1/notify/test': 'notify.tested',
+    'POST /api/v1/certs/delete': 'certs.deleted',
+    'POST /api/v1/certs/origin-pull-ca': 'certs.originPullCa',
+    'POST /api/v1/certs/acme': 'certs.acmeRequested',
+    'POST /api/v1/rules': 'rule.created',
+    'POST /api/v1/rules/update': 'rule.updated',
+    'POST /api/v1/rules/delete': 'rule.deleted',
+    'POST /api/v1/rules/toggle': 'rule.toggled',
+    'POST /api/v1/rules/reorder': 'rule.reordered',
+    'POST /api/v1/rules/rollback': 'rule.rolledBack',
 };
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };
@@ -52,6 +80,7 @@ const STATIC_FILES = {
     '/': { file: 'dashboard.html', type: 'text/html; charset=utf-8' },
     '/assets/dashboard.css': { file: 'public/dashboard.css', type: 'text/css; charset=utf-8' },
     '/assets/dashboard.js': { file: 'public/dashboard.js', type: 'text/javascript; charset=utf-8' },
+    '/assets/rules-form.js': { file: 'public/rules-form.js', type: 'text/javascript; charset=utf-8' },
     '/assets/tr.json': { file: 'locales/tr.json', type: 'application/json; charset=utf-8' },
     '/assets/icon.svg': { file: 'public/icon.svg', type: 'image/svg+xml' },
 };
@@ -157,7 +186,12 @@ function createDashboardServer(deps) {
         if (err instanceof HttpError) {
             // Close the connection after an oversized body instead of reading it all.
             const extra = err.status === 413 ? { Connection: 'close' } : {};
-            return send(res, err.status, { error: err.message, code: err.code }, extra);
+            return send(res, err.status, { error: err.message, code: err.code, ...(Array.isArray(err.details) ? { details: err.details.slice(0, 50) } : {}) }, extra);
+        }
+        if (err instanceof RuleError) {
+            const status = err.code === 'rule.notFound' || err.code === 'rule.version.notFound' ? 404 : 400;
+            const key = err.code === 'rule.notFound' ? 'errors.rules.notFound' : err.code === 'rule.version.notFound' ? 'errors.rules.versionNotFound' : 'errors.rules.invalid';
+            return send(res, status, { error: t(key, { path: err.path, code: err.code }), code: err.code, path: err.path });
         }
         if (err instanceof ValidationError) {
             return send(res, 400, { error: t('errors.validation', { field: err.field }), code: 'validation', field: err.field });
@@ -205,7 +239,68 @@ function createDashboardServer(deps) {
     }
 
     // ---- route handlers: (ctx) => result object or throw HttpError ----
+    // First-run wizard: while no password is set, POST /api/setup with the
+    // one-time code from <dataDir>/setup-token sets the password (and
+    // optionally the time zone and the first route) and logs in.
+    function setupCode() {
+        if (!deps.setupTokenFile) return null;
+        try {
+            return fs.readFileSync(deps.setupTokenFile, 'utf8').trim() || null;
+        } catch {
+            return null;
+        }
+    }
+
     const publicRoutes = {
+        'GET /api/setup': () => ({ needed: !cfg().dashboardPasswordHash, codeFile: !cfg().dashboardPasswordHash && deps.setupTokenFile ? path.basename(deps.setupTokenFile) : null }),
+        'POST /api/setup': async ({ req, res, ip }) => {
+            if (cfg().dashboardPasswordHash) throw new HttpError(409, 'setup.done', t('errors.setup_done'));
+            const wait = auth.lockedFor(ip, { exempt: false });
+            if (wait > 0) throw new HttpError(429, 'auth.locked', t('auth.tooManyAttempts', { minutes: Math.ceil(wait / 60000) }));
+            const ticket = auth.reserveAttempt(ip);
+            const body = await readBody(req);
+            const code = setupCode();
+            const given = Buffer.from(String(body.code || ''));
+            const want = Buffer.from(code || '');
+            // Constant-time compare; no code file means the wizard is closed.
+            const ok = Boolean(code) && given.length === want.length && crypto.timingSafeEqual(given, want);
+            if (!ok) {
+                log.warn('[SETUP] wrong setup code from', ip);
+                throw new HttpError(401, 'setup.code', t('errors.setup_code'));
+            }
+            const problem = passwordProblem(body.password);
+            if (problem) {
+                auth.releaseAttempt(ticket);
+                throw new HttpError(400, 'password.weak', t('cli.passwordWeak', { reason: t(problem) }));
+            }
+            const patch = {};
+            if (body.timezone !== undefined && body.timezone !== '') patch.timezone = body.timezone;
+            if (Object.keys(patch).length) {
+                try {
+                    settings.update(patch);
+                } catch (e) {
+                    auth.releaseAttempt(ticket);
+                    throw new HttpError(400, 'setup.timezone', t('errors.setup_timezone'));
+                }
+            }
+            if (body.route && body.route.domain) {
+                const r = vhosts.set(body.route.domain, body.route.port);
+                if (!r.ok) {
+                    auth.releaseAttempt(ticket);
+                    throw new HttpError(400, 'setup.route', t('errors.setup_route'));
+                }
+                vhosts.save();
+                if (deps.onVhostAdded) deps.onVhostAdded(r.host);
+            }
+            settings.setSecret('dashboardPasswordHash', await hashPassword(body.password));
+            fs.rmSync(deps.setupTokenFile, { force: true });
+            auth.releaseAttempt(ticket);
+            auth.recordSuccess(ip);
+            const { token, session } = auth.createSession();
+            res.setHeader('Set-Cookie', auth.cookieHeader(token, { secure: secureCookie(req) }));
+            log.info('[SETUP] first-run setup completed from', ip);
+            return { success: true, csrfToken: session.csrf };
+        },
         'GET /api/session': ({ session }) => ({
             authenticated: Boolean(session),
             csrfToken: session ? session.csrf : null,
@@ -357,9 +452,11 @@ function createDashboardServer(deps) {
             return h;
         },
 
-        'GET /api/config': () => settings.publicView(),
-        'POST /api/config': async ({ req }) => {
+        'GET /api/config': ({ token }) => (token && !token.scopes.includes('admin') ? redactSettings(settings.publicView()) : settings.publicView()),
+        'POST /api/config': async ({ req, token }) => {
             const body = await readBody(req);
+            // Secrets and sensitive settings only with a session or an admin token.
+            if (token && !token.scopes.includes('admin') && Object.keys(body).some((k) => SECRET_KEYS.includes(k) || ADMIN_SETTINGS.has(k))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
             const changed = settings.update(body);
             log.info('[CONFIG] updated via dashboard:', changed.join(', '));
             return { success: true, config: settings.publicView() };
@@ -401,6 +498,118 @@ function createDashboardServer(deps) {
             deps.reload();
             return { success: true };
         },
+        // ---- Attack mode (Saldiri Modu) ----
+        'GET /api/v1/attack': () => deps.attack.status(),
+        'POST /api/v1/attack': async ({ req, ip }) => {
+            const mode = (await readBody(req)).mode;
+            if (!['on', 'off', 'auto'].includes(mode)) throw new HttpError(400, 'attack.mode', t('errors.attackMode'));
+            return { success: true, ...deps.attackControl(mode === 'auto' ? null : mode, `admin@${ip}`) };
+        },
+
+        // ---- Threat score (dasiiShield) ----
+        'GET /api/v1/score': ({ url }) => {
+            const ip = canonicalIp(url.searchParams.get('ip'));
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            const sid = String(url.searchParams.get('session') || '');
+            return { ip, ...deps.threatScore.explain(ip, /^[0-9a-f-]{36}$/i.test(sid) ? sid : undefined) };
+        },
+        'GET /api/v1/score/top': () => ({ buckets: deps.threatScore.buckets(), top: deps.threatScore.top(20) }),
+        'POST /api/v1/score/reset': async ({ req }) => {
+            const ip = canonicalIp((await readBody(req)).ip);
+            if (!ip) throw new HttpError(400, 'ip.invalid', t('errors.ipRequired'));
+            return { success: true, removed: deps.threatScore.reset(ip) };
+        },
+
+        // ---- Rule engine (Kural Motoru) ----
+        'GET /api/v1/rules': () => rulesView(),
+        'POST /api/v1/rules': async ({ req, ip }) => {
+            const body = await readBody(req);
+            deps.ruleStore.create(body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/update': async ({ req, ip }) => {
+            const body = await readBody(req);
+            deps.ruleStore.update(String(body.id), body, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/delete': async ({ req, ip }) => {
+            deps.ruleStore.remove(String((await readBody(req)).id), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Built-in packs are switched through the settings they stand for.
+        'POST /api/v1/rules/toggle': async ({ req, ip }) => {
+            const body = await readBody(req);
+            const id = String(body.id);
+            if (id.startsWith('builtin:')) {
+                const patch = builtinPatch(id, body);
+                if (!patch) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
+                settings.update(patch);
+            } else {
+                const current = deps.ruleStore.get().rules.find((r) => r.id === id);
+                if (!current) throw new RuleError('rule.notFound', 'id');
+                const next = { ...current };
+                if (typeof body.enabled === 'boolean') next.enabled = body.enabled;
+                if (body.mode !== undefined) next.mode = body.mode;
+                deps.ruleStore.update(id, next, `admin@${ip}`);
+            }
+            return { success: true, ...rulesView() };
+        },
+        'POST /api/v1/rules/reorder': async ({ req, ip }) => {
+            deps.ruleStore.reorder((await readBody(req)).order, `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        'GET /api/v1/rules/versions': () => deps.ruleStore.versions(),
+        'GET /api/v1/rules/version': ({ url }) => {
+            const v = deps.ruleStore.version(Number(url.searchParams.get('version')));
+            if (!v) throw new RuleError('rule.version.notFound', 'version');
+            return v;
+        },
+        'POST /api/v1/rules/rollback': async ({ req, ip }) => {
+            deps.ruleStore.rollback(Number((await readBody(req)).version), `admin@${ip}`);
+            return { success: true, ...rulesView() };
+        },
+        // Test one made-up request against the current or a candidate set.
+        'POST /api/v1/rules/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = body.request || {};
+            const ip = canonicalIp(r.ip);
+            const str = (v, max) => (typeof v === 'string' && v.length <= max ? v : null);
+            const host = str(r.host, 253);
+            const url = str(r.url, 8192) || '/';
+            const method = str(r.method, 16) || 'GET';
+            if (!ip || !host || !url.startsWith('/') || !/^[A-Z]+$/.test(method)) throw new HttpError(400, 'whatif.invalid', t('errors.whatIfInvalid'));
+            const fake = { url, method, headers: cleanHeaders(r.headers, host), socket: { remoteAddress: ip } };
+            const matched = [];
+            const d = deps.pipeline.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true }, ruleSet: candidateSet(body), matched });
+            return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace, matched };
+        },
+        // Replay recent traffic (summaries only) against a candidate set.
+        'POST /api/v1/rules/dry-run': async ({ req }) => {
+            const body = await readBody(req);
+            const limit = Math.min(2000, Math.max(1, Number.isInteger(body.limit) ? body.limit : 2000));
+            const set = candidateSet(body);
+            const final = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const baseline = { proxy: 0, reject: 0, drop: 0, redirect: 0 };
+            const perRule = new Map();
+            let changed = 0;
+            const list = deps.recentSamples(limit);
+            for (const s of list) {
+                const fake = { url: s.url, method: s.method, headers: s.headers, socket: {} };
+                const matched = [];
+                const now = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client });
+                const then = deps.pipeline.evaluate(fake, { dryRun: true, client: s.client, ruleSet: set, matched });
+                baseline[now.action]++;
+                final[then.action]++;
+                if (now.action !== then.action || now.status !== then.status) changed++;
+                for (const m of matched) {
+                    const e = perRule.get(m.id) || { id: m.id, mode: m.mode, action: m.action, matches: 0 };
+                    e.matches++;
+                    perRule.set(m.id, e);
+                }
+            }
+            return { samples: list.length, final, baseline, changed, rules: [...perRule.values()].sort((a, b) => b.matches - a.matches) };
+        },
+
         'GET /api/audit': ({ url }) => deps.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
         'GET /api/posture': () => posture(),
         // Everything the overview needs in one call (P23).
@@ -437,6 +646,169 @@ function createDashboardServer(deps) {
         },
 
         'GET /api/vhosts': () => vhosts.toJSON(),
+        // Upstreams of every route with their live state (load balancing).
+        'GET /api/v1/routes': () =>
+            Object.fromEntries(
+                vhosts
+                    .entries()
+                    .filter(([, r]) => !r.maintenance)
+                    .map(([host, r]) => [host, { balance: r.options.balance || 'round-robin', canary: r.canary ? { label: r.canary.upstream.label, percent: r.canary.percent, stickyBy: r.canary.stickyBy } : null, upstreams: deps.balancer.snapshot(r) }])
+            ),
+        // Replace the upstream settings of a route.
+        'POST /api/v1/routes/upstreams': async ({ req }) => {
+            const body = await readBody(req);
+            const current = vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || current.maintenance) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
+            const options = { ...current.options };
+            for (const k of ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'microcache', 'compress', 'priority', 'maxConcurrent']) {
+                // null removes a key; that is how a switch returns to its default.
+                if (body[k] === null) delete options[k];
+                else if (body[k] !== undefined) options[k] = body[k];
+            }
+            const r = vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            vhosts.save();
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
+        // Microcache statistics and purge (by route, optionally by path prefix).
+        'GET /api/v1/cache': () => deps.microcache.stats(),
+        'GET /api/v1/atr': () => deps.atr.status(),
+        // Config as code (src/config/ascode.js).
+        'GET /api/v1/config/export': ({ token }) => {
+            const doc = ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore });
+            return token && !token.scopes.includes('admin') ? { ...doc, settings: redactSettings(doc.settings) } : doc;
+        },
+        'POST /api/v1/config/validate': async ({ req }) => {
+            const { errors, ok } = ascode.validateDoc((await readBody(req)).doc, { ruleStore: deps.ruleStore });
+            return { ok, errors };
+        },
+        'POST /api/v1/config/apply': async ({ req, token }) => {
+            const body = await readBody(req);
+            if (token) for (const sc of scopesForDoc(body.doc)) if (!deps.tokens.allows(token, sc)) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+            const check = ascode.validateDoc(body.doc, { ruleStore: deps.ruleStore });
+            if (!check.ok) throw Object.assign(new HttpError(400, 'ascode.invalid', t('errors.ascode_invalid')), { details: check.errors });
+            const changes = ascode.diffDoc(ascode.exportDoc({ settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore }), check.clean);
+            if (body.dryRun === true) return { ok: true, dryRun: true, changes };
+            const done = ascode.apply({ clean: check.clean, settings, vhostsFile: deps.vhostsFile, ruleStore: deps.ruleStore, dataDir: deps.dataDir, author: 'api' });
+            if (check.clean.vhosts && deps.reloadVhosts) deps.reloadVhosts();
+            return { ok: true, changes, backup: path.basename(done.backupDir) };
+        },
+        'GET /api/v1/plugins': () => ({ enabled: Boolean((cfg().plugins || {}).enabled), plugins: deps.plugins ? deps.plugins.status() : [] }),
+        'GET /api/v1/webhooks': () => (deps.webhooks ? deps.webhooks.status() : { hooks: [], queued: 0, recent: [] }),
+        // API tokens (dashboard session only; tokens cannot manage tokens).
+        'GET /api/v1/tokens': () => ({ tokens: deps.tokens.list(), scopes: require('./tokens').SCOPES }),
+        'POST /api/v1/tokens': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ...deps.tokens.create({ name: body.name, scopes: body.scopes, expiresDays: body.expiresDays }) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('tokens.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/tokens/revoke': async ({ req }) => {
+            const body = await readBody(req);
+            if (!deps.tokens.revoke(String(body.id || ''))) throw new HttpError(404, 'tokens.notFound', t('errors.tokens_notFound'));
+            return { success: true };
+        },
+        // Cloudflare ban sync: status and plan; sync runs the plan (applies it
+        // only when cloudflareBanSync.mode is "apply" and apply is true).
+        'GET /api/v1/cloudflare/bans': () => deps.banSync.status(),
+        'POST /api/v1/cloudflare/bans/sync': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return await deps.banSync.run({ apply: body.apply === true });
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('cloudflare.')) throw new HttpError(409, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // DNS state of every route (read-only), and creating missing records.
+        'GET /api/v1/cloudflare/dns': async () => {
+            const domains = [...deps.vhosts.entries()].map(([d]) => d).slice(0, 200);
+            const out = [];
+            for (const d of domains) out.push(await deps.cloudflare.dnsStatus(d));
+            return { routes: out };
+        },
+        'POST /api/v1/cloudflare/dns/sync': async ({ req }) => {
+            const body = await readBody(req);
+            const domain = String(body.domain || '').toLowerCase();
+            if (!deps.vhosts.get(domain)) throw new HttpError(404, 'vhost.notFound', t('errors.vhostNotFound'));
+            return { domain, result: await deps.cloudflare.ensureRecords(domain), status: await deps.cloudflare.dnsStatus(domain) };
+        },
+        // Notification center.
+        'GET /api/v1/notify': () => deps.notifier.status(),
+        'POST /api/v1/notify/test': async ({ req }) => {
+            const body = await readBody(req);
+            const r = deps.notifier.test(String(body.channel || ''));
+            if (!r.ok) throw new HttpError(400, r.code, t(`errors.${r.code.replace('.', '_')}`));
+            return { success: true };
+        },
+        // Certificates (src/tls). Keys are written to disk and never returned.
+        'GET /api/v1/certs': () => deps.tls.status(),
+        'POST /api/v1/certs': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                const info = deps.tls.store.put(String(body.name || ''), body.cert, body.key);
+                deps.tls.reload();
+                return { success: true, certificate: { name: body.name, ...info } };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        'POST /api/v1/certs/delete': async ({ req }) => {
+            const body = await readBody(req);
+            if (!deps.tls.store.remove(String(body.name || ''))) throw new HttpError(404, 'certs.notFound', t('errors.certs_notFound'));
+            deps.tls.reload();
+            return { success: true };
+        },
+        'POST /api/v1/certs/origin-pull-ca': async ({ req }) => {
+            const body = await readBody(req);
+            try {
+                return { success: true, ca: deps.tls.putOriginPullCa(body.pem) };
+            } catch (e) {
+                if (typeof e.code === 'string' && e.code.startsWith('certs.')) throw new HttpError(400, e.code, t(`errors.${e.code.replace('.', '_')}`));
+                throw e;
+            }
+        },
+        // Starts an ACME issuance in the background; status via GET /api/v1/certs.
+        'POST /api/v1/certs/acme': () => {
+            const s = deps.tls.acmeStatus();
+            if (!s.enabled || !s.domains.length) throw new HttpError(409, 'acme.disabled', t('errors.acme_disabled'));
+            deps.tls.issueNow({ force: true }).catch(() => {});
+            return { success: true, started: true };
+        },
+        // Cluster workers (null list in single-process mode).
+        'GET /api/v1/workers': () => ({ cluster: Boolean(deps.workers), workers: deps.workers ? deps.workers.status() : [] }),
+        'POST /api/v1/workers/restart': () => {
+            if (!deps.workers) throw new HttpError(409, 'workers.single', t('errors.workersSingle'));
+            deps.workers.rollingRestart();
+            return { success: true };
+        },
+        'POST /api/v1/cache/purge': async ({ req }) => {
+            const body = await readBody(req);
+            const host = body.domain === undefined || body.domain === '' ? null : String(body.domain).toLowerCase();
+            const prefix = typeof body.prefix === 'string' && body.prefix.startsWith('/') && body.prefix.length <= 512 ? body.prefix : null;
+            if (body.prefix !== undefined && body.prefix !== '' && !prefix) throw new HttpError(400, 'cache.prefix', t('errors.cachePrefix'));
+            return { success: true, removed: deps.microcache.purge(host, prefix) };
+        },
+        // Canary: promote makes it the only primary; abort removes it.
+        'POST /api/v1/routes/canary': async ({ req }) => {
+            const body = await readBody(req);
+            const current = vhosts.get(String(body.domain || '').toLowerCase());
+            if (!current || !current.options.canary) throw new HttpError(404, 'vhost.canary', t('errors.canaryNotFound'));
+            const options = { ...current.options };
+            if (body.action === 'promote') {
+                const backups = (options.upstreams || []).filter((u) => u.backup);
+                options.upstreams = [{ ...options.canary.upstream }, ...backups];
+            } else if (body.action !== 'abort') throw new HttpError(400, 'vhost.canary', t('errors.canaryAction'));
+            delete options.canary;
+            const r = vhosts.setOptions(body.domain, options);
+            if (!r.ok) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
+            vhosts.save();
+            return { success: true, vhosts: vhosts.toJSON() };
+        },
         'POST /api/vhosts/add': async ({ req }) => {
             const body = await readBody(req);
             if (!body.domain || body.port === undefined) throw new HttpError(400, 'vhost.required', t('errors.domainRequired'));
@@ -505,6 +877,51 @@ function createDashboardServer(deps) {
         },
     };
 
+    // ---- rule engine helpers ----
+    function rulesView() {
+        const set = deps.ruleStore.get();
+        return {
+            version: set.version,
+            limits: RULE_LIMITS,
+            rules: [...set.rules].sort((a, b) => a.priority - b.priority).map((r) => ({ ...r, hits: deps.ruleEngine.hits(r.id) })),
+            builtins: deps.ruleEngine
+                .entries()
+                .filter((e) => e.builtin)
+                .map((e) => ({ id: e.id, check: e.check, enabled: e.enabled, mode: e.mode, priority: e.priority, locked: Boolean(e.locked), hits: deps.ruleEngine.hits(e.id) })),
+        };
+    }
+    // Settings change that switches a built-in pack, or null when it is fixed.
+    function builtinPatch(id, body) {
+        const on = body.enabled;
+        if (id === 'builtin:honeypot' && typeof on === 'boolean') return { honeypotEnabled: on };
+        if (id === 'builtin:bots' && typeof on === 'boolean') return { botRulesEnabled: on };
+        if (id === 'builtin:waf') {
+            if (on === false) return { wafMode: 'off' };
+            if (body.mode === 'monitor') return { wafMode: 'monitor' };
+            if (body.mode === 'enforce' || on === true) return { wafMode: 'block' };
+        }
+        return null;
+    }
+    // The candidate rule set of a test or dry run; the current one when the
+    // body has no rules.
+    function candidateSet(body) {
+        if (body.rules === undefined) return undefined;
+        const c = deps.ruleStore.validate(body.rules, body.builtinPriority || deps.ruleStore.get().builtinPriority);
+        return deps.ruleEngine.compile(c.rules, c.builtinPriority);
+    }
+    // Headers of a synthetic request: validated names, bounded sizes.
+    function cleanHeaders(raw, host) {
+        const pairs = [['host', host]];
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            for (const [k, v] of Object.entries(raw).slice(0, 50)) {
+                const name = String(k).toLowerCase();
+                if (!/^[!#$%&'*+.^_`|~0-9a-z-]{1,64}$/.test(name) || name === 'host' || ['__proto__', 'constructor', 'prototype'].includes(name)) continue;
+                if (typeof v === 'string' && v.length <= 1024) pairs.push([name, v]);
+            }
+        }
+        return Object.assign(Object.create(null), Object.fromEntries(pairs));
+    }
+
     const MAX_SSE = 10;
     const SSE_MAX_AGE_MS = 60 * 60 * 1000;
     const SSE_INTERVAL_MS = deps.sseIntervalMs || 3000;
@@ -522,6 +939,9 @@ function createDashboardServer(deps) {
             bans: lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: deps.health ? deps.health.snapshot() : {},
+            workers: deps.workers ? deps.workers.status() : null,
+            atr: deps.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(deps.atr.status()) : null,
+            attack: deps.attack ? { state: deps.attack.status().state, active: deps.attack.active(), override: deps.attack.status().override, since: deps.attack.status().since } : null,
             recentBlocks: deps.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
                 time: d.time,
@@ -571,6 +991,15 @@ function createDashboardServer(deps) {
         return { score: total ? Math.round((got / total) * 100) : 0, checks };
     }
 
+    // Webhook and channel URLs can hold secrets in their path: tokens without
+    // admin see only the origin.
+    function redactSettings(s) {
+        const out = { ...s };
+        if (Array.isArray(out.webhooks)) out.webhooks = out.webhooks.map((h) => ({ ...h, url: redactUrl(h.url) }));
+        if (out.notifications && Array.isArray(out.notifications.channels)) out.notifications = { ...out.notifications, channels: out.notifications.channels.map((c) => (c.url ? { ...c, url: redactUrl(c.url) } : c)) };
+        return out;
+    }
+
     function originAllowed(req) {
         const origin = req.headers.origin;
         if (!origin) return true; // same-origin fetches from older browsers, CLI tools
@@ -603,7 +1032,7 @@ function createDashboardServer(deps) {
         if (pathname === '/metrics') {
             if (!metricsAllowed(req)) return send(res, 401, { error: t('errors.unauthorized'), code: 'auth.required' });
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            return res.end(metrics.prometheus());
+            return res.end(metrics.prometheus() + (deps.threatScore ? deps.threatScore.prometheus() : '') + (deps.microcache ? deps.microcache.prometheus() : '') + (deps.atr ? deps.atr.prometheus() : ''));
         }
 
         if (!pathname.startsWith('/api/')) {
@@ -616,7 +1045,11 @@ function createDashboardServer(deps) {
         const ip = clientIp(req);
         const session = auth.getSession(req);
         const key = `${req.method} ${pathname}`;
-        const ctx = { req, res, url, ip, session };
+        // Bearer API token; verified on every request (cheap), used only when
+        // there is no session.
+        const verified = deps.tokens ? deps.tokens.verify(req.headers.authorization) : null;
+        const token = session ? null : verified;
+        const ctx = { req, res, url, ip, session, token };
 
         try {
             if (req.method !== 'GET' && req.method !== 'HEAD' && !originAllowed(req)) {
@@ -635,14 +1068,20 @@ function createDashboardServer(deps) {
                     const known = [...Object.keys(routes), ...Object.keys(publicRoutes)].some((k) => k.endsWith(` ${pathname}`));
                     throw new HttpError(known ? 405 : 404, known ? 'method' : 'notFound', t('errors.notFound'));
                 }
-                if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
-                if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
-                    throw new HttpError(403, 'csrf', t('errors.csrf'));
+                if (token) {
+                    // Tokens send no cookies, so CSRF does not apply; the scope does.
+                    if (!deps.tokens.allows(token, scopeFor(key))) throw new HttpError(403, 'tokens.scope', t('errors.tokens_scope'));
+                } else {
+                    if (!session) throw new HttpError(401, 'auth.required', t('errors.unauthorized'));
+                    if (req.method !== 'GET' && !auth.checkCsrf(req, session)) {
+                        throw new HttpError(403, 'csrf', t('errors.csrf'));
+                    }
                 }
             }
             const result = await handler(ctx);
             const event = AUDIT_EVENTS[key];
-            if (event && deps.audit) deps.audit.record(event, ip, auditDetail(key, req.parsedBody));
+            if (event && deps.audit) deps.audit.record(event, ip, token ? { ...(auditDetail(key, req.parsedBody) || {}), token: token.id } : auditDetail(key, req.parsedBody));
+            if (event && deps.onEvent) deps.onEvent(event, { ip, ...(auditDetail(key, req.parsedBody) || {}) });
             if (!res.headersSent) send(res, 200, result);
         } catch (err) {
             if (key === 'POST /api/login' && deps.audit && err.code !== 'auth.locked') deps.audit.recordFailure(ip, err.code || 'error');

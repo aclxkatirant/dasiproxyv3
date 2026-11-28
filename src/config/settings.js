@@ -16,13 +16,15 @@ const { normalizeHost } = require('./vhosts');
 const { normalizeTarget } = require('../security/bans');
 const { CATEGORIES: BOT_CATEGORIES } = require('../security/bots');
 
-const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken'];
+const SECRET_KEYS = ['dashboardPasswordHash', 'totpSecret', 'dpSessionApiKey', 'cfApiToken', 'discordWebhook', 'metricsToken', 'telegramBotToken', 'notifyWebhookSecret'];
 const LEGACY_SECRET_KEYS = ['dashboardPassword']; // v2 stored the password in plaintext
 
 const ENV_SECRETS = {
     dpSessionApiKey: 'DASIIPROXY_DPSESSION_API_KEY',
     cfApiToken: 'DASIIPROXY_CF_API_TOKEN',
     discordWebhook: 'DASIIPROXY_DISCORD_WEBHOOK',
+    telegramBotToken: 'DASIIPROXY_TELEGRAM_BOT_TOKEN',
+    notifyWebhookSecret: 'DASIIPROXY_NOTIFY_WEBHOOK_SECRET',
     metricsToken: 'DASIIPROXY_METRICS_TOKEN',
 };
 
@@ -42,6 +44,8 @@ const DEFAULTS = {
     honeypotBanMinutes: 60,
     botPolicy: {}, // per category 'allow' | 'block'; unset AI categories follow blockAIBots
     verifySearchBots: true,
+    botRulesEnabled: true,
+    blockedCountries: [],
     ipWhitelist: [],
     serverPublicIp: '',
     serverPublicIpv6: '',
@@ -60,6 +64,20 @@ const DEFAULTS = {
     maxWebSocketsPerIp: 50,
     metricsAllowLoopback: true,
     timezone: 'Europe/Istanbul',
+    threatScore: { enabled: false },
+    attackMode: { enabled: false },
+    compression: { enabled: false },
+    atr: { enabled: false },
+    workers: 1, // read at startup (server.js); a change needs a restart
+    storage: 'json',
+    https: { enabled: false },
+    cloudflareBanSync: { enabled: false, mode: 'dry-run' },
+    plugins: { enabled: false, list: [] },
+    statusPage: { enabled: false },
+    webhooks: [],
+    acme: { enabled: false },
+    microcacheMaxEntries: 10000,
+    microcacheMaxMB: 64,
 };
 
 // ---- validators: return the cleaned value or throw a field error ----
@@ -149,6 +167,88 @@ const discordWebhook = (field, v) => {
     return u.toString();
 };
 
+// threatScore: { enabled, halfLifeMinutes, maxScore, signalCap, spikePer10s,
+//   weights: { signal: 0-100 }, policy: { enabled, warn, rateLimit, rateLimitPerMinute, ban } }
+const SCORE_SIGNALS = ['honeypot', 'wafBlock', 'wafMonitor', 'fakeCrawler', 'ruleBlock', 'rateLimited', 'rateSpike', 'banMatch', 'uaAnomaly', 'missingHeaders', 'error4xx', 'error5xx'];
+const threatScoreObj = (field, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+    const out = {};
+    const num = (k, min, max, isInt) => {
+        if (v[k] === undefined) return;
+        const x = v[k];
+        if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max || (isInt && !Number.isInteger(x))) throw new ValidationError(`${field}.${k}`);
+        out[k] = x;
+    };
+    for (const k of Object.keys(v)) if (!['enabled', 'halfLifeMinutes', 'maxScore', 'signalCap', 'spikePer10s', 'weights', 'policy'].includes(k)) throw new ValidationError(`${field}.${k}`);
+    if (v.enabled !== undefined) out.enabled = bool(`${field}.enabled`, v.enabled);
+    num('halfLifeMinutes', 1, 1440, true);
+    num('maxScore', 10, 1000, true);
+    num('signalCap', 1, 1000, true);
+    num('spikePer10s', 1, 100000, true);
+    if (v.weights !== undefined) {
+        if (!v.weights || typeof v.weights !== 'object' || Array.isArray(v.weights)) throw new ValidationError(`${field}.weights`);
+        out.weights = {};
+        for (const k of Object.keys(v.weights)) if (!SCORE_SIGNALS.includes(k)) throw new ValidationError(`${field}.weights`);
+        for (const k of SCORE_SIGNALS) {
+            if (v.weights[k] === undefined) continue;
+            const x = v.weights[k];
+            if (typeof x !== 'number' || !Number.isFinite(x) || x < 0 || x > 100) throw new ValidationError(`${field}.weights.${k}`);
+            out.weights[k] = x;
+        }
+    }
+    if (v.policy !== undefined) {
+        const p = v.policy;
+        if (!p || typeof p !== 'object' || Array.isArray(p)) throw new ValidationError(`${field}.policy`);
+        out.policy = {};
+        for (const k of Object.keys(p)) if (!['enabled', 'warn', 'rateLimit', 'rateLimitPerMinute', 'ban'].includes(k)) throw new ValidationError(`${field}.policy`);
+        if (p.enabled !== undefined) out.policy.enabled = bool(`${field}.policy.enabled`, p.enabled);
+        for (const k of ['warn', 'rateLimit', 'ban', 'rateLimitPerMinute']) {
+            if (p[k] === undefined) continue;
+            if (!Number.isInteger(p[k]) || p[k] < 1 || p[k] > 100000) throw new ValidationError(`${field}.policy.${k}`);
+            out.policy[k] = p[k];
+        }
+        const w = out.policy.warn;
+        const r = out.policy.rateLimit;
+        const b = out.policy.ban;
+        if (w !== undefined && r !== undefined && b !== undefined && !(w <= r && r <= b)) throw new ValidationError(`${field}.policy`);
+    }
+    return out;
+};
+
+// attackMode: { enabled, sampleSeconds, minStateSeconds, calmSeconds,
+//   hotSamplesToElevate, hotSamplesToAttack, baselineHalfLifeMinutes,
+//   thresholds: {...}, effects: {...} }
+const ATTACK_NUMBERS = { sampleSeconds: [1, 60], minStateSeconds: [5, 3600], calmSeconds: [10, 86400], hotSamplesToElevate: [1, 100], hotSamplesToAttack: [1, 100], baselineHalfLifeMinutes: [1, 1440] };
+const ATTACK_THRESHOLDS = { rpsFactor: [1, 1000], rpsMin: [1, 1e7], uniqueIpFactor: [1, 1000], uniqueIpMin: [1, 1e7], newSessionFactor: [1, 1000], newSessionMin: [1, 1e7], blockRatio: [0.01, 1], upstream5xxRatio: [0.01, 1], eventLoopDelayMs: [10, 60000] };
+const ATTACK_EFFECTS_BOOL = ['strictBots', 'shortKeepAlive', 'dropBanned', 'cloudflareUnderAttack'];
+const ATTACK_EFFECTS_NUM = { rateLimitFactor: [0.05, 1], scoreThresholdFactor: [0.05, 1] };
+const attackModeObj = (field, v) => {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+    const out = {};
+    const numIn = (obj, k, [min, max], path) => {
+        const x = obj[k];
+        if (typeof x !== 'number' || !Number.isFinite(x) || x < min || x > max) throw new ValidationError(path);
+        return x;
+    };
+    for (const k of Object.keys(v)) {
+        if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+        else if (Object.prototype.hasOwnProperty.call(ATTACK_NUMBERS, k)) out[k] = numIn(v, k, ATTACK_NUMBERS[k], `${field}.${k}`);
+        else if (k === 'thresholds' || k === 'effects') {
+            const src = v[k];
+            if (!src || typeof src !== 'object' || Array.isArray(src)) throw new ValidationError(`${field}.${k}`);
+            const o = {};
+            for (const kk of Object.keys(src)) {
+                if (k === 'thresholds' && Object.prototype.hasOwnProperty.call(ATTACK_THRESHOLDS, kk)) o[kk] = numIn(src, kk, ATTACK_THRESHOLDS[kk], `${field}.${k}.${kk}`);
+                else if (k === 'effects' && ATTACK_EFFECTS_BOOL.includes(kk)) o[kk] = bool(`${field}.${k}.${kk}`, src[kk]);
+                else if (k === 'effects' && Object.prototype.hasOwnProperty.call(ATTACK_EFFECTS_NUM, kk)) o[kk] = numIn(src, kk, ATTACK_EFFECTS_NUM[kk], `${field}.${k}.${kk}`);
+                else throw new ValidationError(`${field}.${k}.${kk}`);
+            }
+            out[k] = o;
+        } else throw new ValidationError(`${field}.${k}`);
+    }
+    return out;
+};
+
 // Keys the admin API may change. Anything else is rejected.
 const WRITABLE = {
     hotDomainDetect: bool,
@@ -177,6 +277,11 @@ const WRITABLE = {
         return out;
     },
     verifySearchBots: bool,
+    botRulesEnabled: bool,
+    blockedCountries: list((field, v) => {
+        if (typeof v !== 'string' || !/^[A-Za-z0-9]{2}$/.test(v)) throw new ValidationError(field);
+        return v.toUpperCase();
+    }, 250),
     ipWhitelist: list(ipOrCidrItem),
     rateLimitBanMultiplier: int(0, 1000),
     serverPublicIp: ipv4OrEmpty,
@@ -203,6 +308,100 @@ const WRITABLE = {
     // secrets writable from the UI (the dpsession key only via rotation)
     cfApiToken: pattern(/^[A-Za-z0-9_-]{20,200}$/),
     metricsToken: pattern(/^[A-Za-z0-9_-]{32,200}$/),
+    threatScore: threatScoreObj,
+    attackMode: attackModeObj,
+    microcacheMaxEntries: int(100, 1000000),
+    workers: int(1, 64),
+    // Storage backend for sessions and statistics (read at startup).
+    storage: (field, v) => {
+        if (v !== 'json' && v !== 'sqlite') throw new ValidationError(field);
+        return v;
+    },
+    // HTTPS listener (src/tls/manager.js); read at startup except certificates.
+    https: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled' || k === 'originPull') out[k] = bool(`${field}.${k}`, x);
+            else if (k === 'port') {
+                if (!Number.isInteger(x) || x < 1 || x > 65535) throw new ValidationError(`${field}.port`);
+                out.port = x;
+            } else if (k === 'host') {
+                if (typeof x !== 'string' || !net.isIP(x)) throw new ValidationError(`${field}.host`);
+                out.host = x;
+            } else if (k === 'minVersion') {
+                if (x !== 'TLSv1.2' && x !== 'TLSv1.3') throw new ValidationError(`${field}.minVersion`);
+                out.minVersion = x;
+            } else if (k === 'defaultCert') {
+                if (typeof x !== 'string' || (x !== '' && !/^[a-z0-9_][a-z0-9_.-]{0,250}$/.test(x))) throw new ValidationError(`${field}.defaultCert`);
+                out.defaultCert = x;
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    acme: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, x);
+            else if (k === 'directoryUrl') {
+                let u;
+                try {
+                    u = new URL(String(x));
+                } catch {
+                    throw new ValidationError(`${field}.directoryUrl`);
+                }
+                if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${field}.directoryUrl`);
+                out.directoryUrl = u.toString();
+            } else if (k === 'email') {
+                if (typeof x !== 'string' || (x !== '' && !/^[^\s@]{1,64}@[^\s@]{1,190}\.[a-z]{2,}$/i.test(x))) throw new ValidationError(`${field}.email`);
+                out.email = x;
+            } else if (k === 'domains') {
+                if (!Array.isArray(x) || x.length > 50 || !x.every((d) => typeof d === 'string' && /^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(d))) throw new ValidationError(`${field}.domains`);
+                // HTTP-01 cannot prove wildcard names.
+                if (x.some((d) => d.startsWith('*.'))) throw new ValidationError(`${field}.domains`);
+                out.domains = [...new Set(x)];
+            } else if (k === 'renewDays') {
+                if (!Number.isInteger(x) || x < 1 || x > 60) throw new ValidationError(`${field}.renewDays`);
+                out.renewDays = x;
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    atr: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const lim = { capacity: [1, 1000000], reservedCritical: [0, 1000000], queueSize: [0, 1000000], maxWaitMs: [0, 60000], retryAfterSeconds: [1, 3600], eventLoopShedMs: [10, 60000] };
+        const ratio = ['shedLowAt', 'shedNormalAt'];
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else if (ratio.includes(k)) {
+                if (typeof v[k] !== 'number' || !(v[k] > 0 && v[k] <= 1)) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        if (out.capacity !== undefined && out.reservedCritical !== undefined && out.reservedCritical >= out.capacity) throw new ValidationError(`${field}.reservedCritical`);
+        return out;
+    },
+    microcacheMaxMB: int(1, 4096),
+    compression: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        const lim = { minBytes: [0, 10 * 1024 * 1024], gzipLevel: [1, 9], brotliQuality: [1, 11], maxEventLoopDelayMs: [10, 10000] };
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
     timezone: (field, v) => {
         if (typeof v !== 'string' || v.length > 64) throw new ValidationError(field);
         try {
@@ -213,6 +412,148 @@ const WRITABLE = {
         return v;
     },
     discordWebhook,
+    telegramBotToken: (field, v) => {
+        if (typeof v !== 'string' || (v !== '' && !/^\d{3,20}:[A-Za-z0-9_-]{20,100}$/.test(v.trim()))) throw new ValidationError(field);
+        return v.trim();
+    },
+    notifyWebhookSecret: (field, v) => {
+        if (typeof v !== 'string' || (v !== '' && (v.length < 16 || v.length > 256))) throw new ValidationError(field);
+        return v;
+    },
+    cloudflareBanSync: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const lim = { minMinutes: [0, 525600], maxRules: [1, 10000], intervalMinutes: [1, 1440] };
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (k === 'mode') {
+                if (v.mode !== 'dry-run' && v.mode !== 'apply') throw new ValidationError(`${field}.mode`);
+                out.mode = v.mode;
+            } else if (Object.prototype.hasOwnProperty.call(lim, k)) {
+                if (!Number.isInteger(v[k]) || v[k] < lim[k][0] || v[k] > lim[k][1]) throw new ValidationError(`${field}.${k}`);
+                out[k] = v[k];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    // Public status page served by the proxy on its own host name.
+    statusPage: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const { normalizeHost } = require('./vhosts');
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'enabled' || k === 'showUptime') out[k] = bool(`${field}.${k}`, x);
+            else if (k === 'host') {
+                if (typeof x !== 'string' || (x !== '' && normalizeHost(x) !== x.toLowerCase())) throw new ValidationError(`${field}.host`);
+                out.host = x.toLowerCase();
+            } else if (k === 'title') {
+                if (typeof x !== 'string' || x.length > 80) throw new ValidationError(`${field}.title`);
+                out.title = x;
+            } else if (k === 'routes') {
+                if (!Array.isArray(x) || x.length > 50) throw new ValidationError(`${field}.routes`);
+                out.routes = x.map((r, i) => {
+                    const d = typeof r === 'string' ? r : r && r.domain;
+                    const label = typeof r === 'object' && r ? r.label : undefined;
+                    if (typeof d !== 'string' || !normalizeHost(d)) throw new ValidationError(`${field}.routes.${i}`);
+                    if (label !== undefined && (typeof label !== 'string' || !label.trim() || label.length > 60)) throw new ValidationError(`${field}.routes.${i}.label`);
+                    return label === undefined ? normalizeHost(d) : { domain: normalizeHost(d), label: label.trim() };
+                });
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    // Trusted plugins from <dataDir>/plugins (read at startup).
+    plugins: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            if (k === 'enabled') out.enabled = bool(`${field}.enabled`, v.enabled);
+            else if (k === 'list') {
+                if (!Array.isArray(v.list) || v.list.length > 20 || !v.list.every((n) => typeof n === 'string' && /^[a-z0-9][a-z0-9_-]{0,40}$/.test(n))) throw new ValidationError(`${field}.list`);
+                out.list = [...new Set(v.list)];
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
+    webhooks: (field, v) => {
+        if (!Array.isArray(v) || v.length > 20) throw new ValidationError(field);
+        const ids = new Set();
+        return v.map((h, i) => {
+            const f = `${field}.${i}`;
+            if (!h || typeof h !== 'object' || !/^[a-z0-9_-]{1,32}$/.test(String(h.id)) || ids.has(h.id)) throw new ValidationError(`${f}.id`);
+            ids.add(h.id);
+            let u;
+            try {
+                u = new URL(String(h.url));
+            } catch {
+                throw new ValidationError(`${f}.url`);
+            }
+            if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${f}.url`);
+            const out = { id: h.id, url: u.toString(), enabled: h.enabled === undefined ? true : bool(`${f}.enabled`, h.enabled) };
+            if (h.events !== undefined) {
+                if (!Array.isArray(h.events) || h.events.length > 50 || !h.events.every((e) => typeof e === 'string' && /^(\*|[a-z0-9]+(\.[a-z0-9*]+)*)$/i.test(e))) throw new ValidationError(`${f}.events`);
+                out.events = h.events;
+            }
+            for (const key of Object.keys(h)) if (!['id', 'url', 'enabled', 'events'].includes(key)) throw new ValidationError(`${f}.${key}`);
+            return out;
+        });
+    },
+    notifications: (field, v) => {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ValidationError(field);
+        const out = {};
+        for (const k of Object.keys(v)) {
+            const x = v[k];
+            if (k === 'cooldownMinutes' || k === 'digestMinutes') {
+                if (!Number.isInteger(x) || x < 0 || x > 1440) throw new ValidationError(`${field}.${k}`);
+                out[k] = x;
+            } else if (k === 'quietHours') {
+                if (!x || typeof x !== 'object' || Object.keys(x).some((q) => !['enabled', 'start', 'end'].includes(q))) throw new ValidationError(`${field}.quietHours`);
+                const q = { enabled: bool(`${field}.quietHours.enabled`, Boolean(x.enabled)) };
+                for (const h of ['start', 'end']) {
+                    if (x[h] === undefined) continue;
+                    if (!Number.isInteger(x[h]) || x[h] < 0 || x[h] > 23) throw new ValidationError(`${field}.quietHours.${h}`);
+                    q[h] = x[h];
+                }
+                out.quietHours = q;
+            } else if (k === 'channels') {
+                if (!Array.isArray(x) || x.length > 20) throw new ValidationError(`${field}.channels`);
+                const ids = new Set();
+                out.channels = x.map((ch, i) => {
+                    const f = `${field}.channels.${i}`;
+                    if (!ch || typeof ch !== 'object' || !/^[a-z0-9_-]{1,32}$/.test(String(ch.id)) || ids.has(ch.id)) throw new ValidationError(`${f}.id`);
+                    ids.add(ch.id);
+                    if (!['discord', 'telegram', 'webhook'].includes(ch.type)) throw new ValidationError(`${f}.type`);
+                    const c = { id: ch.id, type: ch.type, enabled: ch.enabled === undefined ? true : bool(`${f}.enabled`, ch.enabled) };
+                    if (ch.events !== undefined) {
+                        if (!Array.isArray(ch.events) || ch.events.length > 30 || !ch.events.every((e) => typeof e === 'string' && /^(\*|[a-z]+(\.[a-z*]+)?)$/i.test(e))) throw new ValidationError(`${f}.events`);
+                        c.events = ch.events;
+                    }
+                    if (ch.minSeverity !== undefined) {
+                        if (!['info', 'warning', 'critical'].includes(ch.minSeverity)) throw new ValidationError(`${f}.minSeverity`);
+                        c.minSeverity = ch.minSeverity;
+                    }
+                    if (ch.type === 'telegram') {
+                        if (!/^-?\d{1,20}$|^@[A-Za-z0-9_]{5,32}$/.test(String(ch.chatId || ''))) throw new ValidationError(`${f}.chatId`);
+                        c.chatId = String(ch.chatId);
+                    }
+                    if (ch.type === 'webhook') {
+                        let u;
+                        try {
+                            u = new URL(String(ch.url));
+                        } catch {
+                            throw new ValidationError(`${f}.url`);
+                        }
+                        if (u.protocol !== 'https:' || u.username || u.password) throw new ValidationError(`${f}.url`);
+                        c.url = u.toString();
+                    }
+                    for (const key of Object.keys(ch)) if (!['id', 'type', 'enabled', 'events', 'minSeverity', 'chatId', 'url'].includes(key)) throw new ValidationError(`${f}.${key}`);
+                    return c;
+                });
+            } else throw new ValidationError(`${field}.${k}`);
+        }
+        return out;
+    },
 };
 
 function readJsonFile(file, fallback) {

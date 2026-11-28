@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const http = require('http');
 const { createSettings } = require('../config/settings');
 const { createVhostStore, normalizeHost, parsePort } = require('../config/vhosts');
+const { parseTarget, cleanUpstream } = require('../proxy/upstreams');
 const { createBanStore, normalizeTarget } = require('../security/bans');
 const { hashPasswordSync } = require('../admin/password');
 const { writeFileAtomicSync } = require('../util/atomic-write');
@@ -21,7 +22,7 @@ const quiet = createLogger({ silent: true });
 // Files that make up an install's state. secrets.json is included in
 // backups, so backup files are written with mode 0600.
 const STATE_FILES = ['config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json'];
-const V2_DROPPED = ['visit_stats.json', 'priority_sites.json']; // ATR state; ATR was removed in v3
+const V2_DROPPED = ['visit_stats.json']; // v2 visit counters; dasiiATR 2 does not use them
 
 const BACKUP_MAGIC = 'dasiiproxy-backup';
 
@@ -235,9 +236,21 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
         if (atr.length) report.warnings.push({ code: 'atr.removed', keys: atr });
     } else step('config.json', 'missing', {});
 
-    for (const name of V2_DROPPED) {
-        if (fs.existsSync(path.join(from, name))) step(name, 'dropped', { reason: 'atr.removed' });
+    // v2 ATR priority list: those routes become "critical" in dasiiATR 2.
+    const priority = readJsonFile(path.join(from, 'priority_sites.json'));
+    const critical = [];
+    if (Array.isArray(priority)) {
+        for (const domain of priority) {
+            const host = normalizeHost(domain);
+            if (!host || vhosts[host] === undefined) continue;
+            const v = vhosts[host];
+            if (v === 'maintenance' || (v && typeof v === 'object' && v.port === 'maintenance')) continue;
+            vhosts[host] = v && typeof v === 'object' ? { ...v, priority: 'critical' } : { port: Number(v), priority: 'critical' };
+            critical.push(host);
+        }
+        step('priority_sites.json', 'converted', { critical });
     }
+    if (fs.existsSync(path.join(from, 'visit_stats.json'))) step('visit_stats.json', 'dropped', { reason: 'atr.removed' });
 
     if (dryRun) return report;
 
@@ -260,4 +273,110 @@ function migrate(dataDir, { from = dataDir, dryRun = false } = {}) {
     return report;
 }
 
-module.exports = { status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, STATE_FILES };
+// ---- upstreams ----
+// add: turns a single-port route into an upstream list on first use.
+// Returns { ok, error? } with error 'domain' | 'target' | 'notFound' | 'last'.
+function upstreamChange(dataDir, domain, op, targetText, { weight, backup, https: tls, insecure, undrain } = {}) {
+    const store = createVhostStore({ file: path.join(dataDir, 'vhosts.json'), log: quiet });
+    store.load();
+    const route = store.get(normalizeHost(domain));
+    if (!route || route.maintenance) return { ok: false, error: 'domain' };
+    const target = parseTarget(targetText);
+    if (!target) return { ok: false, error: 'target' };
+    const strip = (u) => {
+        const { key, label, canary, ...rest } = u;
+        void key;
+        void label;
+        void canary;
+        return rest;
+    };
+    const list = route.upstreams.map(strip);
+    const same = (u) => (u.socket ? u.socket === target.socket : u.host === target.host && u.port === target.port);
+    const i = list.findIndex(same);
+    if (op === 'add') {
+        const u = cleanUpstream({ ...target, weight: weight || 1, ...(backup ? { backup: true } : {}), ...(tls ? { protocol: 'https' } : {}), ...(tls && insecure ? { rejectUnauthorized: false } : {}) });
+        if (!u) return { ok: false, error: 'target' };
+        if (i >= 0) list[i] = u;
+        else list.push(u);
+    } else if (op === 'remove') {
+        if (i < 0) return { ok: false, error: 'notFound' };
+        list.splice(i, 1);
+        if (!list.some((u) => !u.backup)) return { ok: false, error: 'last' };
+    } else if (op === 'drain') {
+        if (i < 0) return { ok: false, error: 'notFound' };
+        if (undrain) delete list[i].drain;
+        else list[i].drain = true;
+    }
+    const r = store.setOptions(domain, { ...route.options, upstreams: list });
+    if (!r.ok) return { ok: false, error: 'target' };
+    store.save();
+    return { ok: true, upstreams: list.length };
+}
+
+// ---- attack mode control ----
+// The running server owns the state machine; the CLI asks for a change by
+// writing attack-control.json (picked up by hot reload or SIGHUP) and reads
+// the state the server writes to attack-state.json.
+function attackRequest(dataDir, mode) {
+    if (!['on', 'off', 'auto'].includes(mode)) return false;
+    writeFileAtomicSync(path.join(dataDir, 'attack-control.json'), JSON.stringify({ mode, at: new Date().toISOString() }), { mode: 0o600 });
+    return true;
+}
+function attackStatus(dataDir) {
+    const st = readJsonFile(path.join(dataDir, 'attack-state.json'));
+    return st && typeof st === 'object' ? st : null;
+}
+
+// Moves sessions and statistics between storage backends and records the
+// choice in config.json. The server must be stopped.
+function migrateStorageCmd(dataDir, to) {
+    const { migrateStorage } = require('../storage');
+    const r = migrateStorage({ dataDir, to });
+    settingsFor(dataDir).update({ storage: to });
+    return r;
+}
+
+// Config as code on the data directory (src/config/ascode.js).
+function ascodeStores(dataDir) {
+    const { createRuleStore } = require('../rules/store');
+    const { loadLocale } = require('../i18n');
+    const settings = settingsFor(dataDir);
+    const ruleStore = createRuleStore({
+        file: path.join(dataDir, 'rules.json'),
+        historyFile: path.join(dataDir, 'rules-history.json'),
+        log: quiet,
+        validateOptions: () => ({ messageKeys: Object.keys(loadLocale('tr').proxy.ruleMessages || {}), normalizeHost }),
+    });
+    ruleStore.load();
+    return { settings, ruleStore, vhostsFile: path.join(dataDir, 'vhosts.json') };
+}
+function currentDoc(stores) {
+    return require('../config/ascode').exportDoc(stores);
+}
+function configExport(dataDir) {
+    return currentDoc(ascodeStores(dataDir));
+}
+// Reads and checks a document; returns { doc, check, stores } or { error }.
+function configCheck(dataDir, file) {
+    let doc;
+    try {
+        doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+        return { error: e.code === 'ENOENT' ? 'ascode.missing' : 'ascode.json' };
+    }
+    const stores = ascodeStores(dataDir);
+    return { doc, stores, check: require('../config/ascode').validateDoc(doc, stores) };
+}
+function configDiff(dataDir, file) {
+    const r = configCheck(dataDir, file);
+    if (r.error || !r.check.ok) return r;
+    return { ...r, changes: require('../config/ascode').diffDoc(currentDoc(r.stores), r.check.clean) };
+}
+function configApply(dataDir, file, { dryRun = false } = {}) {
+    const r = configDiff(dataDir, file);
+    if (r.error || !r.check.ok || dryRun) return r;
+    const done = require('../config/ascode').apply({ clean: r.check.clean, ...r.stores, dataDir, author: 'cli' });
+    return { ...r, ...done };
+}
+
+module.exports = { migrateStorageCmd, configExport, configCheck, configDiff, configApply, status, addRoute, removeRoute, ban, unban, createBackup, readBackup, restoreBackup, migrate, attackRequest, attackStatus, upstreamChange, STATE_FILES };

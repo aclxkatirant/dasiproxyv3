@@ -17,9 +17,11 @@ const net = require('net');
 const FAILS_TO_DOWN = 3;
 const PASSIVE_CODES = new Set(['ECONNREFUSED', 'EHOSTUNREACH']);
 
-function probe(port, timeoutMs) {
+// target: a port number (127.0.0.1), { host, port } or { socket }.
+function probe(target, timeoutMs) {
     return new Promise((resolve) => {
-        const socket = net.connect({ host: '127.0.0.1', port });
+        const opts = typeof target === 'number' ? { host: '127.0.0.1', port: target } : target.socket ? { path: target.socket } : { host: target.host, port: target.port };
+        const socket = net.connect(opts);
         const done = (ok) => {
             socket.destroy();
             resolve(ok);
@@ -30,7 +32,7 @@ function probe(port, timeoutMs) {
     });
 }
 
-function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, timeoutMs = 2000, onChange, now = () => Date.now(), check = probe }) {
+function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, timeoutMs = 2000, onChange, onUpstream, now = () => Date.now(), check = probe }) {
     const state = new Map(); // host -> { status, since, lastCheck, failures, latencyMs }
     let timer = null;
     let running = false;
@@ -91,7 +93,15 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
                     live.add(host);
                     const e = entry(host);
                     const t0 = now();
-                    const ok = await check(route.port, timeoutMs);
+                    let ok;
+                    if (route.upstreams && route.upstreams.length) {
+                        // Every upstream (and the canary) is probed; the route is
+                        // up while at least one non-canary upstream answers.
+                        const all = route.canary ? [...route.upstreams, route.canary.upstream] : route.upstreams;
+                        const results = await Promise.all(all.map((u) => check(u.socket ? { socket: u.socket } : { host: u.host, port: u.port }, timeoutMs)));
+                        all.forEach((u, i) => onUpstream && onUpstream(u, results[i]));
+                        ok = route.upstreams.some((u, i) => results[i]);
+                    } else ok = await check(route.port, timeoutMs);
                     e.lastCheck = now();
                     if (ok) {
                         e.latencyMs = now() - t0;
@@ -130,6 +140,8 @@ function createHealth({ vhosts, intervalMs = 30000, downIntervalMs = 10000, time
         markFailure,
         markSuccess,
         isDown: (host) => (state.get(host) || {}).status === 'down',
+        // 'up' | 'down' | null (never checked).
+        statusOf: (host) => (state.get(host) || {}).status || null,
         snapshot: () => Object.fromEntries([...state].map(([h, e]) => [h, { status: e.status, since: e.since, lastCheck: e.lastCheck, failures: e.failures, latencyMs: e.latencyMs }])),
     };
 }

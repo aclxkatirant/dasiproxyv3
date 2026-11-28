@@ -23,17 +23,21 @@ function normalizeTarget(value) {
     return c.prefix === max ? c.ip : `${c.ip}/${c.prefix}`;
 }
 
-function createBanStore({ file, log, now = () => Date.now() }) {
+// readOnly: a cluster follower keeps bans in memory and never writes the
+// file (the leader does).
+function createBanStore({ file, log, now = () => Date.now(), readOnly = false }) {
     const exact = new Map(); // ip -> entry
     const ranges = new Map(); // "net/prefix" -> entry
     let rangeList = new net.BlockList();
     let autoCount = 0;
     let lastSaved = null; // text of our last write; a watcher event for it is not a change
 
-    const writer = createDebouncedWriter(file, () => (lastSaved = JSON.stringify(list(), null, 2)), {
-        delayMs: 500,
-        onError: (e) => log.error('[BANS] save failed:', e.message),
-    });
+    const writer = readOnly
+        ? { schedule() {}, flush: () => Promise.resolve() }
+        : createDebouncedWriter(file, () => (lastSaved = JSON.stringify(list(), null, 2)), {
+              delayMs: 500,
+              onError: (e) => log.error('[BANS] save failed:', e.message),
+          });
 
     function rebuildRanges() {
         rangeList = new net.BlockList();

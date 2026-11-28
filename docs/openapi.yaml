@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: dasiiproxy admin API
-  version: 3.0.0
+  version: 3.1.0
   description: |
     API behind the dashboard, served on the dashboard listener
     (127.0.0.1:8081 by default). Authentication is a session cookie
@@ -40,13 +40,42 @@ components:
       properties:
         target: { type: string, example: 203.0.113.0/24 }
         reason: { type: string }
-        source: { type: string, enum: [manual, rateLimit, honeypot, dpsession] }
+        source: { type: string, enum: [manual, rateLimit, honeypot, dpsession, score] }
         createdAt: { type: integer, description: Unix ms }
         expiresAt: { type: [integer, 'null'], description: Unix ms; null is permanent }
+    Rule:
+      type: object
+      required: [id, name, when, action]
+      properties:
+        id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,63}$' }
+        name: { type: string, maxLength: 100 }
+        enabled: { type: boolean, default: true }
+        mode: { type: string, enum: [enforce, monitor], default: monitor }
+        priority: { type: integer, minimum: 0, maximum: 100000, default: 1000, description: Lower runs first }
+        scope: { type: object, properties: { hosts: { type: array, items: { type: string }, default: ['*'] } } }
+        when:
+          type: object
+          description: At least one condition; at most 10 in total
+          properties:
+            all: { type: array, items: { $ref: '#/components/schemas/RuleCondition' } }
+            any: { type: array, items: { $ref: '#/components/schemas/RuleCondition' } }
+        action:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [allow, block, drop, rate_limit, tag, redirect, set_header, route, log] }
+        stopOnMatch: { type: boolean, default: false }
+    RuleCondition:
+      type: object
+      required: [field, op, value]
+      properties:
+        field: { type: string, description: 'host, path, method, ip, country, ua.class, score, session.age, rate.10s|1m|5m, header.<name>, query.<name>' }
+        op: { type: string, enum: [eq, neq, in, notIn, contains, startsWith, endsWith, glob, cidr, gt, lt, exists] }
+        value: {}
     TraceStep:
       type: object
       properties:
-        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot] }
+        check: { type: string, enum: [ip, whitelist, blacklist, cloudflare, host, rateLimit, maintenance, route, honeypot, waf, method, userAgent, bot, country, rule, score] }
         result: { type: string, enum: [pass, match, skip, monitor] }
         detail: { type: string }
     Decision:
@@ -208,6 +237,207 @@ paths:
   /api/dpsession/key: { post: { summary: Rotate the dpsession API key; the key is returned once, responses: { '200': { description: '{ success, key }' } } } }
   /api/logs: { get: { summary: Recent system log lines (ring buffer, secrets redacted), responses: { '200': { description: ok } } } }
   /api/access-logs: { get: { summary: Last lines of today's access log, responses: { '200': { description: ok } } } }
+  /api/v1/routes:
+    get:
+      summary: Upstreams of every route with live state
+      responses: { '200': { description: '{ host: { balance, canary: { label, percent, stickyBy } | null, upstreams: [{ label, protocol, weight, backup, drain, canary, down, inFlight }] } }' } }
+  /api/v1/routes/upstreams:
+    post:
+      summary: Replace upstream settings of a route (null removes a key)
+      requestBody: { content: { application/json: { schema: { type: object, required: [domain], properties: { domain: { type: string }, upstreams: { type: array, items: { type: object } }, balance: { type: string, enum: [round-robin, weighted, least-conn, ip-hash] }, canary: { type: [object, 'null'] }, maxSocketsPerUpstream: { type: integer } } } } } }
+      responses: { '200': { description: '{ success, vhosts }' }, '400': { description: vhost.upstreams }, '404': { description: vhost.notFound } }
+  /api/setup:
+    get:
+      summary: Whether the first-run wizard is open (no password yet); public
+      responses: { '200': { description: '{ needed, codeFile }' } }
+    post:
+      summary: Finish first-run setup with the one-time code; sets the password, optional time zone and first route, logs in; public
+      requestBody: { content: { application/json: { schema: { type: object, required: [code, password], properties: { code: { type: string }, password: { type: string }, timezone: { type: string }, route: { type: object, properties: { domain: { type: string }, port: { type: string } } } } } } } }
+      responses: { '200': { description: '{ success, csrfToken } and a session cookie' }, '400': { description: 'password.weak, setup.timezone, setup.route' }, '401': { description: setup.code }, '409': { description: setup.done }, '429': { description: auth.locked } }
+  /api/v1/tokens:
+    get:
+      summary: API tokens (never the secret) and the known scopes; dashboard session only
+      responses: { '200': { description: '{ tokens: [{ id, name, scopes, createdAt, expiresAt, lastUsedAt, expired }], scopes }' } }
+    post:
+      summary: Create a token; the token is returned once; dashboard session only
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, scopes], properties: { name: { type: string }, scopes: { type: array, items: { type: string } }, expiresDays: { type: integer } } } } } }
+      responses: { '200': { description: '{ success, token, record }' }, '400': { description: 'tokens.name, tokens.scopes, tokens.expires, tokens.limit' } }
+  /api/v1/tokens/revoke:
+    post:
+      summary: Revoke a token; dashboard session only
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '404': { description: tokens.notFound } }
+  /api/v1/webhooks:
+    get:
+      summary: Outbound webhooks, counters and the last 50 deliveries
+      responses: { '200': { description: '{ hooks, queued, delivered, failed, dropped, recent }' } }
+  /api/v1/plugins:
+    get:
+      summary: Loaded plugins and their state
+      responses: { '200': { description: '{ enabled, plugins: [{ name, version, file, loaded, error, errors, disabled, hooks }] }' } }
+  /api/v1/config/export:
+    get:
+      summary: Config-as-code document (settings without secrets, routes, rules)
+      responses: { '200': { description: '{ dasiiproxy: config, version, exportedAt, settings, vhosts, rules }' } }
+  /api/v1/config/validate:
+    post:
+      summary: Validate a config document
+      requestBody: { content: { application/json: { schema: { type: object, properties: { doc: { type: object } } } } } }
+      responses: { '200': { description: '{ ok, errors: [{ path, code }] }' } }
+  /api/v1/config/apply:
+    post:
+      summary: Apply a config document (dryRun returns the changes only); backs up first
+      requestBody: { content: { application/json: { schema: { type: object, properties: { doc: { type: object }, dryRun: { type: boolean } } } } } }
+      responses: { '200': { description: '{ ok, changes, backup }' }, '400': { description: 'ascode.invalid with details' } }
+  /api/v1/notify:
+    get:
+      summary: Notification center counters and channels
+      responses: { '200': { description: '{ total, failed, held, digests, lastError, heldNow, quietNow, channels }' } }
+  /api/v1/notify/test:
+    post:
+      summary: Send a test message to one channel
+      requestBody: { content: { application/json: { schema: { type: object, properties: { channel: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '400': { description: 'notify.unknownChannel, notify.notConfigured' } }
+  /api/v1/cloudflare/bans:
+    get:
+      summary: Ban sync state and the last plan (create, delete, skipped, foreign, drift)
+      responses: { '200': { description: '{ enabled, configuredMode, ready, running, lastRun, lastError, mode, plan, applied }' } }
+  /api/v1/cloudflare/bans/sync:
+    post:
+      summary: Run the ban sync now; changes Cloudflare only with apply true and mode apply
+      requestBody: { content: { application/json: { schema: { type: object, properties: { apply: { type: boolean } } } } } }
+      responses: { '200': { description: 'same as GET' }, '409': { description: 'cloudflare.syncDisabled, cloudflare.notConfigured' } }
+  /api/v1/cloudflare/dns:
+    get:
+      summary: Read-only DNS state of every route
+      responses: { '200': { description: '{ routes: [{ domain, state, records }] }' } }
+  /api/v1/cloudflare/dns/sync:
+    post:
+      summary: Create or fix the DNS records dasiiproxy owns for one route
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string } } } } } }
+      responses: { '200': { description: '{ domain, result, status }' }, '404': { description: vhost.notFound } }
+  /api/v1/certs:
+    get:
+      summary: Certificates (never keys), HTTPS listener state, origin-pull CA presence, ACME state
+      responses: { '200': { description: '{ https, certs: [{ name, names, issuer, validFrom, validTo, expired, daysLeft, fingerprint256, cloudflareOrigin }], originPullCa, acme }' } }
+    post:
+      summary: Import a certificate and its private key (PEM); used at once
+      requestBody: { content: { application/json: { schema: { type: object, required: [name, cert, key], properties: { name: { type: string }, cert: { type: string }, key: { type: string } } } } } }
+      responses: { '200': { description: '{ success, certificate }' }, '400': { description: 'certs.name, certs.badCert, certs.badKey, certs.keyMismatch, certs.noNames, certs.expired, certs.invalid' } }
+  /api/v1/certs/delete:
+    post:
+      summary: Delete a certificate and its key
+      requestBody: { content: { application/json: { schema: { type: object, properties: { name: { type: string } } } } } }
+      responses: { '200': { description: '{ success }' }, '404': { description: certs.notFound } }
+  /api/v1/certs/origin-pull-ca:
+    post:
+      summary: Store the CA certificate client certificates must chain to (Authenticated Origin Pulls)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { pem: { type: string } } } } } }
+      responses: { '200': { description: '{ success, ca: { subject, validTo } }' }, '400': { description: 'certs.badCert, certs.notCa' } }
+  /api/v1/certs/acme:
+    post:
+      summary: Start an ACME HTTP-01 issuance for acme.domains now (runs in the background)
+      responses: { '200': { description: '{ success, started }' }, '409': { description: acme.disabled } }
+  /api/v1/workers:
+    get:
+      summary: Cluster workers (an empty list and cluster false in single-process mode)
+      responses: { '200': { description: '{ cluster, workers: [{ slot, role, pid, time, requests, rssBytes, inFlight }] }' } }
+  /api/v1/workers/restart:
+    post:
+      summary: Rolling restart of all workers, one at a time
+      responses: { '200': { description: '{ success }' }, '409': { description: workers.single } }
+  /api/v1/atr:
+    get:
+      summary: Capacity management (dasiiATR) status
+      responses: { '200': { description: '{ enabled, capacity, inFlight, queued: { critical, normal, low }, use, loopDelayMs, counters, routes }' } }
+  /api/v1/cache:
+    get:
+      summary: Microcache statistics
+      responses: { '200': { description: '{ hits, misses, bypass, coalesced, stale, evictions, stores, entries, bytes, hitRatio }' } }
+  /api/v1/cache/purge:
+    post:
+      summary: Remove cached answers of a route (all routes when domain is empty), optionally only paths with a prefix
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string }, prefix: { type: string } } } } } }
+      responses: { '200': { description: '{ success, removed }' }, '400': { description: cache.prefix } }
+  /api/v1/routes/canary:
+    post:
+      summary: Promote (canary becomes the only primary, backups kept) or abort a canary
+      requestBody: { content: { application/json: { schema: { type: object, properties: { domain: { type: string }, action: { type: string, enum: [promote, abort] } } } } } }
+      responses: { '200': { description: '{ success, vhosts }' }, '404': { description: vhost.canary } }
+  /api/v1/attack:
+    get:
+      summary: Attack mode status (state, override, reasons, baseline, effects, recent transitions)
+      responses: { '200': { description: '{ state: normal|elevated|attack|recovering, active, since, override, auto, reasons, baseline, effects, history }' } }
+    post:
+      summary: Manual control; on forces attack, off forces normal, auto returns to automatic detection
+      requestBody: { content: { application/json: { schema: { type: object, properties: { mode: { type: string, enum: [on, off, auto] } } } } } }
+      responses: { '200': { description: status }, '400': { description: attack.mode } }
+  /api/v1/score:
+    get:
+      summary: Threat score of a client (and optionally a session) with its top signals
+      parameters: [{ name: ip, in: query, required: true, schema: { type: string } }, { name: session, in: query, schema: { type: string, format: uuid } }]
+      responses: { '200': { description: '{ ip, enabled, score, halfLifeMinutes, signals: [{ name, value, count }] }' }, '400': { description: ip.invalid } }
+  /api/v1/score/top:
+    get:
+      summary: Clients per score bucket and the 20 highest scores
+      responses: { '200': { description: '{ buckets: [{ label, count }], top: [{ client, score }] }' } }
+  /api/v1/score/reset:
+    post:
+      summary: Forget the score of a client
+      requestBody: { content: { application/json: { schema: { type: object, properties: { ip: { type: string } } } } } }
+      responses: { '200': { description: '{ success, removed }' } }
+  /api/v1/rules:
+    get:
+      summary: Rule set (user rules with hit counters, built-in packs, limits)
+      responses: { '200': { description: '{ version, limits, rules: [Rule + hits], builtins: [{ id, check, enabled, mode, priority, locked, hits }] }' } }
+    post:
+      summary: Create a rule (see docs/rules.md for the schema)
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+      responses: { '200': { description: rule set }, '400': { description: 'validation error: { error, code, path }' } }
+  /api/v1/rules/update:
+    post:
+      summary: Replace a rule by id
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/Rule' } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.notFound } }
+  /api/v1/rules/delete:
+    post:
+      summary: Delete a rule
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string } } } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.notFound } }
+  /api/v1/rules/toggle:
+    post:
+      summary: Enable/disable a rule or change its mode; built-in packs change the setting they stand for
+      requestBody: { content: { application/json: { schema: { type: object, properties: { id: { type: string }, enabled: { type: boolean }, mode: { type: string, enum: [enforce, monitor] } } } } } }
+      responses: { '200': { description: rule set }, '409': { description: 'rule.builtin.locked (method, user-agent, country)' } }
+  /api/v1/rules/reorder:
+    post:
+      summary: Set the evaluation order; the list must contain every rule id and every built-in id
+      requestBody: { content: { application/json: { schema: { type: object, properties: { order: { type: array, items: { type: string } } } } } } }
+      responses: { '200': { description: rule set }, '400': { description: rule.order } }
+  /api/v1/rules/versions:
+    get:
+      summary: Version history (last 50), newest first
+      responses: { '200': { description: '[{ version, time, author, summary: { added, removed, changed, builtins, note }, rules }]' } }
+  /api/v1/rules/version:
+    get:
+      summary: Full content of one version
+      parameters: [{ name: version, in: query, required: true, schema: { type: integer } }]
+      responses: { '200': { description: version }, '404': { description: rule.version.notFound } }
+  /api/v1/rules/rollback:
+    post:
+      summary: Make an old version current (creates a new version)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { version: { type: integer } } } } } }
+      responses: { '200': { description: rule set }, '404': { description: rule.version.notFound } }
+  /api/v1/rules/test:
+    post:
+      summary: Evaluate a synthetic request against the current or a candidate rule set (dry run)
+      requestBody: { content: { application/json: { schema: { type: object, required: [request], properties: { request: { type: object, properties: { ip: { type: string }, host: { type: string }, url: { type: string }, method: { type: string }, headers: { type: object } } }, rules: { type: array, items: { $ref: '#/components/schemas/Rule' } } } } } } }
+      responses: { '200': { description: '{ action, status, reason, rule, trace, matched }' } }
+  /api/v1/rules/dry-run:
+    post:
+      summary: Replay recent traffic (up to 2000 request summaries, no bodies) against a candidate rule set
+      requestBody: { content: { application/json: { schema: { type: object, properties: { rules: { type: array, items: { $ref: '#/components/schemas/Rule' } }, limit: { type: integer, maximum: 2000 } } } } } }
+      responses: { '200': { description: '{ samples, final, baseline, changed, rules: [{ id, mode, action, matches }] }' } }
   /api/audit:
     get:
       summary: Audit log, newest first

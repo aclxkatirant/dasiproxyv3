@@ -11,6 +11,10 @@
 //   dasiiproxy backup [--out FILE] [--passphrase-stdin]
 //   dasiiproxy restore <FILE> [--passphrase-stdin]
 //   dasiiproxy migrate [--from V2_DIR] [--dry-run]
+//   dasiiproxy attack on|off|auto|status
+//   dasiiproxy migrate-storage --to sqlite|json   (stop the server first)
+//   dasiiproxy config export [--out FILE] | validate FILE | diff FILE | apply FILE [--dry-run]
+//   dasiiproxy upstream add|remove|drain <domain> <host:port|unix:/path> [--weight N] [--backup] [--https] [--insecure] [--undrain]
 // Data directory: DASIIPROXY_DATA_DIR or the install directory.
 
 const path = require('path');
@@ -29,7 +33,7 @@ function flag(args, name) {
     }
     return undefined;
 }
-const VALUE_FLAGS = /^--(minutes|reason|out|from)$/;
+const VALUE_FLAGS = /^--(minutes|reason|out|from|weight|to)$/;
 const positional = (args) => args.filter((a, i) => !a.startsWith('--') && !(i > 0 && VALUE_FLAGS.test(args[i - 1])));
 const yesNo = (v) => t(v ? 'cli.yes' : 'cli.no');
 
@@ -149,6 +153,90 @@ async function main(argv) {
             out(t(key));
             return 1;
         }
+    }
+    if (cmd === 'upstream') {
+        const [sub, domain, target] = positional(args);
+        if (!['add', 'remove', 'drain'].includes(sub) || !domain || !target) {
+            out(t('cli.upstreamUsage'));
+            return 1;
+        }
+        const r = cmds.upstreamChange(dataDir, domain, sub, target, {
+            weight: flag(args, 'weight') ? Number(flag(args, 'weight')) : undefined,
+            backup: args.includes('--backup'),
+            https: args.includes('--https'),
+            insecure: args.includes('--insecure'),
+            undrain: args.includes('--undrain'),
+        });
+        if (!r.ok) {
+            out(t(`cli.upstreamErrors.${r.error}`));
+            return 1;
+        }
+        out(t(`cli.upstreamDone.${sub === 'drain' && args.includes('--undrain') ? 'undrain' : sub}`, { domain, target }));
+        out(t('cli.reloadHint'));
+        return 0;
+    }
+    if (cmd === 'migrate-storage') {
+        const to = flag(args, 'to');
+        try {
+            const r = cmds.migrateStorageCmd(dataDir, to);
+            out(t('cli.storageMigrated', { to: r.to, docs: r.copied.join(', ') || '-' }));
+            return 0;
+        } catch (e) {
+            out(t(e.code === 'storage.sqliteUnavailable' ? 'cli.storageNoSqlite' : 'cli.storageUsage'));
+            return 1;
+        }
+    }
+    if (cmd === 'config') {
+        const [sub, file] = positional(args);
+        if (sub === 'export') {
+            const text = `${JSON.stringify(cmds.configExport(dataDir), null, 2)}\n`;
+            const target = flag(args, 'out');
+            if (target) {
+                require('fs').writeFileSync(target, text, { mode: 0o600 });
+                out(t('cli.configExported', { file: target }));
+            } else process.stdout.write(text);
+            return 0;
+        }
+        if (!['validate', 'diff', 'apply'].includes(sub) || !file) {
+            out(t('cli.configUsage'));
+            return 1;
+        }
+        const dryRun = args.includes('--dry-run');
+        const r = sub === 'validate' ? cmds.configCheck(dataDir, file) : sub === 'diff' ? cmds.configDiff(dataDir, file) : cmds.configApply(dataDir, file, { dryRun });
+        if (r.error) {
+            out(t(`cli.configError.${r.error.split('.')[1]}`, { file }));
+            return 1;
+        }
+        if (!r.check.ok) {
+            for (const e of r.check.errors) out(t('cli.configInvalid', { path: e.path, code: e.code }));
+            return 1;
+        }
+        if (sub === 'validate') {
+            out(t('cli.configValid'));
+            return 0;
+        }
+        if (!r.changes.length) out(t('cli.configNoChanges'));
+        for (const c of r.changes) out(t('cli.configChange', { section: c.section, key: c.key, change: t(`cli.configChanges.${c.change}`) }));
+        if (sub === 'apply' && !dryRun) {
+            out(t('cli.configApplied', { backup: r.backupDir }));
+            out(t('cli.reloadHint'));
+        }
+        return 0;
+    }
+    if (cmd === 'attack') {
+        const [sub] = positional(args);
+        if (sub === 'status' || sub === undefined) {
+            const st = cmds.attackStatus(dataDir);
+            const state = st && ['normal', 'elevated', 'attack', 'recovering'].includes(st.state) ? st.state : 'unknown';
+            out(t('cli.attackStatus', { state: t(`cli.attackStates.${state}`), override: st && st.override ? t('cli.attackOverride', { mode: st.override }) : '', since: st && st.since ? new Date(st.since).toISOString() : '-' }));
+            return 0;
+        }
+        if (!cmds.attackRequest(dataDir, sub)) {
+            out(t('cli.attackUsage'));
+            return 1;
+        }
+        out(t('cli.attackRequested', { mode: sub }));
+        return 0;
     }
     if (cmd === 'migrate') {
         const dryRun = args.includes('--dry-run');

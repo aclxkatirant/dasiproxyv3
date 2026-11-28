@@ -146,3 +146,30 @@ describe('forwarding', () => {
         assert.ok(remotePorts.size <= 2, `${remotePorts.size} upstream connections for 10 requests`);
     });
 });
+
+test('upstream headers named __proto__/constructor/prototype are dropped and pollute nothing', async () => {
+    // Raw TCP upstream: node:http would refuse to send such header names.
+    const raw = net.createServer((sock) => {
+        sock.once('data', () => {
+            sock.end('HTTP/1.1 200 OK\r\n__proto__: polluted\r\nconstructor: c\r\nprototype: p\r\nX-Ok: yes\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+        });
+    });
+    await new Promise((r) => raw.listen(0, '127.0.0.1', r));
+    const ctx = await startApp({ vhosts: { 'p.test': String(raw.address().port) }, appOptions: { healthChecks: false } });
+    try {
+        const res = await request(ctx.ports.proxy, { headers: cfHeaders('p.test') });
+        assert.equal(res.status, 200);
+        assert.equal(res.headers['x-ok'], 'yes');
+        for (const name of ['__proto__', 'constructor', 'prototype']) {
+            assert.equal(Object.prototype.hasOwnProperty.call(res.headers, name), false, name);
+        }
+        assert.equal({}.polluted, undefined);
+        assert.equal(Object.prototype.polluted, undefined);
+        const { stripHopByHop } = require('../src/proxy/forward');
+        const m = stripHopByHop(JSON.parse('{"__proto__":"x","constructor":"y","prototype":"z","a":"1"}'));
+        assert.deepEqual([...m.keys()], ['a']);
+    } finally {
+        await ctx.close();
+        await new Promise((r) => raw.close(r));
+    }
+});

@@ -1654,6 +1654,136 @@ textarea {
     color: var(--heading);
 }
 
+.dialog--wide {
+    width: min(720px, 100%);
+}
+.chip input {
+    margin: 0 4px 0 0;
+}
+
+/* ---------- Attack mode banner ---------- */
+.attack-banner {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin: -12px 0 24px;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    background: rgba(229, 100, 95, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(229, 100, 95, 0.35);
+    color: var(--alert-text);
+}
+.attack-banner--elevated,
+.attack-banner--recovering {
+    background: rgba(226, 163, 59, 0.12);
+    box-shadow: inset 0 0 0 1px rgba(226, 163, 59, 0.35);
+    color: var(--warn-text);
+}
+.attack-banner a {
+    margin-left: auto;
+    color: inherit;
+}
+.live-dot--alert {
+    background: var(--status-alert);
+}
+
+/* ---------- Rule engine ---------- */
+.rule-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.rule-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border-radius: var(--radius-panel);
+    border: 0.5px solid var(--edge);
+    background: var(--card);
+    transition: border-color 0.2s var(--ease-out);
+}
+.rule-item.is-dragging {
+    opacity: 0.5;
+}
+.rule-item.is-target {
+    border-color: var(--accent-green);
+}
+.rule-item__grip {
+    display: flex;
+    color: var(--faint);
+    cursor: grab;
+}
+.rule-item__main {
+    flex: 1;
+    min-width: 200px;
+}
+.rule-item__name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 15px;
+    font-weight: 510;
+}
+.rule-item__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.icon.flip {
+    transform: rotate(180deg);
+}
+.toggle--bare {
+    min-height: 36px;
+    padding: 0 4px;
+    border: 0;
+}
+.select--compact {
+    width: auto;
+    min-height: 36px;
+    font-size: 13px;
+}
+.cond-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 12px;
+    align-items: flex-start;
+}
+.cond-row {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    width: 100%;
+}
+.cond-row > .select,
+.cond-row > .input {
+    flex: 1 1 130px;
+    width: auto;
+}
+.textarea {
+    padding: 12px;
+    min-height: 280px;
+    resize: vertical;
+    line-height: 1.5;
+}
+.drawer--wide {
+    width: min(760px, 100%);
+}
+.drawer h3 {
+    margin: 20px 0 8px;
+}
+
 /* ---------- Bottom bar (phones) ---------- */
 .bottom-nav {
     display: none;
@@ -1839,4 +1969,39 @@ textarea {
         animation: none !important;
         transition: none !important;
     }
+}
+
+/* API token scopes */
+.checks {
+    border: 0;
+    padding: 0;
+    margin: var(--space-3, 12px) 0;
+    display: grid;
+    gap: var(--space-2, 8px);
+}
+.checks legend {
+    font-weight: 600;
+    margin-bottom: var(--space-2, 8px);
+}
+.check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--space-2, 8px);
+}
+
+/* Sertifikalar: one line per certificate */
+.cert-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2, 8px) var(--space-3, 12px);
+    padding: var(--space-3, 12px) 0;
+    border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.2));
+}
+.cert-row:last-child {
+    border-bottom: 0;
+}
+.cert-row .grow {
+    min-width: 12rem;
 }
