@@ -4,6 +4,11 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.2.2] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Windows installer
+fixes contributed by [@efecrtgl](https://github.com/efecrtgl) (#13).
+
 ### Fixed
 
 - Windows installer (`install.ps1`) on Windows Server: the code now lives in
@@ -15,6 +20,12 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   "detected dubious ownership"; a non-elevated run stops with a clear
   message. An existing `C:\dasiiproxy` install is migrated (state moved to
   the data dir, PM2 entry replaced).
+- Windows installer on a fresh install: the first `pm2 jlist` printed the
+  PM2 daemon banner before the JSON, and Windows PowerShell 5.1 parsed an
+  empty PM2 list into a value that failed under StrictMode; both stopped
+  the install. With other PM2 apps present, the dasiiproxy entry was also
+  misread. The script now starts the daemon first and reads the list
+  entry by entry.
 
 ## [3.2.1] - 2026-11-29
 

@@ -1,3 +1,15 @@
+# Upgrading from 3.2.1 to 3.2.2
+
+3.2.2 only changes the Windows installer (`install.ps1`); Linux, Docker
+and the server code are unchanged, so those installs need no action.
+
+On Windows, run the new `install.ps1` from an elevated PowerShell. The code
+moves from `C:\dasiiproxy` to `C:\Program Files\dasiiproxy`. Data stays in
+`C:\ProgramData\dasiiproxy`. State files left in `C:\dasiiproxy` move to the
+data dir, the setup wizard is not run again, and the PM2 entry is replaced
+so it starts the new code. The script does not delete `C:\dasiiproxy`;
+remove it yourself once the new install runs.
+
 # Upgrading from 3.2.0 to 3.2.1
 
 3.2.1 fixes the dashboard layout and lets the platform owner add editors
