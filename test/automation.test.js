@@ -70,7 +70,10 @@ test('API tokens: scopes enforced, no CSRF needed, secrets need admin, tokens ca
         assert.equal(created.status, 200, created.text);
         const tok = created.json.token;
         assert.equal((await admin(ctx, 'GET', '/api/v1/tokens')).json.tokens[0].name, 'ci');
-        assert.equal(JSON.stringify((await admin(ctx, 'GET', '/api/v1/tokens')).json).includes(tok.split('_')[2]), false);
+        // The whole secret part: it is base64url and may contain "_", so split('_') could
+        // yield an empty or short fragment that matches anything.
+        const secret = /^dsp_[a-f0-9]{12}_([A-Za-z0-9_-]{43})$/.exec(tok)[1];
+        assert.equal(JSON.stringify((await admin(ctx, 'GET', '/api/v1/tokens')).json).includes(secret), false);
         assert.equal((await bearer(ctx, tok, 'GET', '/api/bans')).status, 200);
         const ban = await bearer(ctx, tok, 'POST', '/api/bans/add', { target: '203.0.113.50', reason: 'api' });
         assert.equal(ban.status, 200, ban.text);

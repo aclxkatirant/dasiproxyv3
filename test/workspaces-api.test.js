@@ -327,7 +327,10 @@ test('tokens: scoped to one workspace and to a role', async () => {
     // Listing shows the role and never the secret; an unknown role is refused; default role is viewer.
     const list = (await call(A.owner, 'GET', `${a}/tokens`)).json.tokens;
     assert.deepEqual(list.filter((x) => x.name === 'ro' || x.name === 'rw').map((x) => x.role).sort(), ['editor', 'viewer']);
-    assert.equal(JSON.stringify(list).includes(viewerTok.split('_')[2]), false);
+    // The whole secret part: it is base64url and may contain "_", so split('_') could
+    // yield an empty or short fragment that matches anything.
+    const viewerSecret = /^dsp_[a-f0-9]{12}_([A-Za-z0-9_-]{43})$/.exec(viewerTok)[1];
+    assert.equal(JSON.stringify(list).includes(viewerSecret), false);
     assert.equal((await call(A.owner, 'POST', `${a}/tokens`, { name: 'bad', scopes: ['read'], role: 'platform' })).status, 400);
     const implicit = await mk(A, { name: 'implicit', scopes: ['read', 'bans:write'] });
     assert.equal((await bearer(implicit, 'POST', `${a}/bans/add`, { target: '203.0.113.51' })).status, 403);
