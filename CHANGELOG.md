@@ -4,6 +4,14 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- Multi-user mode: Üyeler and Kullanıcılar are one page, Kullanıcılar. It
+  shows the open workspace's members (add, role, remove; account controls
+  for the platform owner) and, for the platform owner, every account below
+  them ("Tüm Kullanıcılar"). A workspace owner sees the members part only.
+  The old `#/members` address opens the page.
+
 ## [3.4.1] - 2026-11-29
 
 ### Added

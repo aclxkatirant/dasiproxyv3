@@ -1159,10 +1159,12 @@
         { id: 'audit', icon: 'audit', render: renderAudit, when: () => roleAtLeast('owner') },
         // Multi-user mode: workspace pages (owner) and platform pages (platform owner).
         { sep: true, when: () => state.multiUser },
-        { id: 'members', icon: 'sessions', render: (root) => renderMembers(root), when: () => Boolean(state.multiUser && state.ws) && roleAtLeast('owner') },
+        // Users page: the workspace's members (its owner) and, for the
+        // platform owner, every account on the same page (3.4.2; it was two
+        // pages, members and users).
+        { id: 'users', icon: 'sessions', render: (root) => renderUsers(root), when: () => Boolean(state.multiUser) && (isPlatformAdmin() || (Boolean(state.ws) && roleAtLeast('owner'))) },
         { id: 'access', icon: 'audit', render: (root) => renderAccess(root), when: () => inWorkspace() && roleAtLeast('owner') },
         { id: 'workspaces', icon: 'routes', render: (root) => renderWorkspaces(root), when: () => state.multiUser && isPlatformAdmin() },
-        { id: 'users', icon: 'sessions', render: (root) => renderUsers(root), when: () => state.multiUser && isPlatformAdmin() },
         { id: 'platformaudit', icon: 'audit', render: (root) => renderPlatformAudit(root), when: () => state.multiUser && isPlatformAdmin() },
     ];
     const visiblePages = () => PAGES.filter((p) => !p.when || p.when());
@@ -3202,8 +3204,9 @@
     }
 
     // Members page: who is in this workspace and with which role.
-    function renderMembers(root) {
-        root.append(pageHead(t('ui.titles.members'), t('ui.members.subtitle')));
+    // The current workspace's members: add, change role, remove; the platform
+    // owner also gets the account controls. onChange reloads the whole page.
+    function membersSection(root, onChange) {
         const box = h('div', {}, [skeleton(4)]);
         const name = input({ autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', maxlength: 32, placeholder: 'ayse.k', required: true });
         const role = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer');
@@ -3242,7 +3245,7 @@
                                 if (!(await confirmDialog({ title: t('ui.members.removeTitle', { username: m.username }), body: t('ui.members.removeBody'), confirm: t('ui.common.remove') }))) return;
                                 try {
                                     await api('POST', `${wsBase()}/members/remove`, { username: m.username });
-                                    load();
+                                    onChange();
                                 } catch (e) {
                                     fail(e);
                                 }
@@ -3251,13 +3254,13 @@
                             const account = accounts.get(m.username);
                             if (account) {
                                 const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.users.reset'), attrs: { type: 'button', 'aria-label': t('ui.users.resetLabel', { username: m.username }) } });
-                                reset.addEventListener('click', () => resetDialog(account, load));
+                                reset.addEventListener('click', () => resetDialog(account, onChange));
                                 const active = account.status === 'active';
                                 const tog = h('button', { class: 'btn btn--secondary btn--compact', text: t(active ? 'ui.users.disable' : 'ui.users.enable'), attrs: { type: 'button', 'aria-label': t(active ? 'ui.users.disableLabel' : 'ui.users.enableLabel', { username: m.username }) } });
                                 tog.addEventListener('click', async () => {
                                     try {
                                         await api('POST', '/api/v1/users/status', { id: account.id, status: active ? 'disabled' : 'active' });
-                                        load();
+                                        onChange();
                                     } catch (e) {
                                         fail(e);
                                     }
@@ -3278,15 +3281,14 @@
             await api('POST', `${wsBase()}/members/set`, { username: name.value.trim().toLowerCase(), role: role.value });
             name.value = '';
             toast(t('ui.common.saved'));
-            load();
+            onChange();
         });
         root.append(
             panel('ui.members.addTitle', 'ui.members.addDesc', [state.ws === 'default' ? h('p', { class: 'small', text: t('ui.members.defaultNote') }) : null, form]),
             sectionHead(t('ui.members.listTitle')),
             box
         );
-        load();
-        return {};
+        return load;
     }
 
     // Admin access page: every time the platform owner opened this workspace.
@@ -3419,11 +3421,26 @@
     }
 
     // Users page: accounts, their workspaces, reset, disable, delete.
+    // Users page: the members of the current workspace (its owner and the
+    // platform owner) and, for the platform owner, every account.
     function renderUsers(root) {
-        const add = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.users.add')]);
-        root.append(pageHead(t('ui.titles.users'), t('ui.users.subtitle'), [add]));
-        const box = h('div', {}, [skeleton(4)]);
-        root.append(box);
+        const platform = isPlatformAdmin();
+        const add = platform ? h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.users.add')]) : null;
+        root.append(pageHead(t('ui.titles.users'), t(platform ? 'ui.users.subtitle' : 'ui.members.subtitle'), add ? [add] : null));
+        const loaders = [];
+        const reloadAll = () => {
+            for (const load of loaders) load();
+        };
+        if (state.ws && roleAtLeast('owner')) loaders.push(membersSection(root, reloadAll));
+        if (platform) loaders.push(accountsSection(root, reloadAll));
+        if (add) add.addEventListener('click', () => userDialog(reloadAll));
+        reloadAll();
+        return {};
+    }
+    // Every account (platform owner): create, reset, disable, delete.
+    function accountsSection(root, onChange) {
+        const box = h('div', { data: { section: 'accounts' } }, [skeleton(4)]);
+        root.append(sectionHead(t('ui.users.allTitle')), box);
         async function load() {
             try {
                 const { users } = await api('GET', '/api/v1/users');
@@ -3435,12 +3452,12 @@
                             const actions = cell.firstChild;
                             if (!u.isPlatformAdmin) {
                                 const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.users.reset'), attrs: { type: 'button', 'aria-label': t('ui.users.resetLabel', { username: u.username }) } });
-                                reset.addEventListener('click', () => resetDialog(u, load));
+                                reset.addEventListener('click', () => resetDialog(u, onChange));
                                 const tog = h('button', { class: 'btn btn--secondary btn--compact', text: t(u.status === 'active' ? 'ui.users.disable' : 'ui.users.enable'), attrs: { type: 'button', 'aria-label': t(u.status === 'active' ? 'ui.users.disableLabel' : 'ui.users.enableLabel', { username: u.username }) } });
                                 tog.addEventListener('click', async () => {
                                     try {
                                         await api('POST', '/api/v1/users/status', { id: u.id, status: u.status === 'active' ? 'disabled' : 'active' });
-                                        load();
+                                        onChange();
                                     } catch (e) {
                                         fail(e);
                                     }
@@ -3450,7 +3467,7 @@
                                     if (!(await confirmDialog({ title: t('ui.users.deleteTitle', { username: u.username }), body: t('ui.users.deleteBody'), confirm: t('ui.common.remove') }))) return;
                                     try {
                                         await api('POST', '/api/v1/users/delete', { id: u.id });
-                                        load();
+                                        onChange();
                                     } catch (e) {
                                         fail(e);
                                     }
@@ -3470,9 +3487,7 @@
                 clear(box).append(errorState(e));
             }
         }
-        add.addEventListener('click', () => userDialog(load));
-        load();
-        return {};
+        return load;
     }
 
     // Platform Denetimi: the platform audit log and every admin access entry.
@@ -3617,8 +3632,11 @@
         }
     }
 
+    // Pages that were merged into another one; old links still open it.
+    const PAGE_ALIASES = { members: 'users' };
     function route() {
-        const id = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || 'overview';
+        const raw = (location.hash.match(/^#\/([a-z]+)/) || [])[1] || 'overview';
+        const id = PAGE_ALIASES[raw] || raw;
         const page = visiblePages().find((p) => p.id === id) || PAGES[0];
         if (state.pageApi && state.pageApi.destroy) state.pageApi.destroy();
         state.page = page.id;

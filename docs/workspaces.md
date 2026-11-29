@@ -113,9 +113,9 @@ Since 3.2.1 the platform owner can add extra users to the `default`
 workspace as well: in "Kullanıcı Ekle" pick the default workspace (or
 `dasiiproxy user create <name> --workspace default --role editor|viewer`).
 Accounts are made exactly as for other workspaces: one-time password,
-forced change at first login, no invitations. The workspace's Üyeler page
-lists the platform owner (locked) and the extra users, with role change,
-disable and password reset.
+forced change at first login, no invitations. The Kullanıcılar page of
+that workspace lists the platform owner (locked) and the extra users, with
+role change, disable and password reset.
 
 - Roles there are **Düzenleyici** (editor) and **İzleyici** (viewer) only.
   The platform owner is the only **Sahip** of `default`; the server refuses
@@ -225,7 +225,10 @@ builds a path into `workspaces/`.
 3. Open the workspace (button "Aç") and add its routes on the Rotalar page
    (or `dasiiproxy add shop.example.com 3000 --workspace <id|slug>`). Only
    you can create, delete or re-target routes.
-4. Create the account: Kullanıcılar, "Kullanıcı Ekle". Pick the workspace
+4. Create the account: Kullanıcılar, "Kullanıcı Ekle". (Since 3.4.2 this
+   one page holds the members of the open workspace and, below them, every
+   account; a workspace owner sees the members part only. The old Üyeler
+   address `#/members` opens it.) Pick the workspace
    and the role, copy the Geçici Şifre, tick the box, hand the password over
    on a safe channel. The user must set a password of their own at first
    login. (CLI: `dasiiproxy user create ayse --workspace <id|slug> --role owner`.)

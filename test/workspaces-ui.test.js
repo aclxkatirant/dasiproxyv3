@@ -96,10 +96,19 @@ test('the page is wired for multi-user mode', () => {
     assert.match(js, /fetch\(scopedPath\(path, method\)/);
     assert.match(js, /new EventSource\(scopedPath\('\/api\/events', 'GET'\)\)/);
     // New pages exist and are shown by role.
-    for (const page of ['members', 'access', 'workspaces', 'users', 'platformaudit']) {
+    for (const page of ['access', 'workspaces', 'users', 'platformaudit']) {
         assert.match(js, new RegExp(`\\{ id: '${page}', icon: '[a-z]+', render: \\(root\\) => render[A-Za-z]+\\(root\\), when: `), page);
         assert.equal(typeof dict.ui.titles[page], 'string', page);
     }
+    // Members and users are one page (3.4.2): a workspace owner sees the
+    // members section, the platform owner also every account; #/members
+    // still opens it.
+    assert.doesNotMatch(js, /\{ id: 'members'/);
+    assert.match(js, /\{ id: 'users', icon: 'sessions', render: \(root\) => renderUsers\(root\), when: \(\) => Boolean\(state\.multiUser\) && \(isPlatformAdmin\(\) \|\| \(Boolean\(state\.ws\) && roleAtLeast\('owner'\)\)\) \}/);
+    assert.match(js, /const PAGE_ALIASES = \{ members: 'users' \};/);
+    assert.match(js, /if \(state\.ws && roleAtLeast\('owner'\)\) loaders\.push\(membersSection\(root, reloadAll\)\);/);
+    assert.match(js, /if \(platform\) loaders\.push\(accountsSection\(root, reloadAll\)\);/);
+    assert.equal(dict.ui.users.allTitle, 'Tüm Kullanıcılar');
     // Glossary terms of the task, as written.
     assert.equal(dict.ui.titles.access, 'Yönetici Erişimleri');
     assert.equal(dict.ui.titles.workspaces, 'Çalışma Alanları');

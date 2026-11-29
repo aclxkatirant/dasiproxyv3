@@ -824,7 +824,7 @@ async function multiUserRun(browser, mu, defects, counts) {
     await admin.size(1280);
     await pick(admin, mu.workspaceId);
     if (!(await admin.evaluate(`Boolean(document.querySelector('.ws-bar__admin'))`))) defects.push('mu: no "admin mode" sign while the owner is in another workspace');
-    await walkPages(admin, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'certs', 'settings', 'members', 'access'], 'mu owner in workspace ', defects, counts, { probePages: ['bans'] });
+    await walkPages(admin, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'certs', 'settings', 'users', 'access'], 'mu owner in workspace ', defects, counts, { probePages: ['bans'] });
 
     // A new user: forced password change first.
     const user = await openTab(browser, null, { isolated: true });
@@ -846,9 +846,13 @@ async function multiUserRun(browser, mu, defects, counts) {
     const seen = await user.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.textContent), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`);
     const view = JSON.parse(seen);
     if (view.options.length !== 1) defects.push(`mu: a member sees ${view.options.length} workspaces in the switcher`);
-    for (const p of ['workspaces', 'users', 'platformaudit']) if (view.nav.includes(p)) defects.push(`mu: a member sees the platform page ${p}`);
+    for (const p of ['workspaces', 'platformaudit']) if (view.nav.includes(p)) defects.push(`mu: a member sees the platform page ${p}`);
     for (const leak of ['default.test', 'Other Space']) if (view.text.includes(leak)) defects.push(`mu: a member sees "${leak}"`);
-    await walkPages(user, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings', 'members', 'access'], 'mu member ', defects, counts, { probePages: ['bans'] });
+    await walkPages(user, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings', 'users', 'access'], 'mu member ', defects, counts, { probePages: ['bans'] });
+    // A workspace owner's Kullanıcılar page holds the members only, never every account.
+    await user.evaluate(`location.hash = '#/users'`);
+    await user.waitFor(`Boolean(document.querySelector('#page table'))`, 'members table of a workspace owner');
+    if (await user.evaluate(`Boolean(document.querySelector('#page [data-section="accounts"]'))`)) defects.push('mu: a workspace owner sees every account on the users page');
     await user.size(1280);
     await user.evaluate(`location.hash = '#/routes'`);
     await sleep(400);
@@ -870,17 +874,17 @@ async function multiUserRun(browser, mu, defects, counts) {
         if (live) defects.push(`mu viewer ${page}: ${live} destructive control(s) are enabled`);
         await checkPage(viewer, `mu viewer ${page}@1280`, defects);
     }
-    if (await viewer.evaluate(`[...document.querySelectorAll('#nav .nav-item')].some((a) => ['members', 'access', 'audit'].includes(a.dataset.page))`)) defects.push('mu: a viewer sees owner pages in the menu');
+    if (await viewer.evaluate(`[...document.querySelectorAll('#nav .nav-item')].some((a) => ['users', 'access', 'audit'].includes(a.dataset.page))`)) defects.push('mu: a viewer sees owner pages in the menu');
 
     // The default workspace's members page (owner row locked) and the
     // "Kullanıcı Ekle" dialog offering default with editor and viewer only.
     await admin.size(1280);
     await pick(admin, 'default');
-    await walkPages(admin, ['members'], 'mu owner default ', defects, counts);
+    await walkPages(admin, ['users'], 'mu owner default ', defects, counts);
     await admin.size(1280);
-    await admin.evaluate(`location.hash = '#/members'`);
+    await admin.evaluate(`location.hash = '#/users'`);
     await admin.waitFor(`Boolean(document.querySelector('#page table'))`, 'members table of default');
-    const rows = JSON.parse(await admin.evaluate(`JSON.stringify([...document.querySelectorAll('#page table tbody tr')].map((tr) => ({ text: tr.innerText, controls: tr.querySelectorAll('select, button').length })))`));
+    const rows = JSON.parse(await admin.evaluate(`JSON.stringify([...document.querySelector('#page table').querySelectorAll('tbody tr')].map((tr) => ({ text: tr.innerText, controls: tr.querySelectorAll('select, button').length })))`));
     if (!rows.length || !/admin/.test(rows[0].text) || rows[0].controls !== 0) defects.push(`mu: the platform owner's row in default is not locked (${JSON.stringify(rows[0] || null)})`);
     if (!rows.some((r) => /dflt\.editor/.test(r.text) && r.controls >= 3)) defects.push('mu: the extra user of default has no role, disable and reset controls');
     await admin.evaluate(`location.hash = '#/users'`);
@@ -903,7 +907,7 @@ async function multiUserRun(browser, mu, defects, counts) {
     await extra.waitFor(READY, 'dashboard (default editor)');
     const dv = JSON.parse(await extra.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.value), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`));
     if (dv.options.join(',') !== 'default') defects.push(`mu: the default editor sees workspaces ${dv.options.join(',')}`);
-    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'members', 'access', 'integrations', 'certs']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
+    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'access', 'integrations', 'certs']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
     for (const leak of ['ws.test', 'Other Space', 'A space with']) if (dv.text.includes(leak)) defects.push(`mu: the default editor sees "${leak}"`);
     await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'settings'], 'mu default editor ', defects, counts);
     await extra.size(1280);

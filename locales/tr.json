@@ -1582,6 +1582,7 @@
         "users": {
             "subtitle": "Hesaplar yalnızca Kullanıcı Adı ve Şifre ile çalışır. E-posta ya da davet bağlantısı yoktur.",
             "add": "Kullanıcı Ekle",
+            "allTitle": "Tüm Kullanıcılar",
             "addTitle": "Kullanıcı Ekle",
             "username": "Kullanıcı Adı",
             "nameRules": "Küçük harf, rakam, nokta, alt çizgi ve tire; 3-32 karakter.",
