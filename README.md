@@ -48,26 +48,36 @@ no runtime dependencies.
 Linux (systemd, runs as an unprivileged `dasiiproxy` user):
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/installers/linux/install.sh
 less install.sh            # read it first
 sudo bash install.sh
 ```
 
 Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
 Re-running the script updates the install; a failed start rolls back. Pin a
-release with `DASIIPROXY_REF=v3.4.2`.
+release with `DASIIPROXY_REF=v3.5.0`.
 
-Docker:
+Installers live per platform in `installers/`: `linux/` (script, systemd
+units, update agent), `windows/` (`install.ps1`, update agent, `exe/` for
+the single-file installer) and `docker/`.
+
+**Updates from the dashboard.** Every installer except Docker sets up a
+small update agent. The Güncellemeler page then lists the GitHub releases,
+installs another one with one click (rollback included) and, if you turn
+it on, installs new stable releases on its own. See
+[docs/updates.md](docs/updates.md).
+
+Docker (from the repository root):
 
 ```sh
-docker compose up -d
-docker compose run --rm dasiiproxy node bin/dasiiproxy.js set-password
+docker compose -f installers/docker/docker-compose.yml up -d
+docker compose -f installers/docker/docker-compose.yml run --rm dasiiproxy node bin/dasiiproxy.js set-password
 ```
 
 The container listens on 8080 (mapped to 80) as a non-root user; the
 dashboard is published on the host's loopback only.
 
-Windows (PM2): run `install.ps1` from an elevated PowerShell. Code goes to
+Windows (PM2): run `installers\windows\install.ps1` from an elevated PowerShell. Code goes to
 `C:\Program Files\dasiiproxy`, data to `C:\ProgramData\dasiiproxy`; an older
 install in `C:\dasiiproxy` is migrated on the next run.
 
@@ -78,8 +88,8 @@ the project files, needs Node.js 22+ from the nodejs.org installer (.msi), puts 
 and registers a SYSTEM task that starts at boot. `dasiiproxy-setup.exe
 /uninstall` removes code and task. CI builds the exe on every change (the
 `dasiiproxy-setup` artifact); to build it yourself on Windows:
-`powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1`
-(source in `installer/windows/`).
+`powershell -ExecutionPolicy Bypass -File installers\windows\exe\build.ps1`
+(source in `installers/windows/exe/`).
 
 Manual: `node setup.js` (wizard), then `node server.js`. Node.js 22 or newer.
 

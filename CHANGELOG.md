@@ -4,6 +4,42 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.5.0] - 2026-11-30
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md).
+
+### Added
+
+- Güncellemeler page (platform owner): the GitHub releases of the project
+  with their notes, the running version and install kind, one-click
+  install of another release (upgrade, or downgrade to v3.5.0 or newer)
+  with progress, the agent's log and a cancel for a queued request. A dot
+  on the menu item when a newer release exists. Switches: check for
+  releases every 6 hours (on by default), install new stable releases on
+  their own (off by default; a release whose run failed is not retried on
+  its own). API: `GET /api/v1/updates`, `POST /api/v1/updates/check`,
+  `/install`, `/cancel`, `/settings`; audit events `update.requested`,
+  `update.cancelled`, `update.settings`. See [docs/updates.md](docs/updates.md).
+- Update agents, set up by the installers, that do the install with the
+  rights the service does not have: on Linux a root systemd path unit
+  (`dasiiproxy-update.path` / `.service`) that runs `install.sh` with the
+  requested tag; on Windows a scheduled task (`dasiiproxy-update`) that runs
+  `install.ps1` with the tag, or for the exe install downloads the tag's
+  source, builds its installer and runs it, restoring the old code if the
+  new version does not start. The service and the agent only share files
+  in `<data>/update/`; the tag is checked against the same strict pattern
+  on both sides.
+
+### Changed
+
+- Installers are grouped per platform under `installers/`: `linux/`
+  (`install.sh`, systemd units, update agent), `windows/` (`install.ps1`,
+  update agent, `exe/` with the single-file installer) and `docker/`
+  (`Dockerfile`, `docker-compose.yml`; build from the repository root with
+  `-f installers/docker/Dockerfile`). `install.sh` and `install.ps1` stay in
+  the root as stubs that run the new ones (or print their new URL).
+- The exe installer no longer opens a browser when run with `/yes`.
+
 ## [3.4.2] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md).

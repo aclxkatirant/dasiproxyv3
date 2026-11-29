@@ -81,9 +81,12 @@ A bare `cf-ray` header proves nothing and is not used for trust decisions.
    `DASIIPROXY_CF_API_TOKEN`, `DASIIPROXY_DISCORD_WEBHOOK` and
    `DASIIPROXY_DPSESSION_API_KEY` instead. The admin API never returns them.
 
-6. **Run unprivileged.** `install.sh` creates a `dasiiproxy` system user and a
+6. **Run unprivileged.** `installers/linux/install.sh` creates a `dasiiproxy` system user and a
    systemd unit that only has `CAP_NET_BIND_SERVICE`, a read-only code
    directory and a writable data directory (`/var/lib/dasiiproxy`).
+   Updates from the dashboard do not change that: the service only writes
+   a request file, and a separate root agent runs the installer with the
+   requested release tag ([updates.md](updates.md)).
 
 7. **Cloudflare SSL mode.** Use "Full (strict)" with a Cloudflare Origin
    Certificate once the HTTPS listener ships; until then traffic between

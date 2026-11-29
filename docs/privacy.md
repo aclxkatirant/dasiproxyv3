@@ -28,6 +28,10 @@ cookie for administrators. No data is sent to third parties, except:
 - `api.ipify.org` once at start to detect the server's public IP when
   `serverPublicIp` is empty;
 - `www.cloudflare.com` daily to fetch the Cloudflare IP ranges;
+- `api.github.com` every 6 hours for the dasiiproxy release list (no
+  token, nothing about your server or visitors; off with "Yeni sürümleri
+  kontrol et" on the Güncellemeler page), and, when you install a release,
+  GitHub for its code ([updates.md](updates.md));
 - reverse DNS lookups of IPs that claim to be search engine crawlers
   (`verifySearchBots`), through the server's resolver.
 
