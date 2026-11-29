@@ -4,6 +4,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.4.0] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md).
+
 ### Added
 
 - Denetim Günlüğü is paged: Önceki / Sonraki, the page and entry count, and
@@ -17,6 +21,27 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   white primary buttons, green brand mark, active state and "ok"); 3.3.0's
   blue "Ice Terminal" palette is gone. Layout, pages and the Domainler page
   are unchanged.
+- Workspace exports: secrets (Cloudflare token, notification keys) are only
+  included in the platform owner's export; a workspace owner's export leaves
+  them out, so they are entered again after an import.
+- `.github/CODEOWNERS` covers the workflows and the CodeQL gate.
+
+### Security
+
+- A workspace owner's export carried the Cloudflare token in plain text
+  inside the sealed document, so a co-owner could read a token the
+  dashboard only shows as last4 (see Changed).
+- `GET /api/v1/cloudflare/dns` (open to viewers) made up to 200 Cloudflare
+  calls per request; the answer is now shared for 30 seconds and concurrent
+  requests wait for one lookup, so refreshing cannot use up the account's
+  API rate limit.
+- Removing a route cleaned the Cloudflare DNS record of the raw input
+  (`B.TEST.` missed `b.test`); it now uses the stored host.
+- docs/security.md and docs/https.md: Cloudflare's ranges and its shared
+  origin-pull certificate are the same for every account, so another
+  account can reach the origin through the edge and skip your zone's
+  Cloudflare rules. Use Cloudflare Tunnel, or Authenticated Origin Pulls
+  with your own zone-level certificate and port 80 closed.
 
 ## [3.3.0] - 2026-11-29
 

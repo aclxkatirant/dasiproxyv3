@@ -1,3 +1,18 @@
+# Upgrading from 3.3.0 to 3.4.0
+
+No file format changes; update the code and restart (Linux: `install.sh`
+with `DASIIPROXY_REF=v3.4.0`; Windows: `install.ps1`; Docker: rebuild).
+
+- The dashboard is green again (the 3.2 colours); the 3.3 layout stays.
+- Denetim Günlüğü is paged (5 to 50 rows per page).
+- Multi-user mode: a workspace owner's export no longer contains secrets.
+  To move a workspace with its Cloudflare token and notification keys,
+  export it as the platform owner, or enter the secrets again after the
+  import.
+- If your origin is reachable from all Cloudflare ranges, read the new note
+  under step 1 of [security.md](security.md): other Cloudflare accounts can
+  reach it too.
+
 # Upgrading from 3.2.2 to 3.3.0
 
 No file format changes; update the code and restart (Linux: `install.sh`

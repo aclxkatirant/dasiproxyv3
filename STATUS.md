@@ -1,13 +1,18 @@
 # STATUS
 
-3.3.0 on `main`: PR #14 (efecrtgl, v3.3.0) merged with review fixes, plus
-the Cloudflare security fixes made after v3.2.2. Released as v3.3.0.
+3.4.0 on `main`: green dashboard palette again, paged audit log, and the
+security items left open after 3.3.0. 3.3.0: PR #14 (efecrtgl) with review
+fixes and the Cloudflare security fixes made after v3.2.2.
 Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 ## Done
 
 - 3.2.2 (tagged): Windows installer fixes from PR #13.
-- 3.3.0 (tagged): CI and CodeQL green on main (3532079); README pins v3.3.0.
+- 3.3.0 (tagged): CI and CodeQL green on main (3532079).
+- 3.4.0: green palette (Nightgauge colours on the 3.3 layout), audit log
+  paging (5/10/15/25/50, localStorage), workspace owner exports without
+  secrets, shared DNS status lookups (30 s), DNS cleanup by stored host,
+  docs on other Cloudflare accounts reaching the origin, CODEOWNERS.
 - Cloudflare review: client IP headers to upstreams (forward.js), Cloudflare
   target settings admin-only for API tokens (tokens.js).
 - PR #14: catch-all domains, ?scope=workspace metrics, Ice Terminal UI,
@@ -36,18 +41,16 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 - Exe, needs validation: StopService matches node by command line; a
   PM2-forked node may not show server.js there, so WaitHealthy could see
   the old instance. Extract does not delete files removed from the payload.
-- Open from the Cloudflare review: other Cloudflare accounts can reach the
-  origin through the edge (docs should recommend Tunnel or zone-level AOP
-  with an own certificate; port 80 has no mTLS); workspace export holds the
-  plaintext cfApiToken; viewer GET /api/v1/cloudflare/dns is unthrottled;
-  DNS delete uses the raw domain (handlers.js).
 - ui-smoke (firefox), optional CI job, fails on main 3532079: in form grids
   (Entegrasyonlar, Ayarlar at 768/1440/1920) a button sits 5px lower than
   the input beside it; Chromium is fine. Likely Firefox's subgrid row gaps
   (.form-grid > * subgrid with row-gap 6px vs .field flex gap). Needs a
   local Firefox to fix and verify.
-- Consider CODEOWNERS for .github/** and scripts/codeql-gate.js (a pull
-  request can edit the gate and its accepted list).
+- CODEOWNERS only binds once branch protection on main requires code owner
+  review (GitHub settings, the owner's call; main is not protected today).
+- Ideas: audit log filters and server-side paging beyond 500 entries;
+  paging on Yasaklar / Kayıtlar; theme choice (green / Ice Terminal);
+  wildcard DNS record for catch-all domains; certificate-expiry alerts.
 
 ## Notes
 
