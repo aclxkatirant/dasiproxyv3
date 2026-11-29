@@ -46,6 +46,16 @@ function Invoke-Git {
     param([string[]]$Arguments)
     Invoke-Checked git (@('-c', $SafeDir, '-C', $CodeDir) + $Arguments)
 }
+# The PM2 entry named dasiiproxy, or $null. `pm2 ping` starts the daemon
+# first: the call that spawns it prints a banner on stdout, which is not
+# JSON. ForEach-Object unrolls the parsed array, which Windows PowerShell 5.1
+# emits as a single object (an empty list then breaks $_.name under
+# StrictMode, and other apps' entries would be matched too).
+function Get-Pm2App {
+    pm2 ping *> $null
+    $apps = @((pm2 jlist | Out-String) | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'dasiiproxy' })
+    if ($apps.Count -gt 0) { $apps[0] } else { $null }
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -127,22 +137,22 @@ if (-not (Get-Command pm2 -ErrorAction SilentlyContinue)) {
     Invoke-Checked pm2-startup @('install')
 }
 
-$existing = @(pm2 jlist | ConvertFrom-Json | Where-Object { $_.name -eq 'dasiiproxy' })
+$existing = Get-Pm2App
 # An entry from the old C:\dasiiproxy layout runs the old server.js; a
 # restart would keep the old code, so it is replaced.
-if ($existing.Count -gt 0 -and -not ([string]$existing[0].pm2_env.pm_exec_path).StartsWith("$CodeDir\", [StringComparison]::OrdinalIgnoreCase)) {
-    Write-Host "Eski PM2 kaydı ($($existing[0].pm2_env.pm_exec_path)) yenisiyle değiştiriliyor..." -ForegroundColor Yellow
+if ($existing -and -not ([string]$existing.pm2_env.pm_exec_path).StartsWith("$CodeDir\", [StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "Eski PM2 kaydı ($($existing.pm2_env.pm_exec_path)) yenisiyle değiştiriliyor..." -ForegroundColor Yellow
     Invoke-Checked pm2 @('delete', 'dasiiproxy')
-    $existing = @()
+    $existing = $null
 }
-if ($existing.Count -gt 0) {
+if ($existing) {
     Invoke-Checked pm2 @('restart', 'dasiiproxy', '--update-env')
 } else {
     Invoke-Checked pm2 @('start', (Join-Path $CodeDir 'ecosystem.config.js'))
 }
 Start-Sleep -Seconds 3
-$status = (pm2 jlist | ConvertFrom-Json | Where-Object { $_.name -eq 'dasiiproxy' }).pm2_env.status
-if ($status -ne 'online') {
+$app = Get-Pm2App
+if (-not $app -or $app.pm2_env.status -ne 'online') {
     if ($prevCommit) {
         Write-Host "Yeni sürüm başlamadı; önceki sürüme ($prevCommit) geri dönülüyor..." -ForegroundColor Yellow
         Invoke-Git @('checkout', '--quiet', '--force', $prevCommit)

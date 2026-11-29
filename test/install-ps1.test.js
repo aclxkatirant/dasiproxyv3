@@ -53,7 +53,52 @@ test('install.ps1 migrates an old C:\\dasiiproxy install', () => {
     assert.match(code, /pm2 @\('delete', 'dasiiproxy'\)/);
 });
 
-test('install.ps1 parses in Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
+test('install.ps1 reads PM2 entries only through Get-Pm2App', () => {
+    assert.doesNotMatch(code, /pm2 jlist \| ConvertFrom-Json/);
+    assert.match(code, /pm2 ping \*> \$null/);
+});
+
+// Runs Get-Pm2App from install.ps1 under StrictMode against a stub pm2 that
+// prints the daemon banner first (as the first real `pm2 jlist` does, which
+// the ping avoids) and then the given list.
+test('Get-Pm2App finds the dasiiproxy entry in Windows PowerShell', { skip: process.platform !== 'win32' }, () => {
+    const fn = src.match(/^function Get-Pm2App \{[\s\S]*?^\}/m);
+    assert.ok(fn, 'Get-Pm2App not found');
+    const entry = (name, p, status) => ({ name, pm2_env: { pm_exec_path: p, status } });
+    const other = entry('other', 'C:\\apps\\other\\app.js', 'stopped');
+    const ours = entry('dasiiproxy', 'C:\\Program Files\\dasiiproxy\\server.js', 'online');
+    const cases = { empty: [], only: [ours], mixed: [other, ours], foreign: [other] };
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'pm2app-'));
+    try {
+        for (const [k, list] of Object.entries(cases)) fs.writeFileSync(path.join(dir, `${k}.json`), JSON.stringify(list));
+        const ps = [
+            'Set-StrictMode -Version Latest',
+            "$ErrorActionPreference = 'Stop'",
+            '$script:daemon = $false',
+            '$script:list = $null',
+            'function pm2 { if ($args[0] -eq "ping") { $script:daemon = $true } elseif ($args[0] -eq "jlist") { if (-not $script:daemon) { "PM2 banner" }; Get-Content -Raw $script:list } }',
+            fn[0],
+            ...Object.keys(cases).map(
+                (k) =>
+                    `$script:daemon = $false; $script:list = '${path.join(dir, `${k}.json`).replace(/'/g, "''")}'; $a = Get-Pm2App; ` +
+                    `if ($a) { '${k}=' + $a.pm2_env.pm_exec_path + '|' + $a.pm2_env.status } else { '${k}=none' }`,
+            ),
+        ].join('\n');
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        const out = r.stdout.trim().split(/\r?\n/);
+        assert.deepEqual(out, [
+            'empty=none',
+            'only=C:\\Program Files\\dasiiproxy\\server.js|online',
+            'mixed=C:\\Program Files\\dasiiproxy\\server.js|online',
+            'foreign=none',
+        ]);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('install.ps1 parses in Windows PowerShell',{ skip: process.platform !== 'win32' }, () => {
     const ps = `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${file.replace(/'/g, "''")}', [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.ToString() }; exit 1 }`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
     assert.equal(r.status, 0, r.stdout + r.stderr);
