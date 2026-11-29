@@ -29,11 +29,14 @@ fixes contributed by [@efecrtgl](https://github.com/efecrtgl) (#13).
 
 ### Security
 
-- Windows installer migration: state files are only taken from
-  `C:\dasiiproxy` when Administrators, SYSTEM or the installing user owns
-  it (any local user can create that folder and could plant a
-  `config.json`), and they are copied rather than moved so they get the
-  data dir's owner and ACL. A folder someone else owns is skipped with a
+- Windows installer migration: any local user can create `C:\dasiiproxy`,
+  and a folder made there inherits Modify for Authenticated Users, so a
+  planted `config.json` could have become the service's state. State
+  files are now only taken from `C:\dasiiproxy` when the folder and each
+  file are owned by Administrators, SYSTEM or the installing user, are not
+  junctions or symlinks, and no one else can write, delete or re-permission
+  them (as the old installer left them). They are copied, not moved, so
+  they get the data dir's owner and ACL. Anything else is skipped with a
   warning.
 
 ## [3.2.1] - 2026-11-29

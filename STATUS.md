@@ -11,8 +11,9 @@ Previous release report: docs/v3.2.1-report.md.
   SID-based ACLs, git safe.directory, elevation check, migration from
   `C:\dasiiproxy` (PR #13). Plus reading the PM2 entry on a fresh install
   (daemon banner on the first `pm2 jlist`, PowerShell 5.1 array handling),
-  and migration only from an administrator-owned `C:\dasiiproxy`, copying
-  state so it takes the data dir ACL (security review finding).
+  and migration only from a `C:\dasiiproxy` whose folder and files only
+  administrators can write (Test-AdminOnly: owner, DACL, no reparse
+  points), copying state so it takes the data dir ACL (security review).
   Guarded by test/install-ps1.test.js, which runs Get-Pm2App in Windows
   PowerShell against a stub pm2.
 

@@ -53,31 +53,87 @@ test('install.ps1 migrates an old C:\\dasiiproxy install', () => {
     assert.match(code, /pm2 @\('delete', 'dasiiproxy'\)/);
 });
 
-test('install.ps1 only migrates from an administrator-owned C:\\dasiiproxy', () => {
-    assert.match(code, /\$oldTrusted = Test-AdminOwned \$OldCodeDir \$userSid/);
+test('install.ps1 only migrates from a C:\\dasiiproxy that only administrators can write', () => {
+    assert.match(code, /\$oldTrusted = Test-AdminOnly \$OldCodeDir \$userSid/);
     assert.match(code, /\$migrating = \(\$mode -eq 'install'\) -and \$oldTrusted -and/);
+    // Each file is checked again right before it is copied.
+    assert.match(code, /\(\$dir -eq \$OldCodeDir\) -and -not \(Test-AdminOnly \$src \$userSid\)/);
     // Copied, not moved: a moved file keeps its planted owner and ACL.
     assert.doesNotMatch(code, /Move-Item/);
 });
 
-test('Test-AdminOwned accepts only Administrators, SYSTEM and the installer', { skip: process.platform !== 'win32' }, () => {
-    const fn = src.match(/^function Test-AdminOwned \{[\s\S]*?^\}/m);
-    assert.ok(fn, 'Test-AdminOwned not found');
+const adminOnlyFn = () => {
+    const fn = src.match(/^function Test-AdminOnly \{[\s\S]*?^\}/m);
+    assert.ok(fn, 'Test-AdminOnly not found');
+    return fn[0];
+};
+const runPs = (lines) => {
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lines.join('\n')], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return r.stdout.trim().split(/\r?\n/);
+};
+
+test('Test-AdminOnly accepts only Administrators, SYSTEM and the installer as owner', { skip: process.platform !== 'win32' }, () => {
     const me = 'S-1-5-21-1-2-3-1001';
     const owners = { admins: 'S-1-5-32-544', system: 'S-1-5-18', me, other: 'S-1-5-21-1-2-3-1002', users: 'S-1-5-32-545' };
-    const ps = [
+    const out = runPs([
         'Set-StrictMode -Version Latest',
         "$ErrorActionPreference = 'Stop'",
         '$script:owner = $null',
-        // Stubs win over the cmdlets of the same name.
+        // Stubs win over the cmdlets of the same name (another owner cannot be set without privileges).
         'function Test-Path { $true }',
-        'function Get-Acl { $o = [pscustomobject]@{ Sid = $script:owner }; $o | Add-Member ScriptMethod GetOwner { param($t) [pscustomobject]@{ Value = $this.Sid } }; $o }',
-        fn[0],
-        ...Object.entries(owners).map(([k, sid]) => `$script:owner = '${sid}'; '${k}=' + (Test-AdminOwned 'C:\\dasiiproxy' '${me}')`),
-    ].join('\n');
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
-    assert.equal(r.status, 0, r.stdout + r.stderr);
-    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['admins=True', 'system=True', 'me=True', 'other=False', 'users=False']);
+        'function Get-Item { [pscustomobject]@{ Attributes = [IO.FileAttributes]::Directory } }',
+        'function Get-Acl { $o = [pscustomobject]@{ Sid = $script:owner }; $o | Add-Member ScriptMethod GetOwner { param($t) [pscustomobject]@{ Value = $this.Sid } }; $o | Add-Member ScriptMethod GetAccessRules { param($a, $b, $c) @() }; $o }',
+        adminOnlyFn(),
+        ...Object.entries(owners).map(([k, sid]) => `$script:owner = '${sid}'; '${k}=' + (Test-AdminOnly 'C:\\dasiiproxy' '${me}')`),
+    ]);
+    assert.deepEqual(out, ['admins=True', 'system=True', 'me=True', 'other=False', 'users=False']);
+});
+
+// Real folders and ACLs (no elevation needed: the test owns what it creates).
+test('Test-AdminOnly rejects writable folders, writable files and junctions', { skip: process.platform !== 'win32' }, () => {
+    const base = fs.mkdtempSync(path.join(require('os').tmpdir(), 'adminonly-'));
+    try {
+        const out = runPs([
+            "$ErrorActionPreference = 'Stop'",
+            adminOnlyFn(),
+            `$base = '${base.replace(/'/g, "''")}'`,
+            '$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+            // Hardened like the old installer left C:\\dasiiproxy.
+            "$d = Join-Path $base 'old'; New-Item -ItemType Directory $d | Out-Null",
+            "icacls $d /inheritance:r /grant:r \"*${me}:(OI)(CI)F\" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+            "$f = Join-Path $d 'config.json'; Set-Content $f '{}'",
+            "'dir=' + (Test-AdminOnly $d $me)",
+            "'file=' + (Test-AdminOnly $f $me)",
+            // A planted-writable file inside a hardened folder.
+            "$w = Join-Path $d 'secrets.json'; Set-Content $w '{}'; icacls $w /grant '*S-1-1-0:(W)' | Out-Null",
+            "'worldfile=' + (Test-AdminOnly $w $me)",
+            // Authenticated Users Modify, as a folder made under C:\\ inherits.
+            "$m = Join-Path $base 'modify'; New-Item -ItemType Directory $m | Out-Null; icacls $m /grant '*S-1-5-11:(OI)(CI)M' | Out-Null",
+            "'authdir=' + (Test-AdminOnly $m $me)",
+            "$mf = Join-Path $m 'config.json'; Set-Content $mf '{}'",
+            "'authfile=' + (Test-AdminOnly $mf $me)",
+            // Inherit-only entries do not make the folder itself writable.
+            "$io = Join-Path $base 'inheritonly'; New-Item -ItemType Directory $io | Out-Null",
+            "icacls $io /inheritance:r /grant:r \"*${me}:(OI)(CI)F\" '*S-1-1-0:(OI)(CI)(IO)W' | Out-Null",
+            "'inheritonly=' + (Test-AdminOnly $io $me)",
+            "$j = Join-Path $base 'junction'; New-Item -ItemType Junction -Path $j -Target $d | Out-Null",
+            "'junction=' + (Test-AdminOnly $j $me)",
+            "'missing=' + (Test-AdminOnly (Join-Path $base 'nope') $me)",
+        ]);
+        assert.deepEqual(out, [
+            'dir=True',
+            'file=True',
+            'worldfile=False',
+            'authdir=False',
+            'authfile=False',
+            'inheritonly=True',
+            'junction=False',
+            'missing=False',
+        ]);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
 });
 
 test('install.ps1 reads PM2 entries only through Get-Pm2App', () => {

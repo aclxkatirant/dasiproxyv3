@@ -22,7 +22,8 @@
 #   checkout otherwise fails on update with "detected dubious ownership".
 # - Installs from older versions in C:\dasiiproxy are migrated once: state
 #   files move to the data dir and the PM2 entry is pointed at the new code.
-#   Only when an administrator owns C:\dasiiproxy: any user may create it.
+#   Only when no one but administrators can write C:\dasiiproxy and each
+#   file: any user may create that folder or plant files in it.
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,14 +58,30 @@ function Get-Pm2App {
     $apps = @((pm2 jlist | Out-String) | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'dasiiproxy' })
     if ($apps.Count -gt 0) { $apps[0] } else { $null }
 }
-# True when $Path is owned by Administrators, SYSTEM or $UserSid. Any user may
-# create folders under C:\, so a C:\dasiiproxy that someone else owns may be
-# planted and its files must not become the service's state.
-function Test-AdminOwned {
+# True when state may be taken from $Path: it is not a reparse point, it is
+# owned by Administrators, SYSTEM or $UserSid, and nobody else may write,
+# delete or re-permission it. Any user may create folders under C:\, and a
+# folder an administrator creates there inherits Modify for Authenticated
+# Users, so the owner alone proves nothing. Used for C:\dasiiproxy and again
+# for each file right before it is copied.
+function Test-AdminOnly {
     param([string]$Path, [string]$UserSid)
-    if (-not (Test-Path $Path)) { return $false }
-    $owner = (Get-Acl $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-    return $owner -in @('S-1-5-32-544', 'S-1-5-18', $UserSid)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    if ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+    $trusted = @('S-1-5-32-544', 'S-1-5-18', $UserSid)
+    $acl = Get-Acl -LiteralPath $Path
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $false }
+    # WriteData, AppendData, WriteExtendedAttributes, DeleteSubdirectoriesAndFiles,
+    # WriteAttributes, Delete, ChangePermissions, TakeOwnership, GenericAll,
+    # GenericWrite.
+    $writeMask = 0x2 -bor 0x4 -bor 0x10 -bor 0x40 -bor 0x100 -bor 0x10000 -bor 0x40000 -bor 0x80000 -bor 0x10000000 -bor 0x40000000
+    foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+        # Inherit-only entries do not apply to $Path itself; files are checked one by one.
+        if ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+        if ((([int64]$rule.FileSystemRights) -band $writeMask) -and ($rule.IdentityReference.Value -notin $trusted)) { return $false }
+    }
+    return $true
 }
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -80,9 +97,9 @@ if ($nodeMajor -lt $MinNode) { Fail "Node.js v$nodeMajor çok eski; en az v$MinN
 
 $userSid = $identity.User.Value
 $mode = if (Test-Path (Join-Path $CodeDir '.git')) { 'update' } else { 'install' }
-$oldTrusted = Test-AdminOwned $OldCodeDir $userSid
+$oldTrusted = Test-AdminOnly $OldCodeDir $userSid
 if ((Test-Path $OldCodeDir) -and -not $oldTrusted) {
-    Write-Host "Uyarı: $OldCodeDir yöneticiye ait değil; içindeki dosyalar taşınmayacak. Eski bir kurulumsa durum dosyalarını $DataDir altına elle taşıyın." -ForegroundColor Yellow
+    Write-Host "Uyarı: $OldCodeDir yalnızca yöneticilerin yazabildiği bir klasör değil; içindeki dosyalar taşınmayacak. Eski bir kurulumsa durum dosyalarını kontrol edip $DataDir altına elle taşıyın." -ForegroundColor Yellow
 }
 $migrating = ($mode -eq 'install') -and $oldTrusted -and (Test-Path (Join-Path $OldCodeDir 'server.js'))
 Write-Host '--- dasiiproxy kurulumu ---' -ForegroundColor Cyan
@@ -124,18 +141,22 @@ if ($env:DASIIPROXY_COMMIT) {
 
 # v2 kept state next to the code and older v3 used C:\dasiiproxy; move state
 # into the data dir once. The old code dir itself is left for the user and
-# only read when an administrator owns it (see Test-AdminOwned). Files are
-# copied, not moved, so they get the data dir's ACL and owner instead of
-# keeping their own.
+# only read when only administrators can write it (see Test-AdminOnly), each
+# file checked again right before its copy. Files are copied, not moved, so
+# they get the data dir's ACL and owner instead of keeping their own.
 $stateDirs = @($CodeDir)
 if ($oldTrusted) { $stateDirs += $OldCodeDir }
 foreach ($dir in $stateDirs) {
     foreach ($f in 'config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json', 'visit_stats.json', 'priority_sites.json') {
         $src = Join-Path $dir $f
         $dst = Join-Path $DataDir $f
-        if ((Test-Path $src) -and -not (Test-Path $dst)) {
-            Copy-Item $src $dst
-            Remove-Item $src
+        if ((Test-Path -LiteralPath $src) -and -not (Test-Path -LiteralPath $dst)) {
+            if (($dir -eq $OldCodeDir) -and -not (Test-AdminOnly $src $userSid)) {
+                Write-Host "Uyarı: $src başka kullanıcılarca değiştirilebiliyor; taşınmadı." -ForegroundColor Yellow
+                continue
+            }
+            Copy-Item -LiteralPath $src $dst
+            Remove-Item -LiteralPath $src
         }
     }
 }
