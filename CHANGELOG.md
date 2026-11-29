@@ -4,6 +4,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.2.1] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Report: [docs/v3.2.1-report.md](docs/v3.2.1-report.md).
+
 ### Fixed
 
 - Dashboard layout: the content area stopped at 1320px and left a dead

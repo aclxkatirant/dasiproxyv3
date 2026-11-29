@@ -1,3 +1,12 @@
+# Upgrading from 3.2.0 to 3.2.1
+
+3.2.1 fixes the dashboard layout and lets the platform owner add editors
+and viewers to the `default` workspace in multi-user mode
+([workspaces.md](workspaces.md#the-default-workspace)). No file format
+changes: the stats document gains a `default` key that 3.2.0 ignores. Update
+the code (git checkout of `v3.2.1`, or `install.sh` with
+`DASIIPROXY_REF=v3.2.1`) and restart.
+
 # Upgrading from 3.1 to 3.2
 
 3.2 adds multi-user mode (workspaces). It is **off by default** and a 3.1
@@ -7,8 +16,8 @@ same API. See [workspaces.md](workspaces.md).
 ## Steps
 
 1. Back up: `node bin/dasiiproxy.js backup --out /root/dasiiproxy-3.1.json --passphrase-stdin`.
-2. Update the code (git checkout of `v3.2.0`, or `install.sh` with
-   `DASIIPROXY_REF=v3.2.0`).
+2. Update the code (git checkout of `v3.2.1`, or `install.sh` with
+   `DASIIPROXY_REF=v3.2.1`).
 3. Restart: `systemctl restart dasiiproxy`.
 
 ## What changes even with the mode off
