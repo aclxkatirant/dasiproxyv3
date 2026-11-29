@@ -4,6 +4,13 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Changed
+
+- Dashboard colours are back to the green 3.2 palette (near-black grounds,
+  white primary buttons, green brand mark, active state and "ok"); 3.3.0's
+  blue "Ice Terminal" palette is gone. Layout, pages and the Domainler page
+  are unchanged.
+
 ## [3.3.0] - 2026-11-29
 
 Report: [docs/v3.3-report.md](docs/v3.3-report.md).

@@ -14,21 +14,24 @@ Before and after (1920px, Rotalar and Güvenlik):
 [before](img/layout-before-security-1920.png) /
 [after](img/layout-after-security-1920.png).
 
-## Design language (v3.3, "Ice Terminal")
+## Colours
 
-Colours come from the brand palette and are only used through the tokens at
-the top of `dashboard.css`; components never hard-code a colour.
+The 3.2 "Nightgauge" palette on the 3.3 layout (3.3.0 shipped a blue "Ice
+Terminal" palette; later versions went back to green). Colours are only used through
+the tokens at the top of `dashboard.css`; components never hard-code a
+colour.
 
 | Token | Dark | Use |
 | --- | --- | --- |
-| `--canvas` / `--panel` | `#010204` Void Black / `#0A0A0F` Surface Dark | page and panel ground |
-| `--heading` / `--muted` | `#F2F2F2` Starlight White / `#A6A6A6` Muted Slate | text |
-| `--brand-gradient` | 135deg `#ADD8E6` Neon Ice Blue to `#4682B4` Deep Steel Blue | primary button, logo, active page bar, section bar, domain mark |
-| `--brand-1` | `#ADD8E6` | focus ring, chart line, toggles, active icon |
-| `--status-ok/-warn/-alert` | `#27CA40` / `#FFBD2E` / `#FF5F56` | health, chips, meters |
-| `--status-ai` / `--tile-lilac` | `#C792EA` Code Purple | memory and AI-related tiles |
+| `--canvas` / `--panel` | `#08090A` / `#0F1011` | page and panel ground |
+| `--heading` / `--muted` | `#F7F8F8` / `#8A8F98` | text |
+| `--button` | `#E5E5E6` | primary button |
+| `--brand-gradient` | 135deg `#7FD1A8` to `#4CB782` | logo, active page bar, section bar, domain mark, avatar |
+| `--brand-1` | `#7FD1A8` | focus ring, chart line, toggles, active icon |
+| `--status-ok/-warn/-alert` | `#4CB782` / `#E2A33B` / `#E5645F` | health, chips, meters |
+| `--status-ai` / `--tile-lilac` | `#C9B5FF` | memory and AI-related tiles |
 
-The light theme defines the same tokens (darker steel blue for contrast).
+The light theme defines the same tokens (darker green for contrast).
 Status tints use `color-mix()` on the status token, so a token change is
 enough. Host names read as text (sans); addresses, ports, IPs and IDs use
 `.data`, which is monospace.

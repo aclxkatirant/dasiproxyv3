@@ -1,8 +1,6 @@
-/* dasiiproxy dashboard, design language "Ice Terminal" (v3.3). Built on the
-   brand palette (docs/ui-layout.md): Void Black and Surface Dark grounds, the
-   logo gradient (Neon Ice Blue #ADD8E6 -> Deep Steel Blue #4682B4) for the
-   primary action and the active state, terminal colours for status
-   (Cyber Green, Alert Yellow, System Red, Code Purple). Notes:
+/* dasiiproxy dashboard: Nightgauge colours (the 3.2 palette: near-black
+   grounds, white primary buttons, green for the brand mark, the active state
+   and "ok") on the 3.3 layout. Notes:
    - no web font download (CSP: no third parties): Inter when installed,
      else the system UI font; data values use the system monospace font;
    - no CSS text-transform: Turkish needs locale-aware casing (I/ı, İ/i), so
@@ -11,96 +9,92 @@
 
 :root,
 [data-theme='dark'] {
-    --canvas: #010204;
-    --panel: #0a0a0f;
-    --frame: #0d0e14;
-    --soft-wash: #11131a;
-    --edge: rgba(173, 216, 230, 0.08);
-    --edge-raised: rgba(173, 216, 230, 0.13);
-    --edge-strong: rgba(173, 216, 230, 0.24);
-    --hover: rgba(173, 216, 230, 0.05);
-    --selected: rgba(173, 216, 230, 0.08);
-    --heading: #f2f2f2;
-    --body: #d3d8de;
-    --muted: #a6a6a6;
-    --faint: #6f747c;
-    --brand-1: #add8e6;
-    --brand-2: #4682b4;
-    --brand-gradient: linear-gradient(135deg, #add8e6 0%, #4682b4 100%);
-    --brand-text: #add8e6;
-    --brand-glow: rgba(70, 130, 180, 0.16);
-    --button: #add8e6;
-    --button-hover: #c4e4ee;
-    --on-button: #010204;
-    --secondary-hover: rgba(173, 216, 230, 0.1);
-    --status-ok: #27ca40;
-    --status-warn: #ffbd2e;
-    --status-alert: #ff5f56;
-    --status-idle: #5d636c;
-    --status-ai: #c792ea;
-    --accent-green: #add8e6;
-    --glow-green: rgba(70, 130, 180, 0.14);
-    --alert-text: #ff8a83;
-    --warn-text: #ffd27a;
-    --ok-text: #6fe083;
-    --tile-blue: #add8e6;
-    --tile-lilac: #c792ea;
-    --proof-blue: #add8e6;
-    --proof-lilac: #e4cdf5;
-    --menu: #0f1016;
-    --input: rgba(173, 216, 230, 0.035);
-    --card: rgba(173, 216, 230, 0.022);
-    --well: #07080c;
-    --shadow-float: 0 2px 32px rgba(0, 0, 0, 0.4);
-    --shadow-menu: 0 12px 40px rgba(0, 0, 0, 0.6);
-    --grid-line: rgba(173, 216, 230, 0.035);
+    --canvas: #08090a;
+    --panel: #0f1011;
+    --frame: #101112;
+    --soft-wash: #141516;
+    --edge: rgba(255, 255, 255, 0.08);
+    --edge-raised: rgba(255, 255, 255, 0.12);
+    --edge-strong: rgba(255, 255, 255, 0.18);
+    --hover: rgba(255, 255, 255, 0.05);
+    --selected: rgba(255, 255, 255, 0.06);
+    --heading: #f7f8f8;
+    --body: #d0d6e0;
+    --muted: #8a8f98;
+    --faint: #62666d;
+    --brand-1: #7fd1a8;
+    --brand-2: #4cb782;
+    --brand-gradient: linear-gradient(135deg, #7fd1a8 0%, #4cb782 100%);
+    --brand-text: #7fd1a8;
+    --brand-glow: rgba(76, 183, 130, 0.14);
+    --button: #e5e5e6;
+    --button-hover: #ffffff;
+    --on-button: #08090a;
+    --secondary-hover: #191a1b;
+    --status-ok: #4cb782;
+    --status-warn: #e2a33b;
+    --status-alert: #e5645f;
+    --status-idle: #5a5f67;
+    --status-ai: #c9b5ff;
+    --accent-green: #7fd1a8;
+    --glow-green: rgba(76, 183, 130, 0.1);
+    --alert-text: #f0a19d;
+    --warn-text: #f0c27a;
+    --ok-text: #7fd1a8;
+    --tile-blue: #a9cfff;
+    --tile-lilac: #c9b5ff;
+    --proof-blue: #d1e6ff;
+    --proof-lilac: #ece3ff;
+    --menu: #141516;
+    --input: rgba(255, 255, 255, 0.03);
+    --card: rgba(255, 255, 255, 0.02);
+    --well: #0c0d0e;
+    --shadow-float: 0 2px 32px rgba(0, 0, 0, 0.25);
+    --shadow-menu: 0 12px 40px rgba(0, 0, 0, 0.55);
+    --grid-line: rgba(255, 255, 255, 0.025);
     color-scheme: dark;
 }
 
 [data-theme='light'] {
-    --canvas: #eef1f4;
+    --canvas: #f4f5f6;
     --panel: #ffffff;
-    --frame: #f7f9fb;
-    --soft-wash: #e6ebf0;
-    --edge: rgba(10, 30, 50, 0.09);
-    --edge-raised: rgba(10, 30, 50, 0.13);
-    --edge-strong: rgba(10, 30, 50, 0.24);
-    --hover: rgba(70, 130, 180, 0.07);
-    --selected: rgba(70, 130, 180, 0.11);
-    --heading: #0a0a0f;
-    --body: #262b33;
-    --muted: #59606a;
+    --frame: #f9fafa;
+    --soft-wash: #eceeef;
+    --edge: rgba(8, 9, 10, 0.08);
+    --edge-raised: rgba(8, 9, 10, 0.12);
+    --edge-strong: rgba(8, 9, 10, 0.22);
+    --hover: rgba(8, 9, 10, 0.05);
+    --selected: rgba(8, 9, 10, 0.07);
+    --heading: #0b0c0d;
+    --body: #2a2e35;
+    --muted: #555b64;
     --faint: #6b7079;
-    --brand-1: #6fa7c8;
-    --brand-2: #2f6a9c;
-    --brand-gradient: linear-gradient(135deg, #5f9fc4 0%, #2f6a9c 100%);
-    --brand-text: #2a6496;
-    --brand-glow: rgba(70, 130, 180, 0.14);
-    --button: #2f6a9c;
-    --button-hover: #255a86;
+    --brand-1: #2f9a68;
+    --brand-2: #1f7a51;
+    --brand-gradient: linear-gradient(135deg, #2f9a68 0%, #1f7a51 100%);
+    --brand-text: #1f7a51;
+    --brand-glow: rgba(76, 183, 130, 0.16);
+    --button: #16181a;
+    --button-hover: #000000;
     --on-button: #ffffff;
-    --secondary-hover: rgba(70, 130, 180, 0.13);
-    --status-ok: #1a9c30;
-    --status-warn: #c98a00;
-    --status-alert: #d93a32;
-    --status-idle: #8a9099;
-    --status-ai: #8c4fbf;
-    --accent-green: #2a6496;
-    --glow-green: rgba(70, 130, 180, 0.12);
-    --alert-text: #b3261e;
-    --warn-text: #8a5a00;
-    --ok-text: #157a27;
-    --tile-blue: #2a6496;
-    --tile-lilac: #7a3fb0;
-    --proof-blue: #2f6a9c;
-    --proof-lilac: #7a3fb0;
+    --secondary-hover: #e4e6e8;
+    --status-ai: #6a4fc0;
+    --accent-green: #1f7a51;
+    --glow-green: rgba(76, 183, 130, 0.14);
+    --alert-text: #b3332e;
+    --warn-text: #8a5a0b;
+    --ok-text: #1f7a51;
+    --tile-blue: #2a64ad;
+    --tile-lilac: #6a4fc0;
+    --proof-blue: #2a64ad;
+    --proof-lilac: #6a4fc0;
     --menu: #ffffff;
-    --input: rgba(10, 30, 50, 0.03);
-    --card: rgba(10, 30, 50, 0.015);
-    --well: #f4f6f8;
-    --shadow-float: 0 2px 24px rgba(10, 30, 50, 0.07);
-    --shadow-menu: 0 12px 40px rgba(10, 30, 50, 0.16);
-    --grid-line: rgba(10, 30, 50, 0.045);
+    --input: rgba(8, 9, 10, 0.03);
+    --card: rgba(8, 9, 10, 0.015);
+    --well: #f7f8f9;
+    --shadow-float: 0 2px 24px rgba(0, 0, 0, 0.06);
+    --shadow-menu: 0 12px 40px rgba(0, 0, 0, 0.16);
+    --grid-line: rgba(8, 9, 10, 0.04);
     color-scheme: light;
 }
 
@@ -256,32 +250,25 @@ textarea {
     cursor: not-allowed;
 }
 .btn--primary {
-    background: var(--brand-gradient);
+    background: var(--button);
     color: var(--on-button);
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.25),
-        0 0 0 1px color-mix(in srgb, var(--brand-2) 40%, transparent);
 }
 .btn--primary:hover:not(:disabled) {
-    background: var(--brand-gradient);
-    box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.3),
-        0 0 0 1px var(--brand-2),
-        0 4px 18px var(--brand-glow);
+    background: var(--button-hover);
 }
 .btn--secondary {
     background: var(--hover);
     color: var(--heading);
     box-shadow:
         inset 0 0 0 1px var(--edge),
-        0 1px 0 rgba(173, 216, 230, 0.04) inset;
+        0 1px 0 rgba(255, 255, 255, 0.04) inset;
 }
 .btn--secondary:hover:not(:disabled) {
     background: var(--secondary-hover);
 }
 .btn--danger {
     background: var(--status-alert);
-    color: #010204;
+    color: #08090a;
 }
 .btn--danger:hover:not(:disabled) {
     background: color-mix(in srgb, var(--status-alert) 85%, #fff);
@@ -786,7 +773,7 @@ textarea {
     flex: none;
     border-radius: 50%;
     background: var(--brand-gradient);
-    color: #010204;
+    color: #08090a;
     font-size: 11px;
     font-weight: 600;
     display: flex;
