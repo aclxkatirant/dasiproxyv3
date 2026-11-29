@@ -4,6 +4,45 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.3.0] - 2026-11-29
+
+Report: [docs/v3.3-report.md](docs/v3.3-report.md).
+
+### Added
+
+- Domains and subdomains: the Rotalar page is now Domainler. Each domain is
+  one block with its base route and its subdomains; "Subdomain ekle" asks
+  only for the prefix. A route can catch every subdomain without a route of
+  its own (`catchAll`, off by default; then such a subdomain gets the
+  built-in 404 page as before). Exact routes always win, like a DNS
+  wildcard a closer route stops the search, status page hosts are never
+  taken. Set through `POST /api/v1/routes/upstreams` (platform owner).
+- `?scope=workspace` on `GET /api/metrics`, `/api/metrics/history`,
+  `/api/summary` and `/api/events`: the platform owner sees the default
+  workspace's own numbers, without blocked IPs of other workspaces.
+- Windows installer exe (`installer/windows`): one file that installs or
+  updates without git, npm or PM2; built and unpacked by CI on every change
+  (artifact `dasiiproxy-setup`).
+- ui-smoke runs in Firefox too (WebDriver BiDi) and has a `--volume` mode
+  (160 routes, 120 rules).
+
+### Changed
+
+- Dashboard design language "Ice Terminal" from the brand palette (Void
+  Black, Surface Dark, the Neon Ice Blue to Deep Steel Blue gradient,
+  terminal status colours); dark and light themes from the same tokens.
+- Setup wizard: own header, two-step stepper, even field spacing.
+- Phones: the bottom bar shows four pages and "Daha fazla" (every page in a
+  sheet) instead of scrolling sideways; two stat cards per row.
+- CI: actions/checkout, setup-node and upload-artifact v7, codeql-action v4.
+  The CodeQL gate accepts reviewed findings listed in
+  `.github/codeql/accepted.json` (rule, file, count, reason).
+
+### Fixed
+
+- The main panel moved sideways between short and long pages (scrollbar);
+  the scrollbar's space is now always kept.
+
 ## [3.2.1] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Report: [docs/v3.2.1-report.md](docs/v3.2.1-report.md).

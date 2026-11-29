@@ -1,19 +1,25 @@
 # STATUS
 
-v3.2.1 release step: branch `v3.2.1-ui`, PR #12. Plan: docs/v3.2.1-prompt.md.
-Report (done, decisions, unverified, known issues): docs/v3.2.1-report.md.
+v3.3.0 release step: branch `v3.3.0`. Report: docs/v3.3-report.md.
 
 ## Done
 
-- A: shared layout layer (public/dashboard.css), pages on it, layout
-  assertions in scripts/ui-smoke.mjs (`npm run ui-smoke`, optional CI job).
-- B: docs/ui-layout.md, screenshots in docs/img, CHANGELOG.
-- C: editors and viewers in `default`; leak suite and
-  test/default-members.test.js; docs/workspaces.md.
-- Version 3.2.1.
+- CodeQL gate with reviewed findings (.github/codeql/accepted.json).
+- `?scope=workspace` for the owner's metrics, summary and events.
+- CI actions v7 / codeql-action v4 (dependabot #2, #4, #5, #6).
+- ui-smoke: Firefox (BiDi), subdomain seed, `--volume`.
+- Catch-all domains (`catchAll` route option), Domainler page.
+- Dashboard design "Ice Terminal", setup wizard, phone nav, layout fixes.
+- Windows installer source in installer/windows, CI artifact.
+- Version 3.3.0.
 
 ## Next
 
-- CI + CodeQL green on PR #12 -> ready, merge, tag v3.2.1, GitHub release;
-  then check CodeQL on main for the merge commit (only the known
-  forward.js finding is allowed).
+- PR v3.3.0 -> main: CI (incl. installer-windows, ui-smoke firefox) and
+  CodeQL green; the owner approves the CodeQL accepted list.
+- Run dasiiproxy-setup.exe on a real Windows Server (install, update,
+  uninstall). PR #13 (install.ps1 fix) is separate.
+
+## Notes
+
+- Known: ui-smoke status page 403 in the browser (also on main).
