@@ -78,7 +78,7 @@ the project files, checks for Node.js 22+ (offers winget), puts the code in
 and registers a SYSTEM task that starts at boot. `dasiiproxy-setup.exe
 /uninstall` removes code and task. CI builds the exe on every change (the
 `dasiiproxy-setup` artifact); to build it yourself on Windows:
-`powershell -ExecutionPolicy Bypass -File installer\windowsuild.ps1`
+`powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1`
 (source in `installer/windows/`).
 
 Manual: `node setup.js` (wizard), then `node server.js`. Node.js 22 or newer.

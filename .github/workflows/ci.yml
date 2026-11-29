@@ -57,10 +57,20 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "extract exit code $($p.ExitCode)" }
           foreach ($f in 'server.js', 'setup.js', 'config.example.json', 'locales/tr.json') { if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" } }
           foreach ($f in 'secrets.json', 'config.json', 'test') { if (Test-Path (Join-Path $dir $f)) { throw "unexpected $f" } }
+      # Only builds of main are published: a pull request (from a fork too)
+      # must not be able to put an exe named dasiiproxy-setup on the Actions
+      # page. The SHA256 sits next to it.
+      - name: checksum
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: (Get-FileHash installer/windows/dist/dasiiproxy-setup.exe -Algorithm SHA256).Hash.ToLower() + '  dasiiproxy-setup.exe' | Set-Content -Encoding ascii installer/windows/dist/dasiiproxy-setup.exe.sha256
       - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with:
           name: dasiiproxy-setup
-          path: installer/windows/dist/dasiiproxy-setup.exe
+          path: |
+            installer/windows/dist/dasiiproxy-setup.exe
+            installer/windows/dist/dasiiproxy-setup.exe.sha256
 
   installer-e2e:
     runs-on: ubuntu-latest
