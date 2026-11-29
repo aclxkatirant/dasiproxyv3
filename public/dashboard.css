@@ -2681,3 +2681,54 @@ textarea {
         grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
+
+/* Updates page: a dot on the nav item when a newer release
+   is known, and the release list with collapsible notes. */
+.nav-item--dot::after {
+    content: '';
+    position: absolute;
+    top: 7px;
+    left: 22px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--status-warn);
+    box-shadow: 0 0 0 2px var(--panel);
+}
+.releases .release {
+    display: block;
+    padding: 12px 0;
+}
+.release__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 12px;
+}
+.release__head .grow {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+.release__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.release__notes {
+    margin-top: 8px;
+}
+.release__notes summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+    min-height: 32px;
+    display: flex;
+    align-items: center;
+}
+.release__notes summary:hover {
+    color: var(--heading);
+}
+.release__notes .log {
+    margin-top: 6px;
+    max-height: 320px;
+}

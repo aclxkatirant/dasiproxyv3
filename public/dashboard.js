@@ -143,7 +143,7 @@
     }
     // Paths that are never rewritten: the account, multi-user management and
     // the platform-only routes. Everything else is a workspace route.
-    const UNSCOPED = ['/api/login', '/api/logout', '/api/session', '/api/setup', '/api/password', '/api/2fa', '/api/v1/me', '/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/reload', '/api/v1/atr', '/api/v1/plugins', '/api/v1/workers', '/api/v1/certs/origin-pull-ca', '/api/v1/certs/acme', '/api/dpsession/key', '/api/logs', '/api/v1/score/reset'];
+    const UNSCOPED = ['/api/login', '/api/logout', '/api/session', '/api/setup', '/api/password', '/api/2fa', '/api/v1/me', '/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/reload', '/api/v1/atr', '/api/v1/plugins', '/api/v1/workers', '/api/v1/certs/origin-pull-ca', '/api/v1/certs/acme', '/api/dpsession/key', '/api/logs', '/api/v1/score/reset', '/api/v1/updates'];
     // In a workspace other than the default one, '/api/bans/add' becomes
     // '/api/v1/workspaces/<id>/bans/add': same request, that workspace's data.
     function scopedPath(path, method) {
@@ -1164,6 +1164,8 @@
         { sep: true },
         { id: 'settings', icon: 'settings', render: renderSettings },
         { id: 'audit', icon: 'audit', render: renderAudit, when: () => roleAtLeast('owner') },
+        // Version updates: machine-wide, the platform owner's.
+        { id: 'updates', icon: 'update', render: renderUpdates, when: () => platformScope() && isPlatformAdmin() },
         // Multi-user mode: workspace pages (owner) and platform pages (platform owner).
         { sep: true, when: () => state.multiUser },
         // Users page: the workspace's members (its owner) and, for the
@@ -2350,6 +2352,7 @@
                         [t('ui.settings.uptime'), duration(state.summary.uptime)],
                         [t('ui.settings.dashboard'), `${c.dashboardHost}:${c.dashboardPort}`],
                     ]),
+                    isPlatformAdmin() ? h('div', { class: 'form-actions' }, [h('a', { class: 'btn btn--secondary btn--compact', attrs: { href: '#/updates' } }, [icon('update'), t('ui.updates.openPage')])]) : null,
                 ]),
                 wide(panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()])),
                 wide(panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()])),
@@ -3643,6 +3646,210 @@
         return {};
     }
 
+    // ----------------------------------------------------------- updates
+    // Releases from GitHub, the install request for the update agent and the
+    // agent's last run (src/update/manager.js). While a run is queued or
+    // going the page polls; when the version changes it reloads, since the
+    // dashboard files changed with it.
+    const UPDATE_POLL_MS = 3000;
+    function renderUpdates(root) {
+        let timer = null;
+        let alive = true;
+        let loadedVersion = null;
+        let offline = false;
+        const check = h('button', { class: 'btn btn--secondary', attrs: { type: 'button' } }, [icon('reload'), t('ui.updates.checkNow')]);
+        root.append(pageHead(t('ui.titles.updates'), t('ui.updates.subtitle'), check));
+        const top = h('div', { class: 'grid-2' }, [h('section', { class: 'panel' }, [skeleton(4)])]);
+        const listBox = h('div');
+        root.append(top, sectionHead(t('ui.updates.releasesTitle')), listBox);
+
+        const kindLabel = (k) => t(`ui.updates.kinds.${k}`);
+        const stateChip = (s) => chip(t(`ui.updates.states.${s}`), { done: 'ok', failed: 'alert', rolledBack: 'warn', stalled: 'warn', queued: 'idle', running: 'warn' }[s] || '');
+
+        async function install(st, rel) {
+            const down = compareTags(rel.tag, st.currentTag) < 0;
+            const ok = await confirmDialog({
+                title: t(down ? 'ui.updates.confirmDownTitle' : 'ui.updates.confirmTitle', { tag: rel.tag }),
+                body: t(down ? 'ui.updates.confirmDownBody' : 'ui.updates.confirmBody', { from: st.currentTag, tag: rel.tag }),
+                confirm: t('ui.updates.confirmButton', { tag: rel.tag }),
+                danger: down,
+            });
+            if (!ok) return;
+            try {
+                draw(await api('POST', '/api/v1/updates/install', { tag: rel.tag }));
+                toast(t('ui.updates.queued', { tag: rel.tag }));
+            } catch (e) {
+                fail(e);
+            }
+        }
+
+        function statusPanel(st) {
+            const facts = [
+                [t('ui.updates.current'), st.currentTag],
+                [t('ui.updates.latest'), st.latest || (st.releases.length ? st.currentTag : t('ui.common.none'))],
+                [t('ui.updates.kind'), kindLabel(st.kind)],
+                [t('ui.updates.checkedAt'), st.checkedAt ? when(Date.parse(st.checkedAt)) : t('ui.updates.never')],
+            ];
+            // "Up to date" only when a release list is known.
+            const chips = h('div', { class: 'chips' }, [
+                st.updateAvailable ? chip(t('ui.updates.available', { tag: st.latest }), 'warn') : st.releases.length ? chip(t('ui.updates.upToDate'), 'ok') : null,
+                st.checkError ? chip(t('ui.updates.checkFailed'), 'alert') : null,
+            ]);
+            const actions = h('div', { class: 'form-actions' });
+            if (st.updateAvailable && st.canInstall) {
+                const go = h('button', { class: 'btn btn--primary', attrs: { type: 'button', disabled: st.busy } }, [icon('update', 'icon'), t('ui.updates.installLatest', { tag: st.latest })]);
+                go.addEventListener('click', () => install(st, st.releases.find((r) => r.tag === st.latest)));
+                actions.append(go);
+            }
+            const hint = st.canInstall ? null : h('p', { class: 'small muted', text: t(`ui.updates.noAgent.${st.kind}`) });
+            return panel('ui.updates.statusTitle', null, [chips, card(t('ui.updates.versionCard'), facts), hint, actions.childNodes.length ? actions : null]);
+        }
+
+        function prefsPanel(st) {
+            const save = async (patch) => draw(await api('POST', '/api/v1/updates/settings', patch));
+            return panel('ui.updates.autoTitle', 'ui.updates.autoDesc', [
+                toggle({ labelKey: 'ui.updates.checkToggle', hintKey: 'ui.updates.checkHint', checked: st.prefs.check, disabled: st.prefs.auto, onChange: (v) => save({ check: v }) }),
+                toggle({ labelKey: 'ui.updates.autoToggle', hintKey: st.canInstall ? 'ui.updates.autoHint' : 'ui.updates.autoNoAgent', checked: st.prefs.auto, disabled: !st.canInstall, onChange: (v) => save({ auto: v }) }),
+                h('p', { class: 'small muted', text: t('ui.updates.source', { repo: st.repo }) }),
+            ]);
+        }
+
+        function jobPanel(st) {
+            const j = st.job;
+            if (!j) return null;
+            const facts = [[t('ui.updates.target'), j.tag]];
+            if (j.from) facts.push([t('ui.updates.from'), j.from]);
+            if (j.requestedAt) facts.push([t('ui.updates.requestedAt'), when(Date.parse(j.requestedAt))]);
+            if (j.startedAt) facts.push([t('ui.updates.startedAt'), when(Date.parse(j.startedAt))]);
+            if (j.finishedAt) facts.push([t('ui.updates.finishedAt'), when(Date.parse(j.finishedAt))]);
+            if (j.reason) facts.push([t('ui.updates.reason'), t(`ui.updates.reasons.${j.reason}`)]);
+            const kids = [
+                h('div', { class: 'chips' }, [stateChip(j.state), offline ? chip(t('ui.updates.restarting'), 'warn') : null]),
+                card(t('ui.updates.jobCard'), facts),
+                j.message ? h('p', { class: 'small', text: j.message }) : null,
+                h('p', { class: 'small muted', text: t(`ui.updates.stateHints.${j.state}`) }),
+            ];
+            if (j.log && j.log.length) kids.push(h('pre', { class: 'log', text: j.log.join('\n') }));
+            if (j.state === 'queued' || j.state === 'stalled') {
+                const cancel = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.updates.cancel'), attrs: { type: 'button' } });
+                cancel.addEventListener('click', async () => {
+                    try {
+                        draw(await api('POST', '/api/v1/updates/cancel', {}));
+                        toast(t('ui.updates.cancelled'));
+                    } catch (e) {
+                        fail(e);
+                    }
+                });
+                kids.push(h('div', { class: 'form-actions' }, [cancel]));
+            }
+            return wide(panel('ui.updates.jobTitle', null, kids));
+        }
+
+        function releaseRow(st, r) {
+            const date = r.publishedAt ? when(Date.parse(r.publishedAt)) : '';
+            const chips = [r.current ? chip(t('ui.updates.currentChip'), 'ok') : null, r.tag === st.latest ? chip(t('ui.updates.latestChip'), 'warn') : null, r.prerelease ? chip(t('ui.updates.preChip'), 'idle') : null];
+            const actions = [];
+            if (st.canInstall && r.installable) {
+                const go = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.updates.switchTo'), attrs: { type: 'button', disabled: st.busy } });
+                go.addEventListener('click', () => install(st, r));
+                actions.push(go);
+            }
+            if (r.url) actions.push(h('a', { class: 'btn btn--secondary btn--compact', text: t('ui.updates.onGithub'), attrs: { href: r.url, target: '_blank', rel: 'noopener noreferrer' } }));
+            const notes = r.notes ? h('details', { class: 'release__notes' }, [h('summary', { text: t('ui.updates.notes') }), h('pre', { class: 'log', text: r.notes })]) : null;
+            return h('li', { class: 'release' }, [
+                h('div', { class: 'release__head' }, [
+                    h('div', { class: 'grow' }, [h('strong', { class: 'data', text: r.tag }), h('span', { class: 'small muted', text: ` ${r.name !== r.tag ? r.name : ''}` }), h('div', { class: 'small muted', text: date })]),
+                    h('div', { class: 'chips' }, chips),
+                    h('div', { class: 'release__actions' }, actions),
+                ]),
+                notes,
+            ]);
+        }
+
+        function draw(st) {
+            if (!alive) return st;
+            if (loadedVersion === null) loadedVersion = st.current;
+            else if (st.current !== loadedVersion) {
+                toast(t('ui.updates.reloaded', { version: st.current }));
+                alive = false;
+                setTimeout(() => location.reload(), 1500);
+                return st;
+            }
+            const jp = jobPanel(st);
+            clear(top).append(statusPanel(st), prefsPanel(st));
+            if (jp) top.append(jp);
+            clear(listBox);
+            if (!st.releases.length) listBox.append(emptyState(t(st.checkError ? 'ui.updates.listFailed' : st.checkedAt ? 'ui.updates.noReleases' : 'ui.updates.notChecked')));
+            else listBox.append(h('ul', { class: 'list releases' }, st.releases.map((r) => releaseRow(st, r))));
+            schedule(st);
+            return st;
+        }
+
+        function schedule(st) {
+            clearTimeout(timer);
+            if (alive && (st.busy || offline)) timer = setTimeout(poll, UPDATE_POLL_MS);
+        }
+        async function poll() {
+            try {
+                const st = await api('GET', '/api/v1/updates');
+                offline = false;
+                draw(st);
+            } catch {
+                // The service restarts during an update: keep asking.
+                offline = true;
+                if (alive) timer = setTimeout(poll, UPDATE_POLL_MS);
+            }
+        }
+
+        check.addEventListener('click', async () => {
+            check.disabled = true;
+            try {
+                const st = draw(await api('POST', '/api/v1/updates/check', {}));
+                toast(st.checkError ? t('ui.updates.checkFailed') : st.updateAvailable ? t('ui.updates.available', { tag: st.latest }) : t('ui.updates.upToDate'), st.checkError ? 'error' : undefined);
+            } catch (e) {
+                fail(e);
+            } finally {
+                check.disabled = false;
+            }
+        });
+
+        api('GET', '/api/v1/updates').then(
+            (st) => {
+                draw(st);
+                // Never checked on this machine yet: ask GitHub once now.
+                if (!st.checkedAt && st.prefs.check) api('POST', '/api/v1/updates/check', {}).then(draw, () => {});
+            },
+            (e) => clear(top).append(errorState(e))
+        );
+        return {
+            destroy() {
+                alive = false;
+                clearTimeout(timer);
+            },
+        };
+    }
+    // Semver order of two tags like 'v3.4.2' (prereleases first).
+    function compareTags(a, b) {
+        const p = (s) => /^v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?$/.exec(s) || [];
+        const x = p(a);
+        const y = p(b);
+        for (let i = 1; i <= 3; i++) if (Number(x[i]) !== Number(y[i])) return Number(x[i]) - Number(y[i]);
+        if ((x[4] || '') === (y[4] || '')) return 0;
+        if (!x[4]) return 1;
+        if (!y[4]) return -1;
+        return x[4] < y[4] ? -1 : 1;
+    }
+    // A dot on the Updates nav item when a newer release is known.
+    function markUpdateNav() {
+        if (!(platformScope() && isPlatformAdmin())) return;
+        api('GET', '/api/v1/updates').then(
+            (st) => {
+                for (const a of document.querySelectorAll('.nav-item[data-page="updates"]')) a.classList.toggle('nav-item--dot', Boolean(st.updateAvailable));
+            },
+            () => {}
+        );
+    }
+
     // Ayarlar card: the mode switch (platform owner only).
     function multiUserCard() {
         const on = Boolean(state.multiUser);
@@ -4083,6 +4290,7 @@
         buildNav();
         drawWorkspaceBar();
         route();
+        markUpdateNav();
         try {
             await loadSummary();
             route();

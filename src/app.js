@@ -51,6 +51,7 @@ const { createRegistry } = require('./workspaces/registry');
 const { createAccounts } = require('./workspaces/accounts');
 const { createWorkspaces } = require('./workspaces/runtime');
 const { ensurePlatformSecret } = require('./workspaces/migrate');
+const { createUpdater } = require('./update/manager');
 const { t, loadLocale } = require('./i18n');
 const { version } = require('../package.json');
 
@@ -112,6 +113,9 @@ function createApp(options = {}) {
     const accounts = createAccounts({ registry, getConfig: cfg, verifyPassword, hashPasswordSync });
 
     const ipResolver = createIpResolver({ getSettings: cfg, dataDir, log, fetcher: options.fetcher });
+    // Version updates from the dashboard (leader / single process only; the
+    // install itself is done by the update agent, see src/update/manager.js).
+    const updater = follower ? null : createUpdater({ dataDir, version, env: options.env || process.env, log, fetchImpl: options.updateFetch });
 
     // ---- TLS (HTTPS listener, certificates, ACME) ----
     const tlsManager = createTlsManager({
@@ -1329,6 +1333,7 @@ function createApp(options = {}) {
         assetsDir,
         ipResolver,
         version,
+        updater,
         generateApiKey,
         onVhostAdded: (domain) => cloudflare.ensureRecords(domain),
         getDashboardPort: () => dashboardPort,
@@ -1400,6 +1405,7 @@ function createApp(options = {}) {
             setTimeout(() => tlsManager.renewTick(), 30000).unref();
         }
         if (options.healthChecks !== false) health.start();
+        if (updater && options.updateChecks !== false) updater.start();
         if (options.detectPublicIp !== false) detectPublicIp();
         if (options.refreshCloudflareRanges !== false && cfg().cloudflareIpRefresh !== false) {
             ipResolver.refresh();
@@ -1447,6 +1453,7 @@ function createApp(options = {}) {
 
     async function close() {
         for (const timer of timers) clearInterval(timer);
+        if (updater) updater.stop();
         loopDelay.disable();
         health.stop();
         for (const w of watchers) w.close();

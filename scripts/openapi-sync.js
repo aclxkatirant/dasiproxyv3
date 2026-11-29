@@ -50,6 +50,11 @@ const SUMMARY = {
     'POST /api/v1/users/reset-password': 'Set a new one-time password ({ id, password }); ends the user sessions',
     'POST /api/v1/users/delete': 'Delete an account ({ id })',
     'GET /api/v1/platform/audit': 'Platform audit log and the admin access entries of every workspace',
+    'GET /api/v1/updates': 'Running version, install kind, update agent, known GitHub releases, the switches and the last update job',
+    'POST /api/v1/updates/check': 'Fetch the release list from GitHub now (at most once per 30 s)',
+    'POST /api/v1/updates/install': 'Queue an install of a release ({ tag }) for the update agent; v3.5.0 or newer, upgrade or downgrade',
+    'POST /api/v1/updates/cancel': 'Remove an install request the agent has not picked up yet',
+    'POST /api/v1/updates/settings': 'Set { check, auto }: look for releases every 6 h, install new stable releases on their own',
 };
 
 const ROLE_TEXT = { viewer: 'viewer or above', editor: 'editor or above', owner: 'workspace owner', platform: 'platform owner only', account: 'any signed-in user' };

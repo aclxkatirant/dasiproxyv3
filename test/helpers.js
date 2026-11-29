@@ -66,7 +66,9 @@ async function startApp(opts = {}) {
     const { vhosts = {}, ...rest } = opts;
     const resolvedVhosts = typeof vhosts === 'function' ? vhosts() : vhosts;
     const dataDir = makeDataDir({ ...rest, vhosts: resolvedVhosts });
-    const app = createApp({ dataDir, silent: true, detectPublicIp: false, refreshCloudflareRanges: false, ...(opts.appOptions || {}) });
+    // Tests never reach GitHub: no background release checks, and a manual
+    // check fails as if offline unless a test passes its own updateFetch.
+    const app = createApp({ dataDir, silent: true, detectPublicIp: false, refreshCloudflareRanges: false, updateChecks: false, updateFetch: async () => { throw new Error('offline'); }, ...(opts.appOptions || {}) });
     const ports = await app.start({
         proxyPort: 0,
         proxyHost: '127.0.0.1',
