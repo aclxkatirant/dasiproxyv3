@@ -279,14 +279,16 @@ function createMicrocache({ now = () => Date.now(), maxEntries = 10000, maxBytes
         };
     }
 
-    // Removes entries of a host, optionally only paths with a prefix.
+    // Removes entries of a host and of its subdomains (pages a catch-all route
+    // served are stored under the visitor's host), optionally only paths with
+    // a prefix.
     // owner: undefined purges whatever matches (platform); a workspace id or
     // null (the default workspace) confines the purge to that owner's entries.
     function purge(host, prefix, owner) {
         let n = 0;
         for (const [key, e] of entries) {
             if (owner !== undefined && e.owner !== owner) continue;
-            if ((!host || e.host === host) && (!prefix || e.path.startsWith(prefix))) {
+            if ((!host || e.host === host || e.host.endsWith(`.${host}`)) && (!prefix || e.path.startsWith(prefix))) {
                 evict(key);
                 n++;
             }

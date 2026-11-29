@@ -97,3 +97,29 @@ test('workspaces: a catch-all never takes a host another workspace routes', asyn
         await s.close();
     }
 });
+
+// A catch-all route serves many subdomains whose pages differ: the microcache
+// must keep them apart (keyed by the visitor's host) and a purge of the
+// domain must clear them too.
+test('microcache: subdomains behind a catch-all never share a cached page', async () => {
+    const up = await startUpstream((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'public, max-age=60' });
+        res.end(`page of ${req.headers.host}`);
+    });
+    const ctx = await startApp({ vhosts: { 'shop.test': { port: up.port, catchAll: true, microcache: { enabled: true, ttl: 5 } } } });
+    const get = (host) => request(ctx.ports.proxy, { headers: cfHeaders(host) });
+    try {
+        const a = await get('alice.shop.test');
+        assert.deepEqual([a.text, a.headers['x-dasii-cache']], ['page of alice.shop.test', 'MISS']);
+        const b = await get('bob.shop.test');
+        assert.deepEqual([b.text, b.headers['x-dasii-cache']], ['page of bob.shop.test', 'MISS']);
+        const again = await get('alice.shop.test');
+        assert.deepEqual([again.text, again.headers['x-dasii-cache']], ['page of alice.shop.test', 'HIT']);
+        const purged = await admin(ctx, 'POST', '/api/v1/cache/purge', { domain: 'shop.test' });
+        assert.equal(purged.status, 200, purged.text);
+        assert.equal((await get('alice.shop.test')).headers['x-dasii-cache'], 'MISS');
+    } finally {
+        await ctx.close();
+        await up.close();
+    }
+});

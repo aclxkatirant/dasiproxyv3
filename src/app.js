@@ -836,7 +836,9 @@ function createApp(options = {}) {
         if (health.isDown(targetHost) || balancer.routeDown(target)) return sendError(res, 502, ctx);
         ctx.compress = compressionFor(target, ctx);
         const scheme = ctx.client && ctx.client.viaCloudflare ? (/"scheme":"http"/.test(String(req.headers['cf-visitor'] || '')) ? 'http' : 'https') : req.socket.encrypted ? 'https' : 'http';
-        const cached = microcache.lookup(req, target, targetHost, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides), owner: ws ? ws.id : null, budget: ws ? ws.meta.quotas.cacheMB * 1048576 : 0 });
+        // Keyed by the visitor's host, not the route's: a catch-all route serves
+        // many subdomains whose pages differ, and one must never get another's.
+        const cached = microcache.lookup(req, target, ctx.routeOverrideHost || host, { scheme, rewritten: Boolean(ctx.requestHeaderOverrides), owner: ws ? ws.id : null, budget: ws ? ws.meta.quotas.cacheMB * 1048576 : 0 });
         if (cached) {
             ctx.cacheHeader = cached.settings.header;
             if (cached.type === 'hit') {
