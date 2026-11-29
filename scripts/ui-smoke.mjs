@@ -2,7 +2,7 @@
 // Dashboard smoke test in a real headless browser. Zero dependencies: it
 // talks to the DevTools protocol through Node's built-in WebSocket.
 //
-//   node scripts/ui-smoke.mjs [--shots DIR] [--widths 360,768] [--pages rules,certs]
+//   node scripts/ui-smoke.mjs [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only]
 //
 // It starts a throwaway dasiiproxy on random ports with seeded data (routes,
 // rules, bans, tokens, a status page; several values are XSS probe strings),
@@ -12,6 +12,9 @@
 //   - probe strings never execute and never become elements
 //   - every dialog and drawer takes focus, traps Tab and closes on Escape
 //   - clickable things are reachable by keyboard
+//   - layout (see LAYOUT): no dead strip right of the content, header
+//     actions on one row, card grids without a dangling half-width card,
+//     gaps from the spacing scale, aligned controls in form grids
 // It also walks the first-run wizard, opens the public status page, and
 // goes through multi-user mode (--pages multiuser runs only that part).
 // BROWSER=<path> picks the browser. Without a Chromium-based browser the
@@ -31,10 +34,12 @@ const helpers = require(path.join(ROOT, 'test', 'helpers.js'));
 const args = process.argv.slice(2);
 const argOf = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const SHOTS = argOf('--shots');
-const WIDTHS = (argOf('--widths') || '360,768,1280,1920').split(',').map(Number);
+const WIDTHS = (argOf('--widths') || '360,768,1280,1440,1920,2560').split(',').map(Number);
+// --layout-only: skip pressing every button (faster layout iterations).
+const LAYOUT_ONLY = args.includes('--layout-only');
 const ONLY = argOf('--pages') ? argOf('--pages').split(',') : null;
 const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit'];
-const INTERACT_WIDTHS = new Set([360, 1280]);
+const INTERACT_WIDTHS = new Set(LAYOUT_ONLY ? [] : [360, 1280]);
 const PROBE = '<img src=x onerror="window.__xss=1">\'"><script>window.__xss=1</script>';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -207,6 +212,85 @@ const OVERFLOW = `(() => {
     return out;
 })()`;
 
+// Layout assertions for the page shell (docs/ui-layout.md). Returns
+// [check, detail] pairs. Numbers are CSS pixels; tolerance 2 px.
+const SPACE_SCALE = [4, 8, 12, 16, 20, 24, 32, 48];
+const LAYOUT = (width) => `(() => {
+    const W = ${width}, TOL = 2, SCALE = ${JSON.stringify(SPACE_SCALE)};
+    const out = [];
+    const page = document.getElementById('page');
+    const work = document.getElementById('main');
+    if (!page || document.getElementById('app-view').hidden || document.querySelector('#layer .overlay')) return out;
+    const px = (v) => parseFloat(v) || 0;
+    const vis = (n) => { if (n.hidden || !n.getClientRects().length || !n.getBoundingClientRect().width) return false; const p = getComputedStyle(n).position; return p !== 'absolute' && p !== 'fixed'; };
+    const name = (n) => n.tagName.toLowerCase() + (typeof n.className === 'string' && n.className.trim() ? '.' + n.className.trim().split(/\\s+/).join('.') : '');
+    const label = (n) => { const h = n.querySelector('h1, h2, h3, legend, span'); return name(n) + (h ? ' "' + h.textContent.trim().slice(0, 24) + '"' : ''); };
+    const inner = (n) => { const r = n.getBoundingClientRect(), s = getComputedStyle(n); return { left: r.left + px(s.borderLeftWidth) + px(s.paddingLeft), right: r.right - px(s.borderRightWidth) - px(s.paddingRight) }; };
+    const onScale = (g) => SCALE.some((v) => Math.abs(v - g) <= 1);
+    const rows = (items) => {
+        const m = [];
+        for (const n of items) { const r = n.getBoundingClientRect(); const row = m.find((x) => Math.abs(x.top - r.top) <= TOL); if (row) row.items.push(n); else m.push({ top: r.top, items: [n] }); }
+        m.sort((a, b) => a.top - b.top);
+        for (const x of m) x.items.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        return m;
+    };
+    // 2. No dead strip: the content and each top-level block reach the panel's inner right edge.
+    if (W >= 1280) {
+        const edge = inner(work).right;
+        const pr = page.getBoundingClientRect().right;
+        if (Math.abs(pr - edge) > TOL) out.push(['dead-strip', 'content ends at ' + Math.round(pr) + ', panel inner edge at ' + Math.round(edge)]);
+        else for (const c of page.children) if (vis(c) && Math.abs(c.getBoundingClientRect().right - edge) > TOL) out.push(['dead-strip', label(c) + ' ends at ' + Math.round(c.getBoundingClientRect().right) + ', panel inner edge at ' + Math.round(edge)]);
+    }
+    // 3. Header actions share one row.
+    if (W >= 768) for (const head of page.querySelectorAll('.page-head')) {
+        const box = head.children[1];
+        if (!box || !vis(box)) continue;
+        const items = box.matches('.search') ? [box] : [...box.children].filter(vis);
+        const mids = items.map((n) => { const r = n.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
+        if (mids.length > 1 && Math.max(...mids) - Math.min(...mids) > 4) out.push(['header-row', items.map(name).join(' + ') + ' are not on one row']);
+    }
+    // 4 + 5. Card grids: every row ends at the container edge, cards in a row
+    // have one height, gaps are on the spacing scale.
+    for (const grid of page.querySelectorAll('.grid-2, .stats')) {
+        if (!vis(grid)) continue;
+        const box = inner(grid);
+        const cs = getComputedStyle(grid);
+        for (const [gname, gv] of [['column', px(cs.columnGap)], ['row', px(cs.rowGap)]]) if (!onScale(gv)) out.push(['gap', name(grid) + ' ' + gname + '-gap ' + gv + 'px is not on the spacing scale']);
+        const rs = rows([...grid.children].filter(vis));
+        rs.forEach((row, i) => {
+            const first = row.items[0].getBoundingClientRect();
+            const last = row.items[row.items.length - 1].getBoundingClientRect();
+            if (Math.abs(last.right - box.right) > TOL || Math.abs(first.left - box.left) > TOL) out.push(['card-grid', name(grid) + ' row ' + (i + 1) + ' (' + row.items.map(label).join(', ') + ') spans ' + Math.round(first.left) + '..' + Math.round(last.right) + ' of ' + Math.round(box.left) + '..' + Math.round(box.right)]);
+            const hs = row.items.map((n) => n.getBoundingClientRect().height);
+            if (Math.max(...hs) - Math.min(...hs) > TOL) out.push(['card-grid', name(grid) + ' row ' + (i + 1) + ' cards differ in height (' + hs.map(Math.round).join('/') + ')']);
+            for (let k = 1; k < row.items.length; k++) {
+                const g = row.items[k].getBoundingClientRect().left - row.items[k - 1].getBoundingClientRect().right;
+                if (!onScale(g)) out.push(['gap', name(grid) + ' row ' + (i + 1) + ' gap ' + Math.round(g) + 'px']);
+            }
+            if (i > 0) {
+                const g = row.top - Math.max(...rs[i - 1].items.map((n) => n.getBoundingClientRect().bottom));
+                if (!onScale(g)) out.push(['gap', name(grid) + ' rows ' + i + '/' + (i + 1) + ' gap ' + Math.round(g) + 'px']);
+            }
+        });
+    }
+    // 5. Sections: vertical gaps between top-level blocks are on the scale.
+    const tops = [...page.children].filter(vis);
+    for (let i = 1; i < tops.length; i++) {
+        const g = tops[i].getBoundingClientRect().top - tops[i - 1].getBoundingClientRect().bottom;
+        if (!onScale(g)) out.push(['gap', 'between ' + label(tops[i - 1]) + ' and ' + label(tops[i]) + ': ' + Math.round(g) + 'px']);
+    }
+    // 6. Form grids: controls in one row share their top edge.
+    for (const grid of page.querySelectorAll('.form-grid')) {
+        if (!vis(grid)) continue;
+        for (const row of rows([...grid.children].filter(vis))) {
+            const controls = row.items.map((n) => (n.matches('.field') ? n.children[1] : n.querySelector('button, input, select, textarea'))).filter(Boolean);
+            const ts = controls.map((n) => n.getBoundingClientRect().top);
+            if (ts.length > 1 && Math.max(...ts) - Math.min(...ts) > TOL) out.push(['form-grid', 'controls ' + row.items.map((n) => '"' + ((n.querySelector('span') || n).textContent || '').trim().slice(0, 18) + '"').join(', ') + ' start at ' + ts.map(Math.round).join('/')]);
+        }
+    }
+    return out;
+})()`;
+
 const XSS = `(() => {
     const out = [];
     if (window.__xss) out.push('probe script executed');
@@ -261,6 +345,24 @@ async function checkPage(tab, label, defects, { expectProbe = false } = {}) {
     if (expectProbe && !(await tab.evaluate(`document.body.innerText.includes('<img src=x')`))) defects.push(`${label}: probe text is not shown as plain text`);
 }
 
+// Per page and width layout results, printed as a table at the end.
+const layoutTable = new Map();
+async function checkLayout(tab, page, width, defects) {
+    await sleep(900); // entrance animations (riseIn, slideIn) move boxes while they run
+    const found = await tab.evaluate(LAYOUT(width));
+    if (!layoutTable.has(page)) layoutTable.set(page, new Map());
+    layoutTable.get(page).set(width, found.length);
+    for (const [check, detail] of found) defects.push(`${page}@${width}: layout ${check}: ${detail}`);
+}
+function printLayoutTable() {
+    if (!layoutTable.size) return;
+    const widths = [...new Set([...layoutTable.values()].flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
+    const w0 = Math.max(4, ...[...layoutTable.keys()].map((p) => p.length));
+    const line = (cells) => cells.map((c, i) => String(c).padEnd(i ? 6 : w0)).join(' ');
+    process.stdout.write('layout (failures per page and width):\n' + line(['page', ...widths]) + '\n');
+    for (const [page, m] of layoutTable) process.stdout.write(line([page, ...widths.map((w) => (m.has(w) ? m.get(w) || 'ok' : '-'))]) + '\n');
+}
+
 async function checkOverlay(tab, label, defects) {
     await sleep(120);
     await checkPage(tab, label, defects);
@@ -303,6 +405,7 @@ async function walkPages(tab, pages, prefix, defects, counts, { probePages = [] 
             await sleep(350); // page data requests
             counts.pages++;
             await checkPage(tab, label, defects, { expectProbe: probePages.includes(page) });
+            await checkLayout(tab, `${prefix}${page}`, width, defects);
             await tab.shot(label.replace(/[^a-z0-9]+/gi, '-'));
             if (!INTERACT_WIDTHS.has(width)) continue;
             const total = Math.min(await tab.evaluate(`${BUTTONS}.length`), 40);
@@ -514,6 +617,7 @@ async function main() {
         await muCtx.close();
         await upstream.close();
     }
+    printLayoutTable();
     const all = [...new Set([...defects, ...errors])];
     process.stdout.write(`ui-smoke: ${counts.pages} page views, ${counts.dialogs} dialogs, widths ${WIDTHS.join('/')}\n`);
     if (all.length) {

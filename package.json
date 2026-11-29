@@ -14,7 +14,8 @@
     "dev": "node --watch server.js",
     "test": "node --test --test-concurrency=1 --test-timeout=60000 \"test/**/*.test.js\"",
     "bench": "node bench/run.js",
-    "lint": "node scripts/lint.js"
+    "lint": "node scripts/lint.js",
+    "ui-smoke": "node scripts/ui-smoke.mjs"
   },
   "bin": {
     "dasiiproxy": "bin/dasiiproxy.js"
