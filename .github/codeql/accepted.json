@@ -2,6 +2,7 @@
     {
         "ruleId": "js/remote-property-injection",
         "file": "src/proxy/forward.js",
+        "message": "A header name depends on a",
         "max": 1,
         "reason": "A reverse proxy forwards the upstream's response header names. Names are checked against the RFC 9110 token pattern, __proto__/constructor/prototype are dropped, and they are kept in a Map and written as a raw [name, value] list, so no object property is ever written (test/forward.test.js). An allowlist of names would break applications that send their own headers."
     }

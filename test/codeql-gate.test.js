@@ -37,7 +37,7 @@ test('codeql gate: entries without max or reason are refused', () => {
 test('codeql gate: reads SARIF files and returns the exit code; the repo list is valid', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sarif-'));
     try {
-        const result = (rule, uri) => ({ ruleId: rule, message: { text: 't' }, locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 3 } } }] });
+        const result = (rule, uri) => ({ ruleId: rule, message: { text: 'A header name depends on a [user-provided value](1).' }, locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: 3 } } }] });
         fs.writeFileSync(path.join(dir, 'javascript.sarif'), JSON.stringify({ runs: [{ results: [result('js/remote-property-injection', 'src/proxy/forward.js')] }] }));
         assert.equal(readFindings(dir).length, 1);
         const log = console.log;
@@ -50,6 +50,45 @@ test('codeql gate: reads SARIF files and returns the exit code; the repo list is
             console.log = log;
         }
     } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('codeql gate: fails closed on missing or empty analysis output', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sarif-'));
+    try {
+        assert.throws(() => readFindings(dir), /no .sarif file/);
+        fs.writeFileSync(path.join(dir, 'renamed.json'), '{}');
+        assert.throws(() => readFindings(dir), /no .sarif file/);
+        fs.writeFileSync(path.join(dir, 'javascript.sarif'), '{}');
+        assert.throws(() => readFindings(dir), /no runs/);
+        fs.writeFileSync(path.join(dir, 'javascript.sarif'), JSON.stringify({ runs: [] }));
+        assert.throws(() => readFindings(dir), /no runs/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('codeql gate: a message filter keeps other flows of the rule out; stale entries are reported', () => {
+    const list = [{ ...ACCEPTED[0], message: 'A header name depends on' }];
+    const flow = (message) => ({ ruleId: 'js/remote-property-injection', file: 'src/proxy/forward.js', line: 1, message });
+    assert.equal(gate([flow('A header name depends on a user value.')], list).accepted.length, 1);
+    const other = gate([flow('A property name depends on a user value.')], list);
+    assert.deepEqual([other.accepted.length, other.rejected.length, other.stale.length], [0, 1, 1]);
+    assert.equal(gate([], ACCEPTED).stale.length, 1);
+    assert.throws(() => gate([], [{ ...ACCEPTED[0], file: '' }]));
+    assert.throws(() => gate([], [{ ...ACCEPTED[0], message: '' }]));
+});
+
+test('codeql gate: main fails when an accepted entry matches nothing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sarif-'));
+    const log = console.log;
+    console.log = () => {};
+    try {
+        fs.writeFileSync(path.join(dir, 'javascript.sarif'), JSON.stringify({ runs: [{ results: [] }] }));
+        assert.equal(main([dir]), 1);
+    } finally {
+        console.log = log;
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
