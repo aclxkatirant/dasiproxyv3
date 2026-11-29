@@ -117,3 +117,23 @@ test('domains page: adding a subdomain types only the prefix; catch-all goes thr
     assert.match(dialog, /host = `\$\{host\}\.\$\{parent\}`/);
     assert.match(dialog, /\/api\/v1\/routes\/upstreams', \{ domain: host, catchAll: catchAll\.checked \? true : null \}/);
 });
+
+// The audit log is paged in the browser: 5/10/15/25/50 rows per page, the
+// choice kept in localStorage (an unknown stored value falls back to 10).
+test('audit log paging: page window and rows-per-page choices', () => {
+    const vm = require('vm');
+    const fnSrc = js.match(/^ {4}function pageWindow\(total, page, size\) \{[\s\S]*?^ {4}\}$/m);
+    assert.ok(fnSrc, 'pageWindow not found');
+    const pageWindow = vm.runInNewContext(`(${fnSrc[0].trim()})`);
+    assert.deepEqual({ ...pageWindow(23, 1, 10) }, { page: 1, pages: 3, start: 0, end: 10 });
+    assert.deepEqual({ ...pageWindow(23, 3, 10) }, { page: 3, pages: 3, start: 20, end: 23 });
+    // Out of range pages are clamped (e.g. after a larger page size).
+    assert.deepEqual({ ...pageWindow(23, 9, 10) }, { page: 3, pages: 3, start: 20, end: 23 });
+    assert.deepEqual({ ...pageWindow(23, 0, 5) }, { page: 1, pages: 5, start: 0, end: 5 });
+    assert.deepEqual({ ...pageWindow(0, 1, 15) }, { page: 1, pages: 1, start: 0, end: 0 });
+    assert.match(js, /const AUDIT_PAGE_SIZES = \[5, 10, 15, 25, 50\];/);
+    assert.match(js, /return AUDIT_PAGE_SIZES\.includes\(n\) \? n : AUDIT_PAGE_SIZE_DEFAULT;/);
+    assert.match(js, /api\('GET', '\/api\/audit\?limit=500'\)/);
+    const dict = JSON.parse(fs.readFileSync(path.join(ROOT, 'locales', 'tr.json'), 'utf8'));
+    assert.equal(dict.ui.audit.rows.replace('{{n}}', 15), '15 satır');
+});

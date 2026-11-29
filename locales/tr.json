@@ -973,6 +973,8 @@
         "audit": {
             "subtitle": "Panelde kim, ne zaman, neyi değiştirdi.",
             "empty": "Henüz kayıt yok.",
+            "perPage": "Sayfa başına",
+            "rows": "{{n}} satır",
             "col": {
                 "time": "Zaman",
                 "event": "Olay",

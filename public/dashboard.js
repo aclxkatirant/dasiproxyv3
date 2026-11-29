@@ -2349,26 +2349,85 @@
     }
 
     // ------------------------------------------------------------- audit
+    // Rows per page the audit log offers; the choice is kept in this browser.
+    const AUDIT_PAGE_SIZES = [5, 10, 15, 25, 50];
+    const AUDIT_PAGE_SIZE_DEFAULT = 10;
+    // One page of `total` rows: page clamped to 1..pages, rows [start, end).
+    function pageWindow(total, page, size) {
+        const pages = Math.max(1, Math.ceil(total / size));
+        const p = Math.min(Math.max(1, Math.floor(page) || 1), pages);
+        return { page: p, pages, start: (p - 1) * size, end: Math.min(total, p * size) };
+    }
+    function auditPageSize() {
+        try {
+            const n = Number(localStorage.getItem('auditPageSize'));
+            return AUDIT_PAGE_SIZES.includes(n) ? n : AUDIT_PAGE_SIZE_DEFAULT;
+        } catch {
+            return AUDIT_PAGE_SIZE_DEFAULT;
+        }
+    }
     function renderAudit(root) {
         root.append(pageHead(t('ui.titles.audit'), t('ui.audit.subtitle')));
         const box = h('div', {}, [skeleton(6)]);
-        root.append(box);
-        api('GET', '/api/audit?limit=300').then(
-            (list) => {
-                clear(box);
-                if (!list.length) return box.append(emptyState(t('ui.audit.empty')));
-                const tbody = h('tbody');
-                for (const e of list) {
-                    tbody.append(
-                        h('tr', {}, [
-                            h('td', { text: when(Date.parse(e.time)) }),
-                            h('td', { text: tCode('events', e.event) }),
-                            h('td', { class: 'data', text: e.ip || '' }),
-                            h('td', { class: 'data', text: e.detail ? JSON.stringify(e.detail) : '' }),
-                        ])
-                    );
-                }
-                box.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['time', 'event', 'ip', 'detail'].map((k) => h('th', { text: t(`ui.audit.col.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+        const pager = h('div', { class: 'pager' });
+        root.append(box, pager);
+        let list = [];
+        let page = 1;
+        let size = auditPageSize();
+        const sizeSelect = select(
+            AUDIT_PAGE_SIZES.map((n) => [n, t('ui.audit.rows', { n })]),
+            size
+        );
+        sizeSelect.addEventListener('change', () => {
+            size = Number(sizeSelect.value);
+            try {
+                localStorage.setItem('auditPageSize', String(size));
+            } catch {
+                // storage blocked: the choice lasts for this page only
+            }
+            page = 1;
+            draw();
+        });
+        function draw() {
+            clear(box);
+            clear(pager);
+            if (!list.length) return box.append(emptyState(t('ui.audit.empty')));
+            const w = pageWindow(list.length, page, size);
+            page = w.page;
+            const tbody = h('tbody');
+            for (const e of list.slice(w.start, w.end)) {
+                tbody.append(
+                    h('tr', {}, [
+                        h('td', { text: when(Date.parse(e.time)) }),
+                        h('td', { text: tCode('events', e.event) }),
+                        h('td', { class: 'data data--nowrap', text: e.ip || '' }),
+                        h('td', { class: 'data', text: e.detail ? JSON.stringify(e.detail) : '' }),
+                    ])
+                );
+            }
+            box.append(h('div', { class: 'table-wrap' }, [h('table', { class: 'table' }, [h('thead', {}, [h('tr', {}, ['time', 'event', 'ip', 'detail'].map((k) => h('th', { text: t(`ui.audit.col.${k}`), attrs: { scope: 'col' } })))]), tbody])]));
+            const prev = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.prev'), attrs: { type: 'button', disabled: w.page <= 1 } });
+            const next = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.common.next'), attrs: { type: 'button', disabled: w.page >= w.pages } });
+            prev.addEventListener('click', () => {
+                page--;
+                draw();
+            });
+            next.addEventListener('click', () => {
+                page++;
+                draw();
+            });
+            pager.append(
+                prev,
+                h('span', { text: t('ui.common.pageOf', { page: w.page, total: w.pages, count: num(list.length) }) }),
+                next,
+                h('label', { class: 'pager__size' }, [h('span', { text: t('ui.audit.perPage') }), sizeSelect])
+            );
+        }
+        // The server keeps the latest 500 entries; they are paged here.
+        api('GET', '/api/audit?limit=500').then(
+            (entries) => {
+                list = entries;
+                draw();
             },
             (e) => clear(box).append(errorState(e))
         );

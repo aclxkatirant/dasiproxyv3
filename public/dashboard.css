@@ -208,6 +208,11 @@ textarea {
     letter-spacing: 0;
     font-variant-numeric: tabular-nums;
 }
+/* Short values (an IP in a table column) stay on one line. */
+.data--nowrap {
+    overflow-wrap: normal;
+    white-space: nowrap;
+}
 
 .figure {
     font: 510 12px/1.4 var(--font-sans);
@@ -1519,12 +1524,23 @@ textarea {
 
 .pager {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
     gap: 12px;
     margin-top: 16px;
     font-size: 13px;
     color: var(--muted);
+}
+/* Rows per page, next to the page buttons. */
+.pager__size {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.pager__size .select {
+    width: auto;
+    min-height: 32px;
 }
 
 /* ---------- Trace (decision explanation) ---------- */

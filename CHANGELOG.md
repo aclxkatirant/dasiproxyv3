@@ -4,6 +4,13 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Added
+
+- Denetim Günlüğü is paged: Önceki / Sonraki, the page and entry count, and
+  5, 10, 15, 25 or 50 rows per page (default 10, remembered in the
+  browser). The page holds the latest 500 entries the server keeps; IPs stay
+  on one line.
+
 ### Changed
 
 - Dashboard colours are back to the green 3.2 palette (near-black grounds,
