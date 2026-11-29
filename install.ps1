@@ -28,6 +28,15 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Windows PowerShell started from PowerShell 7 inherits PS 7's module path
+# and cannot autoload its own modules (Get-Acl, Compress-Archive). PS 7 can
+# live anywhere (Program Files, a Store package), so the path is rebuilt from
+# Windows PowerShell's own modules and the machine-wide setting.
+if ($PSVersionTable.PSEdition -eq 'Desktop') {
+    $machinePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    $env:PSModulePath = ((@("$PSHOME\Modules") + ($machinePath -split ';')) | Where-Object { $_ }) -join ';'
+}
+
 $Repo       = if ($env:DASIIPROXY_REPO) { $env:DASIIPROXY_REPO } else { 'https://github.com/mcnkc/dasiproxyv3.git' }
 $Ref        = if ($env:DASIIPROXY_REF) { $env:DASIIPROXY_REF } else { 'main' }
 $CodeDir    = Join-Path $env:ProgramFiles 'dasiiproxy'

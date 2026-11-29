@@ -9,6 +9,12 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// Windows PowerShell 5.1 started from PowerShell 7 (as on the CI runners)
+// inherits PS 7's PSModulePath and fails to autoload its own modules
+// (Get-Acl: CouldNotAutoloadMatchingModule). Without the variable it
+// rebuilds its default path.
+const winPsEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
+
 const file = path.join(__dirname, '..', 'install.ps1');
 const src = fs.readFileSync(file, 'utf8');
 // Code lines only: the header comments mention the old paths on purpose.
@@ -68,7 +74,7 @@ const adminOnlyFn = () => {
     return fn[0];
 };
 const runPs = (lines) => {
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lines.join('\n')], { encoding: 'utf8' });
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', lines.join('\n')], { encoding: 'utf8', env: winPsEnv() });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     return r.stdout.trim().split(/\r?\n/);
 };
@@ -167,7 +173,7 @@ test('Get-Pm2App finds the dasiiproxy entry in Windows PowerShell', { skip: proc
                     `if ($a) { '${k}=' + $a.pm2_env.pm_exec_path + '|' + $a.pm2_env.status } else { '${k}=none' }`,
             ),
         ].join('\n');
-        const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: winPsEnv() });
         assert.equal(r.status, 0, r.stdout + r.stderr);
         const out = r.stdout.trim().split(/\r?\n/);
         assert.deepEqual(out, [
@@ -181,8 +187,27 @@ test('Get-Pm2App finds the dasiiproxy entry in Windows PowerShell', { skip: proc
     }
 });
 
+// The CI failure this guards: PowerShell 7's PSModulePath in a Windows
+// PowerShell child made Get-Acl fail to autoload.
+const ps7Path = () => {
+    if (process.platform !== 'win32') return null;
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-Command', '$env:PSModulePath'], { encoding: 'utf8' });
+    return r.status === 0 ? r.stdout.trim() : null;
+};
+const inheritedPs7Path = ps7Path();
+test('install.ps1 loads its modules when Windows PowerShell inherits PS 7 paths', { skip: !inheritedPs7Path && 'needs Windows with pwsh' }, () => {
+    const fix = src.match(/^if \(\$PSVersionTable\.PSEdition -eq 'Desktop'\) \{[\s\S]*?^\}/m);
+    assert.ok(fix, 'PSModulePath fix not found');
+    // Exactly what a Windows PowerShell child of pwsh gets.
+    const env = { ...winPsEnv(), PSModulePath: inheritedPs7Path };
+    const ps = ["$ErrorActionPreference = 'Stop'", fix[0], "Get-Acl -LiteralPath $env:SystemRoot | Out-Null; Get-Command Compress-Archive | Out-Null; 'ok'"].join('\n');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim(), 'ok');
+});
+
 test('install.ps1 parses in Windows PowerShell',{ skip: process.platform !== 'win32' }, () => {
     const ps = `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${file.replace(/'/g, "''")}', [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.ToString() }; exit 1 }`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: winPsEnv() });
     assert.equal(r.status, 0, r.stdout + r.stderr);
 });

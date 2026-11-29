@@ -26,6 +26,9 @@ fixes contributed by [@efecrtgl](https://github.com/efecrtgl) (#13).
   the install. With other PM2 apps present, the dasiiproxy entry was also
   misread. The script now starts the daemon first and reads the list
   entry by entry.
+- Windows installer started with `powershell.exe` from PowerShell 7: the
+  inherited PS 7 module path made `Get-Acl` and `Compress-Archive` fail to
+  load. The script rebuilds Windows PowerShell's own module path.
 
 ### Security
 
