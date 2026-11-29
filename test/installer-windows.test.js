@@ -29,7 +29,9 @@ test('installer: ACLs by SID, data kept on uninstall, state migrated not overwri
     assert.doesNotMatch(cs, /\/grant[^"]*(Administrators|Yöneticiler|SYSTEM:)/, 'grants by account name break on localized Windows');
     const uninstall = cs.slice(cs.indexOf('static void Uninstall()'), cs.indexOf('static int Main('));
     assert.doesNotMatch(uninstall, /Directory\.Delete\(DataDir/);
-    assert.match(cs, /if \(File\.Exists\(src\) && !File\.Exists\(dst\)\) File\.Move\(src, dst\);/);
+    // Copied, not moved: a moved file keeps its owner and ACL.
+    assert.doesNotMatch(cs, /File\.Move\(/);
+    assert.match(cs, /File\.Copy\(src, dst\);\s*File\.Delete\(src\);/);
 });
 
 test('installer: the payload leaves out secrets, runtime state, tests and git', () => {
@@ -54,5 +56,77 @@ test('installer: build.ps1 compiles the exe with the project inside', { skip: !(
         }
     } finally {
         fs.rmSync(out, { recursive: true, force: true });
+    }
+});
+
+test('installer: elevated process never resolves a tool by bare name', () => {
+    // Every process starts by full path with System32 as working directory.
+    assert.match(cs, /WorkingDirectory = Sys/);
+    assert.doesNotMatch(cs, /(Run|Capture)\("(powershell|icacls|schtasks|cmd|where|winget)(\.exe)?"/);
+    assert.doesNotMatch(cs, /where\.exe/);
+    assert.match(cs, /New-ScheduledTaskAction -Execute '" \+ Path\.Combine\(Sys, "cmd\.exe"\)/);
+});
+
+test('installer: data and backup dirs are taken over and checked; old dir only when admin-only', () => {
+    assert.match(cs, /\/setowner \*S-1-5-32-544/);
+    assert.match(cs, /static void PrepareData\(bool oldTrusted\)\s*\{[\s\S]*?SecureDir\(DataDir\);/);
+    assert.match(cs, /SecureDir\(BackupDir\);/);
+    assert.match(cs, /bool oldTrusted = AdminOnly\(OldCodeDir, me\);/);
+    assert.match(cs, /if \(dir == OldCodeDir && !AdminOnly\(src, me\)\)/);
+    // The SYSTEM service must not run a node.exe from a user-writable folder.
+    assert.match(cs, /if \(!AdminOnly\(node, null\) \|\| !AdminOnly\(Path\.GetDirectoryName\(node\), null\)\)/);
+    // Not over an install.ps1 checkout; a cancel is exit code 2.
+    assert.match(cs, /Directory\.Exists\(Path\.Combine\(CodeDir, "\.git"\)\)/);
+    assert.match(cs, /return done \? 0 : 2;/);
+});
+
+// AdminOnly compiled on its own (PowerShell's Add-Type, C# 5) and run on real
+// folders: no elevation needed, the test owns what it creates.
+test('installer: AdminOnly rejects writable folders, writable files and junctions', { skip: process.platform !== 'win32' && 'needs Windows', timeout: 60000 }, () => {
+    const pick = (re) => {
+        const m = cs.match(re);
+        assert.ok(m, String(re));
+        return m[0];
+    };
+    const src = [
+        'using System; using System.Collections.Generic; using System.IO; using System.Security.AccessControl; using System.Security.Principal;',
+        'public static class AclCheck {',
+        pick(/ {4}static readonly string\[\] AdminSids = [^\n]+\n/),
+        pick(/ {4}const FileSystemRights WriteRights = [\s\S]*?;\n/),
+        pick(/ {4}const int GenericWriteOrAll = [^\n]+\n/),
+        pick(/ {4}static bool AdminOnly\(string path, string extraSid\)\n {4}\{[\s\S]*?\n {4}\}\n/).replace('static bool AdminOnly', 'public static bool AdminOnly'),
+        '}',
+    ].join('\n');
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'inst-acl-'));
+    try {
+        fs.writeFileSync(path.join(base, 'AclCheck.cs'), src);
+        const ps = [
+            "$ErrorActionPreference = 'Stop'",
+            `Add-Type -TypeDefinition ([IO.File]::ReadAllText('${path.join(base, 'AclCheck.cs')}'))`,
+            `$base = '${base}'`,
+            '$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+            "$d = Join-Path $base 'old'; New-Item -ItemType Directory $d | Out-Null",
+            "icacls $d /inheritance:r /grant:r \"*${me}:(OI)(CI)F\" '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null",
+            "$f = Join-Path $d 'secrets.json'; Set-Content $f '{}'",
+            "'dir=' + [AclCheck]::AdminOnly($d, $me)",
+            "'file=' + [AclCheck]::AdminOnly($f, $me)",
+            "'notme=' + [AclCheck]::AdminOnly($d, $null)",
+            "$w = Join-Path $d 'config.json'; Set-Content $w '{}'; icacls $w /grant '*S-1-1-0:(W)' | Out-Null",
+            "'worldfile=' + [AclCheck]::AdminOnly($w, $me)",
+            "$m = Join-Path $base 'modify'; New-Item -ItemType Directory $m | Out-Null; icacls $m /grant '*S-1-5-11:(OI)(CI)M' | Out-Null",
+            "'authdir=' + [AclCheck]::AdminOnly($m, $me)",
+            "$j = Join-Path $base 'junction'; New-Item -ItemType Junction -Path $j -Target $d | Out-Null",
+            "'junction=' + [AclCheck]::AdminOnly($j, $me)",
+            "'missing=' + [AclCheck]::AdminOnly((Join-Path $base 'nope'), $me)",
+            "'system32=' + [AclCheck]::AdminOnly((Join-Path $env:SystemRoot 'System32'), $null)",
+            // The official Node.js MSI layout must pass, or every normal install is refused.
+            "$n = Join-Path $env:ProgramFiles 'nodejs'; 'nodejs=' + ((-not (Test-Path (Join-Path $n 'node.exe'))) -or ([AclCheck]::AdminOnly($n, $null) -and [AclCheck]::AdminOnly((Join-Path $n 'node.exe'), $null)))",
+        ].join('\n');
+        const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env });
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['dir=True', 'file=True', 'notme=False', 'worldfile=False', 'authdir=False', 'junction=False', 'missing=False', 'system32=True', 'nodejs=True']);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
     }
 });

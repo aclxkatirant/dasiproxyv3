@@ -4,6 +4,8 @@
 //   dasiiproxy-setup.exe              install or update
 //   dasiiproxy-setup.exe /uninstall   remove code + service (data is kept)
 //   dasiiproxy-setup.exe /extract DIR only unpack the payload (testing)
+//   /yes (or DASIIPROXY_YES=1)        answer the questions with yes
+// Exit codes: 0 done, 1 error, 2 cancelled.
 //
 // Layout: code in C:\Program Files\dasiiproxy (its inherited ACLs already let
 // only Administrators/SYSTEM write and Users read, so no icacls is needed),
@@ -11,12 +13,27 @@
 // service is a SYSTEM scheduled task started at boot that restarts node.
 // ACL grants use SIDs, never names: names fail on localized Windows and on
 // domain accounts ("No mapping between account names and security IDs").
+//
+// The installer runs elevated and the service as SYSTEM, so:
+// - System tools are started by full path from System32, with System32 as
+//   the working directory: a bare name would also be looked up next to the
+//   exe (usually Downloads) and in the current directory.
+// - node.exe must sit in a folder only administrators can write.
+// - The data and backup dirs are taken over (owner Administrators, ACL
+//   reset to Administrators + SYSTEM only): any user may create a folder in
+//   ProgramData first and would otherwise keep control of it, and the data
+//   dir holds the secrets and the plugins the SYSTEM service loads.
+// - State from an old C:\dasiiproxy is only taken when no one but
+//   administrators can write that folder and each file (any user may create
+//   C:\dasiiproxy), and it is copied, so it gets the data dir's ACL.
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Reflection;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -34,6 +51,17 @@ class Installer
     static readonly string BackupDir = Path.Combine(ProgramData, "dasiiproxy-backups");
     static readonly string[] LegacyState = { "config.json", "secrets.json", "vhosts.json", "blacklist.json", "dpsessions.json", "visit_stats.json", "priority_sites.json" };
 
+    static readonly string Sys = Environment.SystemDirectory;
+    static readonly string PowerShellExe = Path.Combine(Sys, @"WindowsPowerShell\v1.0\powershell.exe");
+    // Administrators, SYSTEM, TrustedInstaller.
+    static readonly string[] AdminSids = { "S-1-5-32-544", "S-1-5-18", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" };
+    const FileSystemRights WriteRights = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes |
+        FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.WriteAttributes | FileSystemRights.Delete |
+        FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+    const int GenericWriteOrAll = 0x40000000 | 0x10000000;
+
+    static bool AssumeYes;
+
     class InstallError : Exception { public InstallError(string m) : base(m) { } }
 
     static void Step(string s) { Console.ForegroundColor = ConsoleColor.Cyan; Console.WriteLine("\n> " + s); Console.ResetColor(); }
@@ -42,51 +70,113 @@ class Installer
 
     static void Pause()
     {
-        if (Console.IsInputRedirected) return;
+        if (AssumeYes || Console.IsInputRedirected) return;
         Console.WriteLine("\nKapatmak icin bir tusa basin...");
         Console.ReadKey(true);
     }
 
     static bool Confirm(string q)
     {
+        if (AssumeYes) { Console.WriteLine(q + " (e/H): e"); return true; }
         Console.Write(q + " (e/H): ");
         string a = (Console.ReadLine() ?? "").Trim().ToLowerInvariant();
         return a == "e" || a == "evet" || a == "y" || a == "yes";
     }
 
+    static ProcessStartInfo Start(string file, string args)
+    {
+        // A full path is never searched for, and System32 as the working
+        // directory keeps the current directory out of any later lookup.
+        return new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = Sys };
+    }
+
     // Runs a process sharing this console; returns its exit code.
     static int Run(string file, string args, string dataDirEnv = null)
     {
-        var psi = new ProcessStartInfo(file, args) { UseShellExecute = false };
+        var psi = Start(file, args);
         if (dataDirEnv != null) psi.EnvironmentVariables["DASIIPROXY_DATA_DIR"] = dataDirEnv;
         using (var p = Process.Start(psi)) { p.WaitForExit(); return p.ExitCode; }
     }
 
     static string Capture(string file, string args)
     {
-        var psi = new ProcessStartInfo(file, args) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+        var psi = Start(file, args);
+        psi.RedirectStandardOutput = true;
+        psi.RedirectStandardError = true;
+        psi.CreateNoWindow = true;
         using (var p = Process.Start(psi)) { string o = p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd(); p.WaitForExit(); return p.ExitCode == 0 ? o.Trim() : null; }
     }
 
     static int PowerShell(string script)
     {
         string enc = Convert.ToBase64String(Encoding.Unicode.GetBytes("$ErrorActionPreference='Stop'; " + script));
-        return Run("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + enc);
+        return Run(PowerShellExe, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + enc);
+    }
+
+    static int Icacls(string args) { return Run(Path.Combine(Sys, "icacls.exe"), args); }
+
+    // ---- ACLs ------------------------------------------------------------
+
+    // True when $path is not a reparse point, is owned by Administrators,
+    // SYSTEM, TrustedInstaller or extraSid, and nobody else may write,
+    // delete or re-permission it (inherit-only entries do not apply to the
+    // object itself). The same check as Test-AdminOnly in install.ps1.
+    static bool AdminOnly(string path, string extraSid)
+    {
+        bool dir = Directory.Exists(path);
+        if (!dir && !File.Exists(path)) return false;
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+        var trusted = new List<string>(AdminSids);
+        if (extraSid != null) trusted.Add(extraSid);
+        FileSystemSecurity sec = dir ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
+        var owner = sec.GetOwner(typeof(SecurityIdentifier));
+        if (owner == null || !trusted.Contains(owner.Value)) return false;
+        foreach (FileSystemAccessRule r in sec.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (r.AccessControlType != AccessControlType.Allow) continue;
+            if ((r.PropagationFlags & PropagationFlags.InheritOnly) != 0) continue;
+            int bits = (int)r.FileSystemRights;
+            bool writes = (bits & (int)WriteRights) != 0 || (bits & GenericWriteOrAll) != 0;
+            if (writes && !trusted.Contains(r.IdentityReference.Value)) return false;
+        }
+        return true;
+    }
+
+    // Creates dir or takes it over: owner Administrators, explicit entries
+    // removed, then only Administrators and SYSTEM (inherited by everything
+    // inside). Fails closed when the result is not admin-only.
+    static void SecureDir(string dir)
+    {
+        if (Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+            throw new InstallError(dir + " bir baglanti (junction/symlink); kurulum durduruldu. Klasoru silip tekrar deneyin.");
+        Directory.CreateDirectory(dir);
+        string q = "\"" + dir + "\"";
+        Icacls(q + " /setowner *S-1-5-32-544 /T /C /Q");
+        Icacls(q + " /reset /C /Q");
+        Icacls(q + " /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F /C /Q");
+        // Everything inside inherits the dir's entries. Never /inheritance:r
+        // with /T: it strips the inherited entries of every file and an
+        // (OI)(CI) grant does not apply to a file, which leaves files with an
+        // empty ACL (the service could no longer read its own config).
+        Icacls("\"" + Path.Combine(dir, "*") + "\" /reset /T /C /Q");
+        if (!AdminOnly(dir, null))
+            throw new InstallError(dir + " yalnizca yoneticilerin yazabildigi hale getirilemedi; kurulum durduruldu.");
     }
 
     // ---- Node.js -------------------------------------------------------
 
+    // node.exe runs as SYSTEM, so only a copy in a folder that only
+    // administrators can write is used (the Program Files install of the
+    // official MSI or winget). A node found on PATH (nvm, volta) may sit in a
+    // user-writable folder and is not taken.
     static string FindNode()
     {
-        string[] candidates = {
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"),
-            @"C:\Program Files\nodejs\node.exe",
-        };
-        foreach (var c in candidates) if (File.Exists(c)) return c;
-        string where = null;
-        try { where = Capture("where.exe", "node"); } catch { }
-        if (!string.IsNullOrEmpty(where)) return where.Split('\n')[0].Trim();
-        return null;
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string node = Path.Combine(pf, "nodejs", "node.exe");
+        if (!File.Exists(node)) return null;
+        if (!AdminOnly(node, null) || !AdminOnly(Path.GetDirectoryName(node), null))
+            throw new InstallError(node + " yalnizca yoneticilerin yazabildigi bir klasorde degil; servis SYSTEM olarak calisacagi icin kullanilmadi.");
+        return node;
     }
 
     static int NodeMajor(string node)
@@ -101,10 +191,11 @@ class Installer
     {
         string node = FindNode();
         if (node != null && NodeMajor(node) >= MinNode) return node;
-        Warn(node == null ? "Node.js bulunamadi." : "Node.js surumu eski (en az v" + MinNode + " gerekli).");
-        if (!Confirm("Node.js LTS winget ile kurulsun mu?"))
+        Warn(node == null ? "Node.js bulunamadi (Program Files\\nodejs)." : "Node.js surumu eski (en az v" + MinNode + " gerekli).");
+        string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\winget.exe");
+        if (!File.Exists(winget) || !Confirm("Node.js LTS winget ile kurulsun mu?"))
             throw new InstallError("Node.js " + MinNode + "+ gerekli. https://nodejs.org adresinden kurup tekrar deneyin.");
-        int code = Run("winget.exe", "install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements");
+        int code = Run(winget, "install --id OpenJS.NodeJS.LTS -e --silent --scope machine --accept-package-agreements --accept-source-agreements");
         node = FindNode();
         if (node == null || NodeMajor(node) < MinNode)
             throw new InstallError("Node.js kurulamadi (winget cikis kodu " + code + "). https://nodejs.org adresinden elle kurun.");
@@ -139,10 +230,11 @@ class Installer
     static void BackupData()
     {
         if (!Directory.Exists(DataDir) || Directory.GetFileSystemEntries(DataDir).Length == 0) return;
-        Directory.CreateDirectory(BackupDir);
-        string zip = Path.Combine(BackupDir, "data-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip");
         try
         {
+            // The backup holds secrets.json: same ACL as the data dir.
+            SecureDir(BackupDir);
+            string zip = Path.Combine(BackupDir, "data-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip");
             using (var fs = File.Create(zip))
             using (var a = new ZipArchive(fs, ZipArchiveMode.Create))
             {
@@ -164,20 +256,25 @@ class Installer
         catch (Exception e) { Warn("Yedek alinamadi: " + e.Message); }
     }
 
-    static void PrepareData()
+    static void PrepareData(bool oldTrusted)
     {
+        // Only Administrators and SYSTEM (the service) may read or change the
+        // data dir: it holds secrets and plugins the SYSTEM service loads.
+        SecureDir(DataDir);
         Directory.CreateDirectory(Path.Combine(DataDir, "logs"));
-        // Only Administrators, SYSTEM and the installing user may read the
-        // data dir. The user is granted by SID (see header).
         string me = WindowsIdentity.GetCurrent().User.Value;
-        int acl = Run("icacls.exe", "\"" + DataDir + "\" /inheritance:r /grant:r *S-1-5-32-544:(OI)(CI)F *S-1-5-18:(OI)(CI)F *" + me + ":(OI)(CI)F /T /C /Q");
-        if (acl != 0) Warn("Veri dizini izinleri tam ayarlanamadi (icacls " + acl + "); kurulum devam ediyor.");
-        // v2 kept state next to the code; older v3 used C:\dasiiproxy.
-        foreach (var dir in new[] { CodeDir, OldCodeDir })
+        // v2 kept state next to the code; older v3 used C:\dasiiproxy. Files
+        // are copied (they take the data dir's ACL), then removed.
+        var dirs = new List<string> { CodeDir };
+        if (oldTrusted) dirs.Add(OldCodeDir);
+        foreach (var dir in dirs)
             foreach (var f in LegacyState)
             {
                 string src = Path.Combine(dir, f), dst = Path.Combine(DataDir, f);
-                if (File.Exists(src) && !File.Exists(dst)) File.Move(src, dst);
+                if (!File.Exists(src) || File.Exists(dst)) continue;
+                if (dir == OldCodeDir && !AdminOnly(src, me)) { Warn(src + " baska kullanicilarca degistirilebiliyor; tasinmadi."); continue; }
+                File.Copy(src, dst);
+                File.Delete(src);
             }
         string cfg = Path.Combine(DataDir, "config.json");
         if (!File.Exists(cfg)) File.Copy(Path.Combine(CodeDir, "config.example.json"), cfg);
@@ -204,7 +301,7 @@ class Installer
 
     static void StopService()
     {
-        try { Capture("schtasks.exe", "/End /TN " + TaskName); } catch { }
+        try { Capture(Path.Combine(Sys, "schtasks.exe"), "/End /TN " + TaskName); } catch { }
         // The task ends cmd.exe; make sure the node child is gone too (also
         // a PM2-run node from an old C:\dasiiproxy install).
         PowerShell("Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -like '*" + CodeDir + "\\server.js*' -or $_.CommandLine -like '*" + OldCodeDir + "\\server.js*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }");
@@ -222,7 +319,7 @@ class Installer
             "\"" + node + "\" \"" + Path.Combine(CodeDir, "server.js") + "\" >> \"" + Path.Combine(DataDir, "logs", "service.log") + "\" 2>&1\r\n",
             new UTF8Encoding(false));
         string ps =
-            "$a = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c \"\"" + runner + "\"\"';" +
+            "$a = New-ScheduledTaskAction -Execute '" + Path.Combine(Sys, "cmd.exe") + "' -Argument '/c \"\"" + runner + "\"\"';" +
             "$t = New-ScheduledTaskTrigger -AtStartup;" +
             "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest;" +
             "$s = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable;" +
@@ -234,10 +331,10 @@ class Installer
     // An install.ps1 setup ran from C:\dasiiproxy under PM2; drop that PM2
     // entry so it does not start a second copy at boot. The old code dir is
     // left in place for the user to delete (it may hold their own files).
-    static void RetireOldInstall()
+    static void RetireOldInstall(bool oldTrusted)
     {
-        if (!File.Exists(Path.Combine(OldCodeDir, "server.js"))) return;
-        try { Capture("cmd.exe", "/c pm2 delete dasiiproxy && pm2 save"); } catch { }
+        if (!oldTrusted || !File.Exists(Path.Combine(OldCodeDir, "server.js"))) return;
+        try { Capture(Path.Combine(Sys, "cmd.exe"), "/c pm2 delete dasiiproxy && pm2 save"); } catch { }
         Warn("Eski kurulum (" + OldCodeDir + ") devre disi birakildi; isterseniz silebilirsiniz.");
     }
 
@@ -260,13 +357,22 @@ class Installer
 
     // ---- Commands ------------------------------------------------------
 
-    static void Install()
+    // Returns false when the user cancelled.
+    static bool Install()
     {
-        bool update = File.Exists(Path.Combine(CodeDir, "server.js")) || File.Exists(Path.Combine(OldCodeDir, "server.js"));
+        // install.ps1 (git + PM2) now also installs into Program Files; the
+        // exe must not unpack over that checkout and start a second copy.
+        if (Directory.Exists(Path.Combine(CodeDir, ".git")))
+            throw new InstallError(CodeDir + " install.ps1 (git + PM2) ile kurulmus. Guncellemek icin install.ps1 kullanin; exe'ye gecmek icin once 'pm2 delete dasiiproxy' calistirip bu klasoru silin (veriler " + DataDir + " altinda kalir).");
+        string me = WindowsIdentity.GetCurrent().User.Value;
+        bool oldTrusted = AdminOnly(OldCodeDir, me);
+        if (Directory.Exists(OldCodeDir) && !oldTrusted)
+            Warn("Uyari: " + OldCodeDir + " yalnizca yoneticilerin yazabildigi bir klasor degil; icindeki dosyalar tasinmayacak.");
+        bool update = File.Exists(Path.Combine(CodeDir, "server.js")) || (oldTrusted && File.Exists(Path.Combine(OldCodeDir, "server.js")));
         Console.WriteLine("  kip:         " + (update ? "guncelleme" : "yeni kurulum"));
         Console.WriteLine("  kod dizini:  " + CodeDir);
         Console.WriteLine("  veri dizini: " + DataDir + " (korunur, silinmez)");
-        if (!Confirm("\nDevam edilsin mi?")) { Console.WriteLine("Iptal edildi."); return; }
+        if (!Confirm("\nDevam edilsin mi?")) { Console.WriteLine("Iptal edildi."); return false; }
 
         Step("Node.js kontrol ediliyor");
         string node = EnsureNode();
@@ -285,7 +391,7 @@ class Installer
         Extract(CodeDir);
 
         Step("Veri dizini hazirlaniyor");
-        PrepareData();
+        PrepareData(oldTrusted);
 
         if (!PasswordSet())
         {
@@ -298,7 +404,7 @@ class Installer
 
         Step("Servis kuruluyor (Windows gorevi, acilista otomatik baslar)");
         InstallService(node);
-        RetireOldInstall();
+        RetireOldInstall(oldTrusted);
 
         int port = DashboardPort();
         Step("Servis baslatiliyor");
@@ -311,18 +417,20 @@ class Installer
         Console.WriteLine("Guvenlik: 80/443 portlarini yalnizca Cloudflare IP araliklarina acin (docs/security.md).");
         Console.WriteLine("Kaldirmak icin: dasiiproxy-setup.exe /uninstall");
         try { Process.Start(url); } catch { }
+        return true;
     }
 
-    static void Uninstall()
+    static bool Uninstall()
     {
         Console.WriteLine("Kod (" + CodeDir + ") ve servis kaldirilacak. Veriler (" + DataDir + ") korunur.");
-        if (!Confirm("Devam edilsin mi?")) { Console.WriteLine("Iptal edildi."); return; }
+        if (!Confirm("Devam edilsin mi?")) { Console.WriteLine("Iptal edildi."); return false; }
         Step("Servis durduruluyor");
         StopService();
         PowerShell("Unregister-ScheduledTask -TaskName '" + TaskName + "' -Confirm:$false -ErrorAction SilentlyContinue");
         Step("Dosyalar siliniyor");
         if (Directory.Exists(CodeDir)) Directory.Delete(CodeDir, true);
         Ok("Kaldirildi. Verileri de silmek isterseniz: " + DataDir);
+        return true;
     }
 
     static int Main(string[] args)
@@ -332,13 +440,19 @@ class Installer
         Console.ForegroundColor = ConsoleColor.Cyan;
         Console.WriteLine("--- dasiiproxy kurulumu ---");
         Console.ResetColor();
+        var rest = new List<string>();
+        foreach (var a in args)
+        {
+            if (a == "/yes" || a == "/evet") AssumeYes = true;
+            else rest.Add(a);
+        }
+        if (Environment.GetEnvironmentVariable("DASIIPROXY_YES") == "1") AssumeYes = true;
         try
         {
-            if (args.Length >= 2 && args[0] == "/extract") { Extract(args[1]); return 0; }
-            if (args.Length >= 1 && (args[0] == "/uninstall" || args[0] == "/kaldir")) Uninstall();
-            else Install();
+            if (rest.Count >= 2 && rest[0] == "/extract") { Extract(rest[1]); return 0; }
+            bool done = rest.Count >= 1 && (rest[0] == "/uninstall" || rest[0] == "/kaldir") ? Uninstall() : Install();
             Pause();
-            return 0;
+            return done ? 0 : 2;
         }
         catch (Exception e)
         {

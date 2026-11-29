@@ -25,8 +25,19 @@ if (Test-Path $zipPath) { Remove-Item $zipPath }
 $fs = [IO.File]::Create($zipPath)
 $zip = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create)
 $count = 0
+# In a git checkout only tracked files are packed, so ignored local files
+# (.env, editor and tool folders) never end up in the exe; the skip lists
+# below still apply. Outside git every file is considered.
+$files = $null
+if ((Test-Path (Join-Path $Project '.git')) -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $tracked = @(git -C $Project -c core.quotePath=false ls-files)
+    if ($LASTEXITCODE -eq 0 -and $tracked.Count -gt 0) {
+        $files = $tracked | ForEach-Object { Get-Item -LiteralPath (Join-Path $Project $_) -Force -ErrorAction SilentlyContinue } | Where-Object { $_ -and -not $_.PSIsContainer }
+    }
+}
+if (-not $files) { $files = Get-ChildItem $Project -Recurse -File -Force }
 try {
-    Get-ChildItem $Project -Recurse -File -Force | ForEach-Object {
+    $files | ForEach-Object {
         $rel = $_.FullName.Substring($Project.Length).TrimStart('\')
         $top = $rel.Split('\')[0]
         if ($skipDirs -contains $top) { return }
