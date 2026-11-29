@@ -49,10 +49,15 @@ jobs:
       - name: install.sh in a clean ubuntu:24.04 container (install, then update)
         run: bash scripts/test-install.sh
 
-  # The dashboard in headless Chrome (preinstalled on ubuntu-latest): console
-  # and CSP errors, focus, and the layout table (docs/ui-layout.md). Optional:
-  # it does not block a merge, and the script skips when no browser is found.
+  # The dashboard in headless Chrome (DevTools protocol) and Firefox (WebDriver
+  # BiDi), both preinstalled on ubuntu-latest: console and CSP errors, focus,
+  # and the layout table (docs/ui-layout.md). Optional: it does not block a
+  # merge, and the script skips when the browser is not found.
   ui-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 40
@@ -61,4 +66,4 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npm run ui-smoke
+      - run: npm run ui-smoke -- --browser ${{ matrix.browser }}

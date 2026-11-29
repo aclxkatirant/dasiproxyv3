@@ -122,9 +122,17 @@ stays right when the row wraps on phones).
 
 ## Checking
 
-`npm run ui-smoke` (or `node scripts/ui-smoke.mjs`) needs a Chromium-based
-browser (Edge or Chrome; `BROWSER=<path>` to pick one) and skips with a
-message without one. Per page and width it asserts:
+`npm run ui-smoke` (or `node scripts/ui-smoke.mjs`) runs in a Chromium-based
+browser (Edge, Chrome or Chromium, through the DevTools protocol) by default.
+`--browser firefox` (`npm run ui-smoke -- --browser firefox`) runs the same
+checks in Firefox through WebDriver BiDi; it uses a throwaway profile in
+which `*.test` resolves to 127.0.0.1. `BROWSER=<path>` picks the executable
+(a file name containing `firefox` selects Firefox). Without the requested
+browser the script prints a message and exits 0 (skipped). CSP violations
+are caught in both browsers by a `securitypolicyviolation` listener injected
+before page scripts; if a check cannot run in Firefox, the script says so
+instead of skipping it silently. CI runs both browsers in the optional
+`ui-smoke` job. Per page and width it asserts:
 
 1. no horizontal scrollbar;
 2. from 1280px, the content and every top-level block end at the panel's
