@@ -1,12 +1,13 @@
 # STATUS
 
 3.3.0 on `main`: PR #14 (efecrtgl, v3.3.0) merged with review fixes, plus
-the Cloudflare security fixes made after v3.2.2. Not tagged yet.
+the Cloudflare security fixes made after v3.2.2. Released as v3.3.0.
 Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 ## Done
 
 - 3.2.2 (tagged): Windows installer fixes from PR #13.
+- 3.3.0 (tagged): CI and CodeQL green on main (3532079); README pins v3.3.0.
 - Cloudflare review: client IP headers to upstreams (forward.js), Cloudflare
   target settings admin-only for API tokens (tokens.js).
 - PR #14: catch-all domains, ?scope=workspace metrics, Ice Terminal UI,
@@ -28,8 +29,6 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 ## Next
 
-- Tag v3.3.0 and publish the release once CI and CodeQL are green on main
-  (README still pins `DASIIPROXY_REF=v3.2.2`; bump it with the tag).
 - Run on a real Windows Server: install.ps1 (fresh, update from 3.2.2 with
   broken file ACLs, migration from C:\dasiiproxy, domain account) and the
   exe (fresh, update, /uninstall, next to a PM2 install). CI only builds and
