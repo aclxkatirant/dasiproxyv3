@@ -23,7 +23,9 @@ const ascode = require('../config/ascode');
 const { HttpError, readBody } = require('./http');
 
 // Route options that decide where traffic goes: the platform owner's.
-const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'priority', 'maxConcurrent'];
+// catchAll decides which host names reach the route, so it is the
+// platform owner's like the target (v3.3).
+const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'priority', 'maxConcurrent', 'catchAll'];
 // Route options a workspace editor may change.
 const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'frameOptions', 'timeoutMs', 'wsIdleMs', 'maxBodyBytes', 'honeypot', 'microcache', 'compress', 'maintenance'];
 
@@ -370,6 +372,8 @@ function createHandlers(b, shared) {
             // Where traffic goes is the platform owner's decision; members
             // may only change what is inside the route (cache, compression).
             if (!canEditUpstreams && UPSTREAM_KEYS.some((k) => body[k] !== undefined)) throw new HttpError(403, 'vhost.upstreams.forbidden', t('errors.upstreamsForbidden'));
+            // A catch-all needs a domain under a TLD (never "localhost" or "com").
+            if (body.catchAll === true && !String(body.domain).includes('.')) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
             const options = { ...current.options };
             for (const k of [...UPSTREAM_KEYS, 'microcache', 'compress']) {
                 // null removes a key; that is how a switch returns to its default.

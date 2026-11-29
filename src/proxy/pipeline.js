@@ -24,13 +24,22 @@
 // one workspace (a runtime, or null for the default workspace): hosts of
 // other workspaces then look unknown.
 
-const { normalizeHost } = require('../config/vhosts');
+const { normalizeHost, catchAllParent } = require('../config/vhosts');
 const { DEFAULT_METHODS, DEFAULT_HONEYPOTS } = require('../rules/builtin');
 
 const reject = (status, reason, extra = {}) => ({ action: 'reject', status, reason, ...extra });
 
 function createPipeline(deps) {
-    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample, scorePolicy, workspaces, globalLimiter } = deps;
+    const { ipResolver, lists, vhosts, rateLimiter, getConfig, dashboardPort, onBlock, rules, recordSample, scorePolicy, workspaces, globalLimiter, reservedHost } = deps;
+
+    // The route key serving a host: the host, or a catch-all parent domain
+    // (v3.3). A host that is a status page or another reserved name is never
+    // taken by a catch-all.
+    function matchHost(host) {
+        const key = workspaces && workspaces.matchHost ? workspaces.matchHost(host) : vhosts.get(host) ? host : catchAllParent(host, (h) => vhosts.get(h));
+        if (!key || key === host) return host;
+        return reservedHost && reservedHost(host) ? host : key;
+    }
 
     function evaluate(req, opts = {}) {
         const dryRun = Boolean(opts.dryRun);
@@ -73,10 +82,13 @@ function createPipeline(deps) {
             return done(reject(403, 'host.invalid'));
         }
         step('host', 'pass', ctx.host);
+        // ctx.host stays the visitor's host (logs, Host header upstream);
+        // ctx.matchHost names the route serving it.
+        ctx.matchHost = matchHost(ctx.host);
 
         // The workspace that owns the host: one Map lookup. undefined for the
         // default workspace and for unknown hosts.
-        const ws = workspaces ? workspaces.byHost(ctx.host) : undefined;
+        const ws = workspaces ? workspaces.byHost(ctx.matchHost) : undefined;
         if (opts.workspace !== undefined && (ws || null) !== opts.workspace) {
             step('route', 'match');
             return done(reject(404, 'host.unknown'));
@@ -116,7 +128,7 @@ function createPipeline(deps) {
             return done(reject(429, 'rateLimit'));
         } else step('rateLimit', 'pass');
 
-        ctx.route = ws ? ws.vhosts.get(ctx.host) : vhosts.get(ctx.host);
+        ctx.route = ws ? ws.vhosts.get(ctx.matchHost) : vhosts.get(ctx.matchHost);
         const routeIsDashboard = ctx.route && ctx.route.port === dashboardPort();
         if (config.maintenanceMode && !whitelisted && !routeIsDashboard) {
             step('maintenance', 'match', 'global');
