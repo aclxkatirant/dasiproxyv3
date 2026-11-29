@@ -4,6 +4,18 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- Windows installer (`install.ps1`) on Windows Server: the code now lives in
+  `C:\Program Files\dasiiproxy` and keeps the inherited Program Files ACLs
+  (rewriting ACLs on a new `C:\dasiiproxy` failed with "Access is denied" on
+  hardened servers); the data dir ACL grants the installing user by SID
+  instead of `%USERNAME%`, which failed for domain accounts and localized
+  Windows; git runs with `safe.directory` so updates no longer stop with
+  "detected dubious ownership"; a non-elevated run stops with a clear
+  message. An existing `C:\dasiiproxy` install is migrated (state moved to
+  the data dir, PM2 entry replaced).
+
 ## [3.2.1] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Report: [docs/v3.2.1-report.md](docs/v3.2.1-report.md).
