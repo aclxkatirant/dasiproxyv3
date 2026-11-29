@@ -92,3 +92,9 @@ test('codeql gate: main fails when an accepted entry matches nothing', () => {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test('CODEOWNERS covers the CI workflows and the CodeQL gate', () => {
+    const owners = fs.readFileSync(path.join(__dirname, '..', '.github', 'CODEOWNERS'), 'utf8');
+    const lines = owners.split('\n').filter((l) => l.trim() && !l.startsWith('#'));
+    for (const p of ['/.github/', '/scripts/codeql-gate.js']) assert.ok(lines.some((l) => l.split(/\s+/)[0] === p && /\s@\w/.test(l)), p);
+});

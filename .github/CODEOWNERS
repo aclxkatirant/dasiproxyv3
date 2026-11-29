@@ -1,0 +1,6 @@
+# Changes to CI, the CodeQL gate and its reviewed-findings list need the
+# repository owner's review: a pull request could otherwise turn the gate
+# green for itself. Enforced when branch protection requires code owner
+# review on main.
+/.github/                 @mcnkc
+/scripts/codeql-gate.js   @mcnkc
