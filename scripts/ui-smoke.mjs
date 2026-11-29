@@ -3,7 +3,10 @@
 // talks to Chromium through the DevTools protocol and to Firefox through
 // WebDriver BiDi, both over Node's built-in WebSocket.
 //
-//   node scripts/ui-smoke.mjs [--browser chromium|firefox] [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only]
+//   node scripts/ui-smoke.mjs [--browser chromium|firefox] [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only] [--volume]
+//
+// --volume seeds production-sized data on top: 40 domains with 3 subdomains
+// each (160 routes) and 120 rules, so long lists are checked as well.
 //
 // It starts a throwaway dasiiproxy on random ports with seeded data (routes,
 // rules, bans, tokens, a status page; several values are XSS probe strings),
@@ -41,6 +44,7 @@ const SHOTS = argOf('--shots');
 const WIDTHS = (argOf('--widths') || '360,768,1280,1440,1920,2560').split(',').map(Number);
 // --layout-only: skip pressing every button (faster layout iterations).
 const LAYOUT_ONLY = args.includes('--layout-only');
+const VOLUME = args.includes('--volume');
 const ONLY = argOf('--pages') ? argOf('--pages').split(',') : null;
 const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit'];
 const INTERACT_WIDTHS = new Set(LAYOUT_ONLY ? [] : [360, 1280]);
@@ -656,7 +660,25 @@ async function seed(ctx, upstreamPort) {
         await request(ctx.ports.proxy, { path: p, headers: cfHeaders('shop.test', { 'user-agent': `Mozilla/5.0 ${PROBE}` }) });
     }
     await request(ctx.ports.proxy, { path: '/', headers: cfHeaders('api.test') });
+    if (VOLUME) {
+        for (let i = 0; i < 120; i++) {
+            await must('POST', '/api/v1/rules', { id: `volume-${i}`, name: `Volume rule ${i} ${'x'.repeat(i % 40)}`, mode: i % 3 ? 'enforce' : 'monitor', when: { all: [{ field: 'path', op: 'startsWith', value: `/volume/${i}` }] }, action: { type: 'block', status: 403 } });
+        }
+    }
     void upstreamPort;
+}
+
+// --volume: 40 domains, each with three subdomains (one in maintenance).
+function volumeRoutes(port) {
+    const out = {};
+    for (let i = 0; i < 40; i++) {
+        const d = `site-${String(i).padStart(2, '0')}.test`;
+        out[d] = i % 4 ? port : { port, catchAll: true };
+        out[`www.${d}`] = port;
+        out[`api.${d}`] = port;
+        out[`old.${d}`] = 'maintenance';
+    }
+    return out;
 }
 
 async function checkPage(tab, label, defects, { expectProbe = false } = {}) {
@@ -934,7 +956,14 @@ async function main() {
     const counts = { pages: 0, dialogs: 0 };
     const upstream = await helpers.startUpstream();
     const ctx = await helpers.startApp({
-        vhosts: () => ({ 'shop.test': upstream.port, 'api.test': { port: upstream.port, upstreams: [`127.0.0.1:${upstream.port}`] }, 'averyveryverylongsubdomainname.averyveryverylongdomainname.test': upstream.port }),
+        vhosts: () => ({
+            'shop.test': { port: upstream.port, catchAll: true },
+            'www.shop.test': upstream.port,
+            'eu.api.shop.test': 'maintenance',
+            'api.test': { port: upstream.port, upstreams: [`127.0.0.1:${upstream.port}`] },
+            'averyveryverylongsubdomainname.averyveryverylongdomainname.test': upstream.port,
+            ...(VOLUME ? volumeRoutes(upstream.port) : {}),
+        }),
         config: { enableAccessLogs: true, statusPage: { enabled: true, host: 'status.test', title: PROBE.slice(0, 80), routes: [{ domain: 'shop.test', label: PROBE.slice(0, 60) }, 'api.test'] } },
     });
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
