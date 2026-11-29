@@ -45,6 +45,21 @@ A bare `cf-ray` header proves nothing and is not used for trust decisions.
    rejects non-Cloudflare peers, but the firewall stops the traffic before it
    costs CPU.
 
+   **Cloudflare's ranges are shared by every Cloudflare account.** Anyone
+   can add your origin IP to a zone of their own (and set your hostname as
+   the Host header) and reach dasiiproxy from a Cloudflare edge address.
+   dasiiproxy still sees the real client IP and applies its own bans,
+   limits and rules, but what you set in Cloudflare for your zone (WAF
+   rules, Cloudflare Access, IP access rules from the ban sync, rate
+   limiting) does not apply to that path. To make your zone the only way
+   in, use one of:
+   - **Cloudflare Tunnel** (step 2) and close 80/443 entirely;
+   - **Authenticated Origin Pulls with your own certificate** (zone-level
+     or per-hostname, not Cloudflare's shared origin-pull certificate,
+     which every account presents) on the HTTPS listener with
+     `https.originPull: true` ([https.md](https.md)), and close port 80,
+     which has no client certificate check.
+
 2. **Cloudflare Tunnel.** If `cloudflared` runs on the same host and connects
    to `http://127.0.0.1:80`, add `"cloudflareTunnelProxies": ["127.0.0.1"]`.
    Do **not** put a generic proxy there; use `trustedProxies` for nginx or a

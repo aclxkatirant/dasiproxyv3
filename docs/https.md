@@ -32,10 +32,21 @@ is not implemented (it needs an Origin CA key).
 With `https.originPull: true` only TLS clients presenting a certificate
 signed by the stored CA (`certs/origin-pull-ca.pem`, saved on the
 Sertifikalar page or `POST /api/v1/certs/origin-pull-ca { pem }`) get
-through; every SNI certificate checks it. Store Cloudflare's origin-pull CA
-certificate there and enable "Authenticated Origin Pulls" in Cloudflare.
-If origin pulls are on but no CA is stored, the HTTPS listener does not
-start (fail closed).
+through; every SNI certificate checks it. If origin pulls are on but no CA
+is stored, the HTTPS listener does not start (fail closed).
+
+Which CA to store decides what this proves:
+
+- **Your own CA (recommended).** Create a client certificate and CA, upload
+  the certificate to Cloudflare as a zone-level (or per-hostname)
+  Authenticated Origin Pulls certificate, and store that CA here. Only your
+  zone can then connect.
+- **Cloudflare's shared origin-pull CA.** Every Cloudflare account presents
+  the same certificate, so it only proves "some Cloudflare zone", not
+  yours; see the note under step 1 of [security.md](security.md).
+
+Either way, close port 80 (HTTP has no client certificate), or use a
+Cloudflare Tunnel instead.
 
 ## ACME (HTTP-01)
 
