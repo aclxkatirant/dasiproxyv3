@@ -309,9 +309,19 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
         save();
     }
 
+    // A user's own profile picture (the owner's too): only the link is kept,
+    // the browser loads it; nothing is fetched or stored here. '' removes it.
+    function setAvatar(id, url) {
+        const u = users.get(id);
+        if (!u) throw new RegistryError('user.notFound');
+        if (avatarUrlProblem(url)) throw new RegistryError('user.avatar', 'url');
+        users.set(id, { ...u, avatarUrl: url ? new URL(url).href : null });
+        save();
+    }
+
     // Never includes the password hash or the TOTP secret.
     function publicUser(u) {
-        return u ? { id: u.id, username: u.username, status: u.status, isPlatformAdmin: Boolean(u.isPlatformAdmin), mustChangePassword: Boolean(u.mustChangePassword), twoFactor: Boolean(u.totpSecret), createdAt: u.createdAt } : null;
+        return u ? { id: u.id, username: u.username, status: u.status, isPlatformAdmin: Boolean(u.isPlatformAdmin), mustChangePassword: Boolean(u.mustChangePassword), twoFactor: Boolean(u.totpSecret), avatarUrl: avatarOf(u), createdAt: u.createdAt } : null;
     }
 
     // ---------------------------------------------------------- memberships
@@ -368,6 +378,7 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
         setPassword,
         setTotp,
         setStatus,
+        setAvatar,
         removeUser,
         renameOwner,
         // memberships
@@ -381,4 +392,24 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
 
 const roleAtLeast = (role, wanted) => Boolean(role) && (ROLE_RANK[role] || 0) >= (ROLE_RANK[wanted] || 99);
 
-module.exports = { createRegistry, RegistryError, normalizeUsername, cleanQuotas, slugOf, roleAtLeast, ROLES, DEFAULT_ROLES, ROLE_RANK, RESERVED, DEFAULT_QUOTAS, QUOTA_LIMITS, USERNAME };
+// Profile picture links: https only (the dashboard runs on a trusted origin
+// and must not load mixed or local content), no credentials in the link, no
+// spaces or control characters, at most AVATAR_MAX characters. null when
+// fine, else the error code.
+const AVATAR_MAX = 512;
+function avatarUrlProblem(value) {
+    if (value === '' || value === null || value === undefined) return null;
+    if (typeof value !== 'string' || value.length > AVATAR_MAX || /[\s\u0000-\u001f\u007f]/.test(value)) return 'user.avatar';
+    let u;
+    try {
+        u = new URL(value);
+    } catch {
+        return 'user.avatar';
+    }
+    if (u.protocol !== 'https:' || u.username || u.password || !u.hostname) return 'user.avatar';
+    return null;
+}
+// A stored link, checked again (users.json may be edited by hand).
+const avatarOf = (u) => (u && typeof u.avatarUrl === 'string' && u.avatarUrl && !avatarUrlProblem(u.avatarUrl) ? u.avatarUrl : null);
+
+module.exports = { createRegistry, RegistryError, avatarUrlProblem, avatarOf, AVATAR_MAX, normalizeUsername, cleanQuotas, slugOf, roleAtLeast, ROLES, DEFAULT_ROLES, ROLE_RANK, RESERVED, DEFAULT_QUOTAS, QUOTA_LIMITS, USERNAME };

@@ -3647,6 +3647,58 @@
         state.tz = s.config.timezone || 'Europe/Istanbul';
         $('profile-version').textContent = t('ui.profile.version', { version: s.version });
         if (state.multiUser && state.me) document.querySelector('#profile-btn strong').textContent = state.me.username;
+        drawAvatar();
+    }
+
+    // The round avatar in the profile button: the user's own picture link
+    // (multi-user mode), else initials. The picture is loaded without a
+    // referrer and falls back to the initials when it does not load.
+    function initialsOf(name) {
+        const parts = String(name || '')
+            .split(/[s._-]+/)
+            .filter(Boolean);
+        const letters = parts.length > 1 ? parts[0][0] + parts[1][0] : (parts[0] || 'DP').slice(0, 2);
+        return letters.toLocaleUpperCase('tr');
+    }
+    function drawAvatar() {
+        const el = document.querySelector('#profile-btn .avatar');
+        if (!el) return;
+        const me = state.multiUser ? state.me : null;
+        const initials = initialsOf(me ? me.username : 'DP');
+        clear(el);
+        if (me && me.avatarUrl) {
+            const img = h('img', { attrs: { src: me.avatarUrl, alt: '', referrerpolicy: 'no-referrer', decoding: 'async' } });
+            img.addEventListener('error', () => {
+                clear(el);
+                el.textContent = initials;
+            });
+            el.append(img);
+        } else el.textContent = initials;
+    }
+    function avatarDialog() {
+        const titleId = 'avatar-dlg';
+        const current = (state.me && state.me.avatarUrl) || '';
+        const url = input({ type: 'url', value: current, maxlength: 512, spellcheck: 'false', autocomplete: 'off', placeholder: 'https://', 'data-autofocus': true });
+        const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
+        const remove = current ? h('button', { class: 'btn btn--danger', text: t('ui.avatar.remove'), attrs: { type: 'button' } }) : null;
+        const form = h('form', { attrs: { novalidate: true } }, [
+            field('ui.avatar.url', url, 'ui.avatar.hint'),
+            h('div', { class: 'dialog__actions' }, [remove, cancel, h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } })]),
+        ]);
+        const dialog = h('div', { class: 'dialog', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [h('h2', { text: t('ui.avatar.title'), attrs: { id: titleId } }), form]);
+        const close = openLayer(dialog);
+        cancel.addEventListener('click', close);
+        async function save(value) {
+            state.me = await api('POST', '/api/v1/me/avatar', { url: value });
+            drawAvatar();
+            toast(t(value ? 'ui.avatar.saved' : 'ui.avatar.removed'));
+            close();
+        }
+        if (remove)
+            remove.addEventListener('click', () => {
+                save('').catch(fail);
+            });
+        onSubmit(form, () => save(url.value.trim()));
     }
 
     // Server-sent events: live summary every few seconds.
@@ -3708,6 +3760,7 @@
             item('settings', 'ui.profile.settings', () => (location.hash = '#/settings')),
             item('moon', 'ui.profile.theme', () => setTheme(currentTheme() === 'dark' ? 'light' : 'dark')),
             item('search', 'ui.profile.palette', openPalette),
+            state.multiUser && state.me ? item('image', 'ui.profile.avatar', avatarDialog) : null,
             h('div', { class: 'menu-sep', attrs: { role: 'separator' } }),
             item('logout', 'ui.profile.logout', logout, true),
         ]);

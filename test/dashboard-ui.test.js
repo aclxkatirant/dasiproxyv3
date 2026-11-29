@@ -57,7 +57,12 @@ test('the page is served with a strict script CSP and security headers', async (
     assert.equal(scriptSrc, "script-src 'self'");
     const styleSrc = csp.split(';').map((s) => s.trim()).find((s) => s.startsWith('style-src'));
     assert.equal(styleSrc, "style-src 'self'");
-    assert.doesNotMatch(csp, /https?:/, 'no third-party origins');
+    // Only images may come from elsewhere (a user's own profile picture link,
+    // https only); scripts, styles and connections stay same-origin.
+    const directives = csp.split(';').map((s) => s.trim());
+    assert.equal(directives.find((s) => s.startsWith('img-src')), "img-src 'self' https:");
+    for (const d of directives.filter((s) => !s.startsWith('img-src'))) assert.doesNotMatch(d, /https?:/, `no third-party origins in ${d}`);
+    assert.doesNotMatch(csp, /http:/);
     assert.match(csp, /frame-ancestors 'none'/);
     assert.equal(res.headers['x-content-type-options'], 'nosniff');
     assert.equal(res.headers['x-frame-options'], 'DENY');

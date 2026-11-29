@@ -599,6 +599,8 @@ paths:
     get: { summary: 'Open sessions of the signed-in user (no tokens) (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
   /api/v1/me/logout-all:
     post: { summary: 'End every session of the signed-in user (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/me/avatar:
+    post: { summary: 'POST /api/v1/me/avatar (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
   /api/v1/workspaces:
     get: { summary: 'Workspaces the caller may open (the platform owner: all) (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
     post: { summary: 'Create a workspace ({ name, quotas, portAllowlist }) (multi-user mode; 404 while it is off). Needs: platform owner only.', x-level: manage, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
@@ -725,6 +727,7 @@ x-routes:
   - { method: GET, path: '/api/v1/me', level: manage, role: account, scope: none }
   - { method: GET, path: '/api/v1/me/sessions', level: manage, role: account, scope: none }
   - { method: POST, path: '/api/v1/me/logout-all', level: manage, role: account, scope: none }
+  - { method: POST, path: '/api/v1/me/avatar', level: manage, role: account, scope: none }
   - { method: GET, path: '/api/v1/workspaces', level: manage, role: account, scope: none }
   - { method: POST, path: '/api/v1/workspaces', level: manage, role: platform, scope: none }
   - { method: GET, path: '/api/v1/workspaces/{id}', level: manage, role: viewer, scope: none }

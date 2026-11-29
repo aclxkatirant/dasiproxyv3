@@ -60,6 +60,13 @@ function createManagement(deps, shared) {
     const handlers = {
         'GET /api/v1/me': ({ session }) => me(session),
         'GET /api/v1/me/sessions': ({ session }) => ({ sessions: auth.sessionsOf(session.userId, session) }),
+        // One's own profile picture: an https link, '' removes it.
+        'POST /api/v1/me/avatar': async ({ req, session }) => {
+            const body = await readBody(req);
+            if (typeof body.url !== 'string') throw new HttpError(400, 'user.avatar', t('errors.user_avatar'));
+            registry.setAvatar(session.userId, body.url.trim());
+            return me(session);
+        },
         // "Log out everywhere": ends every session of this user, this one included.
         'POST /api/v1/me/logout-all': ({ req, res, session }) => {
             const ended = auth.destroyUser(session.userId);

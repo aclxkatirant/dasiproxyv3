@@ -136,6 +136,7 @@ const TABLE = [
     R('GET /api/v1/me', 'manage', 'account'),
     R('GET /api/v1/me/sessions', 'manage', 'account'),
     R('POST /api/v1/me/logout-all', 'manage', 'account', 'auth.logoutAll'),
+    R('POST /api/v1/me/avatar', 'manage', 'account', 'user.avatarChanged'),
     R('GET /api/v1/workspaces', 'manage', 'account'),
     R('POST /api/v1/workspaces', 'manage', 'platform', 'workspace.created'),
     R('GET /api/v1/workspaces/{id}', 'manage', 'viewer'),

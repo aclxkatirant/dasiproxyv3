@@ -253,6 +253,13 @@ has the whole table under `x-routes`; it is generated from
   routes (`/api/v1/workspaces`, `/api/v1/users`, `/api/v1/me`,
   `/api/v1/platform`) accept dashboard sessions only.
 - While the mode is off, every path under those four prefixes answers 404.
+- Profile picture (3.4.1): `POST /api/v1/me/avatar` `{ url }` sets one's
+  own picture to an `https://` link (at most 512 characters, no
+  credentials in it); `""` removes it. Only the link is kept (in
+  `users.json`); the browser loads it without a referrer, and it is shown
+  to its owner only, in the profile button (other users' lists would let a
+  link's host see who looks at them). The dashboard's CSP allows https
+  images for this; scripts, styles and connections stay same-origin.
 
 Workspace-only requests:
 

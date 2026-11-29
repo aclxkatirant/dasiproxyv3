@@ -34,6 +34,7 @@
         "workspace_status": "Durum geçersiz.",
         "workspace_limit": "Çalışma Alanı sayısı sınırına ulaşıldı.",
         "user_notFound": "Kullanıcı bulunamadı.",
+        "user_avatar": "Profil fotoğrafı bağlantısı https:// ile başlamalı, boşluk içermemeli ve en fazla 512 karakter olmalı.",
         "user_username_invalid": "Kullanıcı Adı geçersiz. Küçük harf, rakam, nokta, alt çizgi ve tire; 3-32 karakter.",
         "user_username_reserved": "Bu Kullanıcı Adı ayrılmış, başka bir ad seçin.",
         "user_username_taken": "Bu Kullanıcı Adı kullanılıyor.",
@@ -333,7 +334,16 @@
             "settings": "Ayarlar",
             "theme": "Temayı değiştir",
             "palette": "Komut paleti",
+            "avatar": "Profil fotoğrafı",
             "logout": "Çıkış yap"
+        },
+        "avatar": {
+            "title": "Profil fotoğrafı",
+            "url": "Görsel bağlantısı",
+            "hint": "https:// ile başlayan bir görsel bağlantısı. Görsel sunucuda saklanmaz; tarayıcınız bağlantıdan yükler ve yalnızca siz görürsünüz.",
+            "remove": "Kaldır",
+            "saved": "Profil fotoğrafı kaydedildi.",
+            "removed": "Profil fotoğrafı kaldırıldı."
         },
         "common": {
             "skip": "İçeriğe geç",
@@ -1024,6 +1034,7 @@
             "setup_completed": "İlk kurulum tamamlandı",
             "admin_access": "Yönetici erişimi",
             "auth_logoutAll": "Tüm oturumlar kapatıldı",
+            "user_avatarChanged": "Profil fotoğrafı değiştirildi",
             "workspace_created": "Çalışma Alanı oluşturuldu",
             "workspace_updated": "Çalışma Alanı güncellendi",
             "workspace_deleted": "Çalışma Alanı silindi",

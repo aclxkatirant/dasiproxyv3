@@ -361,7 +361,7 @@ test('account creation and reset: one-time password, forced change, nothing kept
     assert.equal(created.status, 200);
     assert.equal(created.headers['cache-control'], 'no-store');
     assert.equal(created.text.includes(first), false, 'the password came back');
-    assert.deepEqual(Object.keys(created.json.user).sort(), ['createdAt', 'id', 'isPlatformAdmin', 'mustChangePassword', 'status', 'twoFactor', 'username']);
+    assert.deepEqual(Object.keys(created.json.user).sort(), ['avatarUrl', 'createdAt', 'id', 'isPlatformAdmin', 'mustChangePassword', 'status', 'twoFactor', 'username']);
     const id = created.json.user.id;
 
     // First login: must change the password before anything else.
@@ -620,4 +620,37 @@ test('workspace config documents: a token needs every scope the document touches
     assert.equal((await call(A.owner, 'POST', `${a}/config/validate`, { doc: { dasiiproxy: 'config' } })).json.ok, false);
     assert.equal((await call(A.owner, 'POST', `${a}/config/apply`, { doc: full, dryRun: true })).json.dryRun, true);
     assert.equal((await call(A.owner, 'POST', `${a}/config/apply`, { doc: full })).status, 200);
+});
+
+// Profile pictures are links the browser loads (nothing stored or fetched
+// here): https only, own picture only, shown to its owner.
+test('profile picture: an https link of one\'s own, validated, audited, never another user\'s', async () => {
+    const { avatarUrlProblem } = require('../src/workspaces/registry');
+    for (const ok of ['', 'https://example.com/me.png', 'https://cdn.example.com/a/b.jpg?size=64#x']) assert.equal(avatarUrlProblem(ok), null, ok);
+    for (const bad of ['http://example.com/me.png', 'javascript:alert(1)', 'data:image/png;base64,AAAA', 'https://user:pw@example.com/a.png', 'https://exa mple.com/a.png', 'https://example.com/a.png\n', 'file:///etc/passwd', '//example.com/a.png', 'https://' + 'a'.repeat(520) + '.com', 42, {}]) {
+        assert.equal(avatarUrlProblem(bad), 'user.avatar', String(bad));
+    }
+    const url = 'https://images.example.com/alfa-owner.png';
+    const set = await call(A.owner, 'POST', '/api/v1/me/avatar', { url });
+    assert.equal(set.status, 200, set.text);
+    assert.equal(set.json.avatarUrl, url);
+    assert.equal((await call(A.owner, 'GET', '/api/v1/me')).json.avatarUrl, url);
+    // Another user is not changed, and does not see it in their own answer.
+    assert.equal((await call(A.viewer, 'GET', '/api/v1/me')).json.avatarUrl, null);
+    for (const bad of [{ url: 'http://images.example.com/x.png' }, { url: 'javascript:alert(1)' }, {}]) {
+        const r = await call(A.owner, 'POST', '/api/v1/me/avatar', bad);
+        assert.deepEqual([r.status, r.json.code], [400, 'user.avatar'], JSON.stringify(bad));
+    }
+    assert.equal((await call(A.owner, 'GET', '/api/v1/me')).json.avatarUrl, url, 'a refused link keeps the old one');
+    // The platform owner has one too; a token cannot use the account route.
+    const own = await admin(ctx, 'POST', '/api/v1/me/avatar', { url: 'https://images.example.com/owner.png' });
+    assert.equal(own.status, 200, own.text);
+    // Removing it.
+    const cleared = await call(A.owner, 'POST', '/api/v1/me/avatar', { url: '' });
+    assert.equal(cleared.json.avatarUrl, null);
+    // Audited, without the link itself.
+    const audit = (await admin(ctx, 'GET', '/api/v1/platform/audit?limit=500')).json.audit;
+    const entries = audit.filter((e) => e.event === 'user.avatarChanged');
+    assert.ok(entries.length >= 2, JSON.stringify(audit.slice(0, 3)));
+    assert.equal(JSON.stringify(entries).includes('images.example.com'), false, 'the audit does not keep the link');
 });

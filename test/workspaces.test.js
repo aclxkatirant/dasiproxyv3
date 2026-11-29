@@ -432,7 +432,7 @@ test('multi-user on/off round trip: data and traffic stay, other users are suspe
         assert.equal((await request(dash, { path: '/api/v1/me', headers: friend })).status, 401, 'old session must end');
         friend = { cookie: String(changed.headers['set-cookie'][0]).split(';')[0], 'x-csrf-token': changed.json.csrfToken };
         const me = (await request(dash, { path: '/api/v1/me', headers: friend })).json;
-        assert.deepEqual(me, { username: 'friend', isPlatformAdmin: false, mustChangePassword: false, twoFactor: false, workspaces: [{ id: ws.id, name: 'Friend', slug: 'friend', status: 'active', role: 'owner' }] });
+        assert.deepEqual(me, { username: 'friend', avatarUrl: null, isPlatformAdmin: false, mustChangePassword: false, twoFactor: false, workspaces: [{ id: ws.id, name: 'Friend', slug: 'friend', status: 'active', role: 'owner' }] });
         assert.equal(reg.getUser(u.id).mustChangePassword, false);
 
         // The legacy paths are the platform owner's: a user gets nothing there.

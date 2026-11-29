@@ -27,7 +27,7 @@ const { defaultBundle, workspaceBundle } = require('./bundles');
 const { createManagement } = require('./management');
 const { resolve, pathKnown, DEFAULT_MEMBER_DENIED } = require('./routes');
 const { OWNER_USER, DEFAULT_WORKSPACE, isWorkspaceId } = require('../workspaces/ids');
-const { roleAtLeast } = require('../workspaces/registry');
+const { roleAtLeast, avatarOf } = require('../workspaces/registry');
 
 // Multi-user API: answers 404 while multiUser.enabled is false.
 const MULTI_USER_PREFIXES = ['/api/v1/workspaces', '/api/v1/users', '/api/v1/platform', '/api/v1/me'];
@@ -63,11 +63,13 @@ const STATIC_FILES = {
 
 // Dashboard page policy: same-origin scripts and styles only, no inline
 // script or style, no third-party requests (fonts are local or system).
+// Images may also come from https: a user's own profile picture is a link
+// the browser loads (multi-user mode); nothing else loads remote images.
 const CSP = [
     "default-src 'none'",
     "script-src 'self'",
     "style-src 'self'",
-    "img-src 'self'",
+    "img-src 'self' https:",
     "connect-src 'self'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -429,7 +431,7 @@ function createDashboardServer(deps) {
                   .map((m) => [registry.getWorkspace(m.workspaceId), m.role])
                   .filter(([w]) => w)
                   .map(([w, role]) => brief(w, role));
-        return { username: user.username, isPlatformAdmin: isOwner, mustChangePassword: Boolean(session.mustChangePassword), twoFactor: Boolean(credentialsOf(session).totpSecret), workspaces: mine };
+        return { username: user.username, avatarUrl: avatarOf(user), isPlatformAdmin: isOwner, mustChangePassword: Boolean(session.mustChangePassword), twoFactor: Boolean(credentialsOf(session).totpSecret), workspaces: mine };
     }
 
     function originAllowed(req) {

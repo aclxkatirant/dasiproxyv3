@@ -776,6 +776,7 @@ textarea {
     width: 30px;
     height: 30px;
     flex: none;
+    overflow: hidden;
     border-radius: 50%;
     background: var(--brand-gradient);
     color: #08090a;
@@ -784,6 +785,13 @@ textarea {
     display: flex;
     align-items: center;
     justify-content: center;
+}
+/* A profile picture link fills the circle. */
+.avatar img {
+    width: 100%;
+    height: 100%;
+    display: block;
+    object-fit: cover;
 }
 .profile__text {
     flex: 1;

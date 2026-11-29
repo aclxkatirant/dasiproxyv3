@@ -237,7 +237,7 @@ test('platform, management and account endpoints: closed or own data only', asyn
         noLeak(res, under);
         covered.add(`${r.method} ${r.path}`);
     }
-    const body = { id: 'owner', username: 'beta.owner', name: 'x', role: 'owner', status: 'disabled', password: 'A-strong-password-1234', passphrase: PASS, export: 'x' };
+    const body = { id: 'owner', username: 'beta.owner', name: 'x', role: 'owner', status: 'disabled', password: 'A-strong-password-1234', passphrase: PASS, export: 'x', url: '' };
     for (const r of ROUTES.filter((x) => x.level === 'manage')) {
         const key = `${r.method} ${r.path}`;
         if (key === 'POST /api/v1/me/logout-all') continue; // exercised at the end
@@ -518,7 +518,7 @@ test('extra users of the default workspace: its data under their role, nothing o
     const RANK = { viewer: 1, editor: 2, owner: 3, platform: 4 };
     const may = (have, need) => RANK[have] >= RANK[need || 'platform'];
     const actors = [['editor', D.editor], ['viewer', D.viewer]];
-    const body = { id: 'owner', username: 'beta.owner', name: 'x', role: 'owner', status: 'disabled', password: 'A-strong-password-1234', passphrase: PASS, export: 'x' };
+    const body = { id: 'owner', username: 'beta.owner', name: 'x', role: 'owner', status: 'disabled', password: 'A-strong-password-1234', passphrase: PASS, export: 'x', url: '' };
     // Workspace routes: other workspaces do not exist for them; the default
     // workspace answers on its scoped and on its legacy path, by role.
     for (const r of ROUTES.filter((x) => x.level === 'workspace' && x.path !== '/api/events')) {
