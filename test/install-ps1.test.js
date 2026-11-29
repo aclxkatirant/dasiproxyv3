@@ -49,8 +49,35 @@ test('install.ps1 refuses to run without elevation', () => {
 
 test('install.ps1 migrates an old C:\\dasiiproxy install', () => {
     assert.match(code, /\$OldCodeDir\s*=\s*'C:\\dasiiproxy'/);
-    assert.match(code, /foreach \(\$dir in \$CodeDir, \$OldCodeDir\)/);
+    assert.match(code, /if \(\$oldTrusted\) \{ \$stateDirs \+= \$OldCodeDir \}/);
     assert.match(code, /pm2 @\('delete', 'dasiiproxy'\)/);
+});
+
+test('install.ps1 only migrates from an administrator-owned C:\\dasiiproxy', () => {
+    assert.match(code, /\$oldTrusted = Test-AdminOwned \$OldCodeDir \$userSid/);
+    assert.match(code, /\$migrating = \(\$mode -eq 'install'\) -and \$oldTrusted -and/);
+    // Copied, not moved: a moved file keeps its planted owner and ACL.
+    assert.doesNotMatch(code, /Move-Item/);
+});
+
+test('Test-AdminOwned accepts only Administrators, SYSTEM and the installer', { skip: process.platform !== 'win32' }, () => {
+    const fn = src.match(/^function Test-AdminOwned \{[\s\S]*?^\}/m);
+    assert.ok(fn, 'Test-AdminOwned not found');
+    const me = 'S-1-5-21-1-2-3-1001';
+    const owners = { admins: 'S-1-5-32-544', system: 'S-1-5-18', me, other: 'S-1-5-21-1-2-3-1002', users: 'S-1-5-32-545' };
+    const ps = [
+        'Set-StrictMode -Version Latest',
+        "$ErrorActionPreference = 'Stop'",
+        '$script:owner = $null',
+        // Stubs win over the cmdlets of the same name.
+        'function Test-Path { $true }',
+        'function Get-Acl { $o = [pscustomobject]@{ Sid = $script:owner }; $o | Add-Member ScriptMethod GetOwner { param($t) [pscustomobject]@{ Value = $this.Sid } }; $o }',
+        fn[0],
+        ...Object.entries(owners).map(([k, sid]) => `$script:owner = '${sid}'; '${k}=' + (Test-AdminOwned 'C:\\dasiiproxy' '${me}')`),
+    ].join('\n');
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.stdout.trim().split(/\r?\n/), ['admins=True', 'system=True', 'me=True', 'other=False', 'users=False']);
 });
 
 test('install.ps1 reads PM2 entries only through Get-Pm2App', () => {

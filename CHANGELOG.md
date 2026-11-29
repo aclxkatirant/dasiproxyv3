@@ -27,6 +27,15 @@ fixes contributed by [@efecrtgl](https://github.com/efecrtgl) (#13).
   misread. The script now starts the daemon first and reads the list
   entry by entry.
 
+### Security
+
+- Windows installer migration: state files are only taken from
+  `C:\dasiiproxy` when Administrators, SYSTEM or the installing user owns
+  it (any local user can create that folder and could plant a
+  `config.json`), and they are copied rather than moved so they get the
+  data dir's owner and ACL. A folder someone else owns is skipped with a
+  warning.
+
 ## [3.2.1] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Report: [docs/v3.2.1-report.md](docs/v3.2.1-report.md).

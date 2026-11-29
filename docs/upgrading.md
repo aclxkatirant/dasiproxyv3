@@ -7,7 +7,9 @@ On Windows, run the new `install.ps1` from an elevated PowerShell. The code
 moves from `C:\dasiiproxy` to `C:\Program Files\dasiiproxy`. Data stays in
 `C:\ProgramData\dasiiproxy`. State files left in `C:\dasiiproxy` move to the
 data dir, the setup wizard is not run again, and the PM2 entry is replaced
-so it starts the new code. The script does not delete `C:\dasiiproxy`;
+so it starts the new code. State is only migrated when Administrators,
+SYSTEM or your own account owns `C:\dasiiproxy`; otherwise the script warns
+and you copy the files yourself. The script does not delete `C:\dasiiproxy`;
 remove it yourself once the new install runs.
 
 # Upgrading from 3.2.0 to 3.2.1

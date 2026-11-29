@@ -22,6 +22,7 @@
 #   checkout otherwise fails on update with "detected dubious ownership".
 # - Installs from older versions in C:\dasiiproxy are migrated once: state
 #   files move to the data dir and the PM2 entry is pointed at the new code.
+#   Only when an administrator owns C:\dasiiproxy: any user may create it.
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -56,6 +57,15 @@ function Get-Pm2App {
     $apps = @((pm2 jlist | Out-String) | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'dasiiproxy' })
     if ($apps.Count -gt 0) { $apps[0] } else { $null }
 }
+# True when $Path is owned by Administrators, SYSTEM or $UserSid. Any user may
+# create folders under C:\, so a C:\dasiiproxy that someone else owns may be
+# planted and its files must not become the service's state.
+function Test-AdminOwned {
+    param([string]$Path, [string]$UserSid)
+    if (-not (Test-Path $Path)) { return $false }
+    $owner = (Get-Acl $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    return $owner -in @('S-1-5-32-544', 'S-1-5-18', $UserSid)
+}
 
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -68,8 +78,13 @@ foreach ($cmd in 'git', 'node', 'npm') {
 $nodeMajor = [int](node -p "process.versions.node.split('.')[0]")
 if ($nodeMajor -lt $MinNode) { Fail "Node.js v$nodeMajor çok eski; en az v$MinNode gerekli." }
 
+$userSid = $identity.User.Value
 $mode = if (Test-Path (Join-Path $CodeDir '.git')) { 'update' } else { 'install' }
-$migrating = ($mode -eq 'install') -and (Test-Path (Join-Path $OldCodeDir 'server.js'))
+$oldTrusted = Test-AdminOwned $OldCodeDir $userSid
+if ((Test-Path $OldCodeDir) -and -not $oldTrusted) {
+    Write-Host "Uyarı: $OldCodeDir yöneticiye ait değil; içindeki dosyalar taşınmayacak. Eski bir kurulumsa durum dosyalarını $DataDir altına elle taşıyın." -ForegroundColor Yellow
+}
+$migrating = ($mode -eq 'install') -and $oldTrusted -and (Test-Path (Join-Path $OldCodeDir 'server.js'))
 Write-Host '--- dasiiproxy kurulumu ---' -ForegroundColor Cyan
 Write-Host ("  kip:         " + $(if ($mode -eq 'update') { 'güncelleme' } elseif ($migrating) { "taşıma ($OldCodeDir -> $CodeDir)" } else { 'yeni kurulum' }))
 Write-Host "  kaynak:      $Repo ($Ref)"
@@ -83,7 +98,6 @@ if ($env:DASIIPROXY_YES -ne '1') {
 New-Item -ItemType Directory -Force -Path $DataDir, (Join-Path $DataDir 'logs'), $BackupDir | Out-Null
 # Only Administrators, SYSTEM and the current user may read the data dir.
 # The user is granted by SID (see header); a partial failure is not fatal.
-$userSid = $identity.User.Value
 icacls $DataDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${userSid}:(OI)(CI)F" /T /C /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { Write-Host "Uyarı: $DataDir izinleri tam ayarlanamadı (icacls çıkış kodu $LASTEXITCODE); kurulum devam ediyor." -ForegroundColor Yellow }
 
@@ -109,12 +123,20 @@ if ($env:DASIIPROXY_COMMIT) {
 }
 
 # v2 kept state next to the code and older v3 used C:\dasiiproxy; move state
-# into the data dir once. The old code dir itself is left for the user.
-foreach ($dir in $CodeDir, $OldCodeDir) {
+# into the data dir once. The old code dir itself is left for the user and
+# only read when an administrator owns it (see Test-AdminOwned). Files are
+# copied, not moved, so they get the data dir's ACL and owner instead of
+# keeping their own.
+$stateDirs = @($CodeDir)
+if ($oldTrusted) { $stateDirs += $OldCodeDir }
+foreach ($dir in $stateDirs) {
     foreach ($f in 'config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json', 'visit_stats.json', 'priority_sites.json') {
         $src = Join-Path $dir $f
         $dst = Join-Path $DataDir $f
-        if ((Test-Path $src) -and -not (Test-Path $dst)) { Move-Item $src $dst }
+        if ((Test-Path $src) -and -not (Test-Path $dst)) {
+            Copy-Item $src $dst
+            Remove-Item $src
+        }
     }
 }
 if (-not (Test-Path (Join-Path $DataDir 'config.json'))) {

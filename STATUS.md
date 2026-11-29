@@ -10,7 +10,9 @@ Previous release report: docs/v3.2.1-report.md.
 - 3.2.2: `install.ps1` on Windows Server: code under Program Files,
   SID-based ACLs, git safe.directory, elevation check, migration from
   `C:\dasiiproxy` (PR #13). Plus reading the PM2 entry on a fresh install
-  (daemon banner on the first `pm2 jlist`, PowerShell 5.1 array handling).
+  (daemon banner on the first `pm2 jlist`, PowerShell 5.1 array handling),
+  and migration only from an administrator-owned `C:\dasiiproxy`, copying
+  state so it takes the data dir ACL (security review finding).
   Guarded by test/install-ps1.test.js, which runs Get-Pm2App in Windows
   PowerShell against a stub pm2.
 
