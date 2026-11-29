@@ -1,6 +1,6 @@
 # STATUS
 
-3.4.0 on `main`: green dashboard palette again, paged audit log, and the
+3.4.1 on `main` (profile pictures). 3.4.0: green dashboard palette again, paged audit log, and the
 security items left open after 3.3.0. 3.3.0: PR #14 (efecrtgl) with review
 fixes and the Cloudflare security fixes made after v3.2.2.
 Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
@@ -9,6 +9,8 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 - 3.2.2 (tagged): Windows installer fixes from PR #13.
 - 3.3.0 (tagged): CI and CodeQL green on main (3532079).
+- 3.4.1: profile picture links in multi-user mode (POST /api/v1/me/avatar,
+  https only, own button only, CSP img-src https:, initials fallback).
 - 3.4.0: green palette (Nightgauge colours on the 3.3 layout), audit log
   paging (5/10/15/25/50, localStorage), workspace owner exports without
   secrets, shared DNS status lookups (30 s), DNS cleanup by stored host,
@@ -53,6 +55,10 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
   wildcard DNS record for catch-all domains; certificate-expiry alerts.
 
 ## Notes
+
+- Flaky: test/attack.test.js "Under Attack is set on activation and the
+  previous level always restored" failed once in a full run (line 190,
+  'medium' vs null, 16 s) and passed 3 of 3 alone; timing under load.
 
 - `install.ps1` assumes 64-bit PowerShell: in a 32-bit session
   `$env:ProgramFiles` is `Program Files (x86)`.

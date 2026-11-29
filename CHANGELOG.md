@@ -4,6 +4,23 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.4.1] - 2026-11-29
+
+### Added
+
+- Multi-user mode: a profile picture per user, set from the profile menu
+  ("Profil fotoğrafı") or `POST /api/v1/me/avatar` `{ url }`. Only an
+  `https://` link is kept (nothing is uploaded or stored); it shows in the
+  profile button, to its owner only, loaded without a referrer, and falls
+  back to the initials when it does not load. Changes are audited
+  (`user.avatarChanged`, without the link).
+
+### Changed
+
+- Dashboard CSP: `img-src 'self' https:` (for those links); scripts,
+  styles and connections stay same-origin.
+- The profile button shows the user's initials instead of a fixed "DP".
+
 ## [3.4.0] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md).

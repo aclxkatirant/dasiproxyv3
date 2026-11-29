@@ -1,3 +1,9 @@
+# Upgrading from 3.4.0 to 3.4.1
+
+No file format changes (`users.json` gains an optional `avatarUrl` per
+user that 3.4.0 ignores); update the code and restart. The dashboard's CSP
+now allows https images, used only for a user's own profile picture link.
+
 # Upgrading from 3.3.0 to 3.4.0
 
 No file format changes; update the code and restart (Linux: `install.sh`
