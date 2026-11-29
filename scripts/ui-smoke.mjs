@@ -823,7 +823,32 @@ async function multiUserRun(browser, mu, defects, counts) {
     await walkPages(admin, ['workspaces', 'users', 'platformaudit', 'settings'], 'mu owner ', defects, counts);
     await admin.size(1280);
     await pick(admin, mu.workspaceId);
-    if (!(await admin.evaluate(`Boolean(document.querySelector('.ws-bar__admin'))`))) defects.push('mu: no "admin mode" sign while the owner is in another workspace');
+    // The visible sign is the pill itself (warning colour and "Yönetici modu");
+    // the full sentence is in its panel.
+    if (!(await admin.evaluate(`(() => { const p = document.querySelector('.ws-pill--admin'); return Boolean(p && p.getClientRects().length && document.querySelector('.ws-bar__admin')); })()`))) defects.push('mu: no visible "admin mode" sign while the owner is in another workspace');
+    // The pill opens its panel, Escape closes it, a drag moves it and keeps
+    // the place, a double click puts it back.
+    const pill = JSON.parse(
+        await admin.evaluate(`(() => {
+            const bar = document.getElementById('ws-bar');
+            const b = bar.querySelector('.ws-pill');
+            const panel = document.getElementById('ws-panel');
+            b.click();
+            const open = !panel.hidden;
+            panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            const closed = panel.hidden;
+            const r = b.getBoundingClientRect();
+            const ev = (type, x, y) => b.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: x, clientY: y, pointerId: 7, button: 0 }));
+            ev('pointerdown', r.left + 10, r.top + 10);
+            ev('pointermove', r.left - 300, r.top - 300);
+            ev('pointerup', r.left - 300, r.top - 300);
+            const moved = bar.classList.contains('ws-bar--moved') && Boolean(localStorage.getItem('wsPillPos')) && bar.getBoundingClientRect().left < r.left - 100;
+            b.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+            const back = !bar.classList.contains('ws-bar--moved') && !localStorage.getItem('wsPillPos');
+            return JSON.stringify({ open, closed, moved, back });
+        })()`)
+    );
+    for (const [k, v] of Object.entries(pill)) if (!v) defects.push(`mu: workspace pill: ${k} failed`);
     await walkPages(admin, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'certs', 'settings', 'users', 'access'], 'mu owner in workspace ', defects, counts, { probePages: ['bans'] });
 
     // A new user: forced password change first.

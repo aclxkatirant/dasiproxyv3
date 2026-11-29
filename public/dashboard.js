@@ -466,10 +466,13 @@
         return chip(t('ui.routes.healthUnknown'), 'idle');
     }
     // opts.parent: the row is a subdomain of that domain (the name shows the
-    // prefix strong and the parent faint); opts.base: the domain's own route.
+    // prefix strong and the parent faint); opts.base: the domain's own route,
+    // the head of its domain block. Both are flat rows inside that block;
+    // opts.facts and opts.actions add to the row's own.
     function routeRow(route, onChanged, opts = {}) {
         const st = hostStats(route.domain);
-        const row = h('article', { class: `row${opts.parent ? ' row--sub' : ''}`, data: { open: 'false' } });
+        const inDomain = Boolean(opts.base || opts.parent);
+        const row = h('article', { class: `row${inDomain ? ' row--flat' : ''}${opts.parent ? ' row--sub' : ''}${opts.base ? ' row--base' : ''}`, data: { open: 'false' } });
         const bodyId = `route-${route.domain.replace(/[^a-z0-9]/gi, '-')}`;
         const label = opts.parent
             ? [h('span', { class: 'data row__host' }, [h('span', { class: 'row__prefix', text: route.domain.slice(0, -opts.parent.length - 1) }), h('span', { class: 'row__suffix', text: `.${opts.parent}` })])]
@@ -479,23 +482,27 @@
             icon('chevron', 'icon icon--14 chev'),
         ]);
         const facts = h('div', { class: 'row__facts' }, [
-            opts.base ? chip(t('ui.domains.base'), 'plain') : null,
             healthChip(route),
             route.maintenance ? null : h('span', { class: 'data', text: route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}` }),
             route.options.canary ? chip(t('ui.upstreams.canaryTag', { p: route.options.canary.percent }), 'warn') : null,
             st ? h('span', { text: t('ui.routes.requests', { n: num(st.requests) }) }) : null,
             st && st.errors ? chip(t('ui.routes.errors', { n: num(st.errors) }), 'alert') : null,
+            ...(opts.facts || []),
         ]);
         // Creating, deleting and re-targeting a route is the platform owner's (data-role).
-        const edit = h('button', { class: 'icon-btn icon-btn--lg', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
-        const del = h('button', { class: 'icon-btn icon-btn--lg icon-btn--danger', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
-        const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
+        const btn = inDomain ? 'icon-btn' : 'icon-btn icon-btn--lg';
+        const edit = h('button', { class: btn, data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.editLabel', { domain: route.domain }) } }, [icon('edit')]);
+        const del = h('button', { class: `${btn} icon-btn--danger`, data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.routes.deleteLabel', { domain: route.domain }) } }, [icon('trash')]);
+        const ups = route.maintenance ? null : h('button', { class: btn, data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
         if (ups) ups.addEventListener('click', () => upstreamDialog(route, onChanged));
-        const head = h('div', { class: 'row__head' }, [
-            h('span', { class: 'tile' }, [icon(opts.parent ? 'subdomain' : 'routes', 'icon icon--20')]),
-            h('div', { class: 'row__main' }, [name, facts]),
-            h('div', { class: 'row__actions' }, [ups, edit, del]),
-        ]);
+        // In a domain block the domain mark leads the base row and subdomains
+        // hang off a tree line (CSS); elsewhere a tile leads every row.
+        const lead = opts.base
+            ? h('span', { class: 'domain__mark', attrs: { 'aria-hidden': 'true' } }, [icon('globe', 'icon icon--16')])
+            : opts.parent
+              ? null
+              : h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]);
+        const head = h('div', { class: 'row__head' }, [lead, h('div', { class: 'row__main' }, [name, facts]), h('div', { class: 'row__actions' }, [...(opts.actions || []), ups, edit, del])]);
         const body = h('div', { class: 'row__body', attrs: { id: bodyId, hidden: true } });
         row.append(head, body);
 
@@ -1332,24 +1339,25 @@
         }
         return [...groups.values()].sort((a, b) => a.base.domain.localeCompare(b.base.domain)).map((g) => ({ ...g, subs: g.subs.sort((a, b) => a.domain.localeCompare(b.domain)) }));
     }
+    // One block per domain: its base route is the head row (name, health,
+    // target, catch-all, actions), its subdomains are flat rows below.
     function domainGroup(g, onChanged) {
         const d = g.base.domain;
         const catchAll = Boolean(g.base.options.catchAll);
-        const addSub = h('button', { class: 'btn btn--secondary btn--compact', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.domains.addSubLabel', { domain: d }) } }, [icon('plus'), t('ui.domains.addSub')]);
+        const addSub = h('button', { class: 'btn btn--secondary btn--compact', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.domains.addSubLabel', { domain: d }) } }, [icon('plus'), h('span', { class: 'hide-narrow', text: t('ui.domains.addSub') })]);
         addSub.addEventListener('click', () => routeDialog(null, onChanged, d));
-        const head = h('header', { class: 'domain__head' }, [
-            h('span', { class: 'domain__mark', attrs: { 'aria-hidden': 'true' } }, [icon('globe', 'icon icon--20')]),
-            h('div', { class: 'domain__title' }, [
-                h('h3', { class: 'data', text: d }),
-                h('div', { class: 'chips' }, [
-                    chip(t('ui.domains.subCount', { n: g.subs.length }), 'plain'),
-                    catchAll ? chip(t('ui.domains.catchAllOn', { domain: d }), 'ok') : chip(t('ui.domains.catchAllOff'), 'idle'),
-                ]),
-            ]),
-            h('div', { class: 'domain__actions' }, [addSub]),
-        ]);
-        const rows = h('div', { class: 'rows domain__rows' }, [routeRow(g.base, onChanged, { base: true, subCount: g.subs.length }), ...g.subs.map((r) => routeRow(r, onChanged, { parent: d }))]);
-        return h('section', { class: 'domain', attrs: { 'aria-label': d } }, [head, rows]);
+        const base = routeRow(g.base, onChanged, {
+            base: true,
+            subCount: g.subs.length,
+            facts: [catchAll ? chip(t('ui.domains.catchAllOn', { domain: d }), 'ok') : null],
+            actions: [addSub],
+        });
+        const subs = h(
+            'div',
+            { class: 'domain__subs' },
+            g.subs.length ? g.subs.map((r) => routeRow(r, onChanged, { parent: d })) : [h('p', { class: 'domain__empty', text: t(catchAll ? 'ui.domains.noSubsCatchAll' : 'ui.domains.noSubs', { domain: d }) })]
+        );
+        return h('section', { class: 'domain', attrs: { 'aria-label': d } }, [base, subs]);
     }
     function renderRoutes(root) {
         const search = h('input', { attrs: { type: 'search', placeholder: t('ui.routes.search'), 'aria-label': t('ui.routes.search') } });
@@ -1363,7 +1371,7 @@
             const q = search.value.trim().toLowerCase();
             const all = groupDomains(vh);
             const groups = all.filter((g) => !q || g.base.domain.includes(q) || g.subs.some((r) => r.domain.includes(q)));
-            clear(head).append(sectionHead(t('ui.domains.title'), t('ui.domains.count', { n: all.length, routes: Object.keys(vh).length })));
+            clear(head).append(h('p', { class: 'domains__count', text: t('ui.domains.count', { n: all.length, routes: Object.keys(vh).length }) }));
             clear(list);
             if (!Object.keys(vh).length) list.append(emptyState(t('ui.domains.empty')));
             else if (!groups.length) list.append(emptyState(t('ui.common.noMatch', { q: search.value.trim() })));
@@ -2934,10 +2942,50 @@
         }
     }
 
-    // Bar above the page: which workspace, and a clear sign when the
-    // platform owner is looking at somebody else's.
+    // Workspace switcher: a floating pill (bottom right, like a chat
+    // launcher) that opens a small panel with the workspace list. It can be
+    // dragged anywhere; the place is kept in this browser and a double click
+    // puts it back. While the platform owner is in somebody else's workspace
+    // the pill itself turns into the admin-mode warning.
+    const WS_PILL_KEY = 'wsPillPos';
+    function readPillPos() {
+        try {
+            const p = JSON.parse(localStorage.getItem(WS_PILL_KEY) || 'null');
+            return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
+        } catch {
+            return null;
+        }
+    }
+    function writePillPos(p) {
+        try {
+            if (p) localStorage.setItem(WS_PILL_KEY, JSON.stringify(p));
+            else localStorage.removeItem(WS_PILL_KEY);
+        } catch {
+            // storage blocked: the place lasts for this page only
+        }
+    }
+    // Keeps the pill on screen; null puts it back in its corner (CSS).
+    function placePill(bar, p) {
+        if (!p) {
+            bar.style.left = '';
+            bar.style.top = '';
+            bar.classList.remove('ws-bar--moved');
+        } else {
+            const r = bar.getBoundingClientRect();
+            const x = Math.min(Math.max(8, p.x), Math.max(8, window.innerWidth - r.width - 8));
+            const y = Math.min(Math.max(8, p.y), Math.max(8, window.innerHeight - r.height - 8));
+            bar.style.left = `${x}px`;
+            bar.style.top = `${y}px`;
+            bar.classList.add('ws-bar--moved');
+        }
+        // The panel opens towards the larger free side.
+        const r = bar.getBoundingClientRect();
+        bar.classList.toggle('ws-bar--top', r.top + r.height / 2 < window.innerHeight / 2);
+        bar.classList.toggle('ws-bar--left', r.left + r.width / 2 < window.innerWidth / 2);
+    }
     function drawWorkspaceBar() {
         const bar = $('ws-bar');
+        document.body.classList.toggle('has-ws-pill', Boolean(state.multiUser && state.me));
         if (!state.multiUser || !state.me) {
             bar.hidden = true;
             return;
@@ -2945,13 +2993,95 @@
         clear(bar);
         bar.hidden = false;
         const list = state.me.workspaces;
-        const sel = select(list.map((w) => [w.id, w.status === 'suspended' ? t('ui.ws.suspendedName', { name: w.name }) : w.name]), state.ws, { 'aria-label': t('ui.ws.switch'), id: 'ws-select' });
-        sel.addEventListener('change', () => switchWorkspace(sel.value));
-        bar.append(h('label', { class: 'ws-bar__label', attrs: { for: 'ws-select' }, text: t('ui.ws.label') }), sel);
         const w = currentWorkspace();
-        if (w) bar.append(chip(t(`ui.ws.roles.${w.role}`), w.role === 'platform' ? 'warn' : ''));
-        if (state.me.isPlatformAdmin && inWorkspace()) bar.append(h('span', { class: 'ws-bar__admin', attrs: { role: 'status' } }, [icon('alert', 'icon icon--14'), t('ui.ws.adminMode')]));
-        bar.append(h('span', { class: 'spacer' }), h('span', { class: 'ws-bar__user small muted', text: state.me.username }));
+        const admin = Boolean(state.me.isPlatformAdmin && inWorkspace());
+        const sel = select(list.map((x) => [x.id, x.status === 'suspended' ? t('ui.ws.suspendedName', { name: x.name }) : x.name]), state.ws, { 'aria-label': t('ui.ws.switch'), id: 'ws-select' });
+        sel.addEventListener('change', () => switchWorkspace(sel.value));
+        const name = w ? w.name : t('ui.ws.label');
+        const pill = h('button', { class: `ws-pill${admin ? ' ws-pill--admin' : ''}`, attrs: { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'ws-panel', 'aria-label': admin ? t('ui.ws.openAdmin', { name }) : t('ui.ws.open', { name }) } }, [
+            icon(admin ? 'alert' : 'globe', 'icon icon--16'),
+            h('span', { class: 'ws-pill__name', text: name }),
+            h('span', { class: 'ws-pill__role', text: admin ? t('ui.ws.adminShort') : w ? t(`ui.ws.roles.${w.role}`) : '' }),
+        ]);
+        const panel = h('div', { class: 'ws-panel', attrs: { id: 'ws-panel', role: 'group', 'aria-label': t('ui.ws.label'), hidden: true } }, [
+            h('label', { class: 'ws-bar__label', attrs: { for: 'ws-select' }, text: t('ui.ws.label') }),
+            sel,
+            h('div', { class: 'chips' }, [w ? chip(t(`ui.ws.roles.${w.role}`), w.role === 'platform' ? 'warn' : '') : null, h('span', { class: 'ws-bar__user small muted', text: state.me.username })]),
+            admin ? h('p', { class: 'ws-bar__admin', attrs: { role: 'status' } }, [icon('alert', 'icon icon--14'), t('ui.ws.adminMode')]) : null,
+            h('p', { class: 'ws-panel__hint', text: t('ui.ws.dragHint') }),
+        ]);
+        bar.append(panel, pill);
+        const open = (v) => {
+            panel.hidden = !v;
+            pill.setAttribute('aria-expanded', String(v));
+            if (v) sel.focus();
+        };
+        // A press that moves more than a few pixels drags; otherwise it is a click.
+        let drag = null;
+        let moved = false;
+        pill.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
+            const r = bar.getBoundingClientRect();
+            drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY };
+            moved = false;
+            try {
+                pill.setPointerCapture(e.pointerId);
+            } catch {
+                // no active pointer with that id (synthetic events): drag without capture
+            }
+        });
+        pill.addEventListener('pointermove', (e) => {
+            if (!drag) return;
+            if (!moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 5) return;
+            moved = true;
+            bar.classList.add('ws-bar--dragging');
+            placePill(bar, { x: e.clientX - drag.dx, y: e.clientY - drag.dy });
+        });
+        const endDrag = () => {
+            if (!drag) return;
+            drag = null;
+            bar.classList.remove('ws-bar--dragging');
+            if (moved) {
+                const r = bar.getBoundingClientRect();
+                writePillPos({ x: Math.round(r.left), y: Math.round(r.top) });
+            }
+        };
+        pill.addEventListener('pointerup', endDrag);
+        pill.addEventListener('pointercancel', endDrag);
+        pill.addEventListener('click', (e) => {
+            if (moved) {
+                moved = false;
+                e.preventDefault();
+                return;
+            }
+            open(panel.hidden);
+        });
+        pill.addEventListener('dblclick', () => {
+            writePillPos(null);
+            placePill(bar, null);
+            open(false);
+        });
+        panel.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            open(false);
+            pill.focus();
+        });
+        if (!bar.dataset.wired) {
+            bar.dataset.wired = 'true';
+            document.addEventListener('pointerdown', (e) => {
+                const p = $('ws-panel');
+                if (p && !p.hidden && !$('ws-bar').contains(e.target)) {
+                    p.hidden = true;
+                    const b = $('ws-bar').querySelector('.ws-pill');
+                    if (b) b.setAttribute('aria-expanded', 'false');
+                }
+            });
+            window.addEventListener('resize', () => {
+                const b = $('ws-bar');
+                if (!b.hidden) placePill(b, readPillPos());
+            });
+        }
+        placePill(bar, readPillPos());
     }
 
     // Controls a role cannot use are switched off as they appear. This is

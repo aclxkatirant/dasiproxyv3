@@ -1564,6 +1564,10 @@
         "ws": {
             "label": "Çalışma Alanı",
             "switch": "Çalışma Alanı seç",
+            "open": "Çalışma Alanı: {{name}}. Değiştirmek için açın.",
+            "openAdmin": "Yönetici modu, Çalışma Alanı: {{name}}. Değiştirmek için açın.",
+            "adminShort": "Yönetici modu",
+            "dragHint": "Düğmeyi sürükleyerek taşıyabilirsiniz; çift tıklayınca köşesine döner.",
             "adminMode": "Yönetici modu: bu erişim kaydediliyor ve Çalışma Alanının sahibine gösteriliyor",
             "suspendedName": "{{name}} (askıda)",
             "none": "Henüz bir Çalışma Alanına üye değilsiniz. Platform Yöneticisinden sizi bir Çalışma Alanına eklemesini isteyin.",
@@ -1743,6 +1747,8 @@
             "subHint": "Yalnızca ön ek, ör. api veya panel.eu",
             "subInvalid": "Geçerli bir subdomain ön eki girin (harf, rakam, tire ve nokta).",
             "subCount": "{{n}} subdomain",
+            "noSubs": "Subdomain yok. Tanımsız *.{{domain}} istekleri 404 sayfasını görür.",
+            "noSubsCatchAll": "Subdomain yok. Tüm *.{{domain}} istekleri temel rotaya gider.",
             "deleteWithSubs": "{{n}} subdomain kendi rotalarıyla çalışmaya devam eder.",
             "empty": "Henüz domain yok. İlk domaininizi ekleyin."
         }

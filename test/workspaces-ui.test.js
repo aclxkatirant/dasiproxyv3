@@ -161,3 +161,34 @@ test('served assets and the session answer', async () => {
         await ctx.close();
     }
 });
+
+// The workspace switcher is a floating, draggable pill (3.4.2), fixed to
+// the viewport (so it must not sit in the animated work panel), and turns
+// into the admin-mode warning while the platform owner is in somebody
+// else's workspace.
+test('workspace pill: outside the work panel, admin warning on the pill, place kept safely', () => {
+    const main = html.slice(html.indexOf('<main'), html.indexOf('</main>'));
+    assert.doesNotMatch(main, /id="ws-bar"/);
+    assert.match(html, /<div class="ws-bar" id="ws-bar" hidden><\/div>/);
+    assert.match(js, /class: `ws-pill\$\{admin \? ' ws-pill--admin' : ''\}`/);
+    assert.match(js, /admin \? t\('ui\.ws\.adminShort'\)/);
+    assert.match(js, /admin \? h\('p', \{ class: 'ws-bar__admin', attrs: \{ role: 'status' \} \}/);
+    assert.match(js, /id: 'ws-select'/);
+    assert.match(js, /const WS_PILL_KEY = 'wsPillPos';/);
+    // Storage may be blocked: every access is guarded.
+    for (const call of ['localStorage.getItem(WS_PILL_KEY)', 'localStorage.setItem(WS_PILL_KEY']) {
+        const at = js.indexOf(call);
+        assert.ok(at > 0 && js.lastIndexOf('try {', at) > js.lastIndexOf('function ', at), call);
+    }
+    for (const key of ['open', 'openAdmin', 'adminShort', 'dragHint']) assert.equal(typeof dict.ui.ws[key], 'string', key);
+});
+
+// Domainler: one block per domain, the base route is its head row and the
+// subdomains are flat rows in it (no cards in cards, no repeated heading).
+test('domains page: flat rows in one block per domain', () => {
+    assert.match(js, /const inDomain = Boolean\(opts\.base \|\| opts\.parent\);/);
+    assert.match(js, /h\('div', \{ class: 'domain__subs' \}|\{ class: 'domain__subs' \}/);
+    const routes = js.slice(js.indexOf('function renderRoutes('), js.indexOf('function sessionStorageGet('));
+    assert.doesNotMatch(routes, /sectionHead\(/);
+    for (const key of ['noSubs', 'noSubsCatchAll']) assert.match(dict.ui.domains[key], /\{\{domain\}\}/, key);
+});

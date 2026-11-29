@@ -52,7 +52,7 @@ Defined on `:root` in `public/dashboard.css`:
 | `--space-3` | 12px | header actions, list rows |
 | `--space-4` | 16px | card grid gap, section title to content, form grid gap |
 | `--space-5` | 20px | card padding |
-| `--space-6` | 24px | workspace bar to page |
+| `--space-6` | 24px | page head to content |
 | `--space-7` | 32px | between sections (`--section-gap`) |
 | `--space-8` | 48px | bottom of the page |
 

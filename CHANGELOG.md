@@ -11,6 +11,19 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   for the platform owner) and, for the platform owner, every account below
   them ("Tüm Kullanıcılar"). A workspace owner sees the members part only.
   The old `#/members` address opens the page.
+- Domainler page: one block per domain whose head row is the base route
+  (name, health, target, requests, catch-all, actions), with the subdomains
+  as flat rows on a tree line below it. No more cards in cards, no repeated
+  domain name, no big icon tiles; the "Domainler" heading under the page
+  title is gone (the counts stay as a small line). On phones the actions go
+  under the name and "Subdomain ekle" is an icon.
+- Multi-user mode: the workspace bar above every page is now a floating
+  pill at the bottom right (above the phone bottom bar), like a chat
+  launcher. It shows the workspace and the role and opens a small panel to
+  switch; it can be dragged anywhere (the place is kept in the browser, a
+  double click puts it back). While the platform owner is in somebody
+  else's workspace the pill itself is the warning ("Yönetici modu", warning
+  colour); the full notice is in its panel.
 
 ## [3.4.1] - 2026-11-29
 

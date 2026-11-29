@@ -1996,71 +1996,99 @@ textarea {
     gap: var(--space-5);
 }
 .domain {
-    border-radius: 16px;
+    border-radius: var(--radius-panel);
     border: 0.5px solid var(--edge);
     background: var(--card);
-    padding: var(--space-4);
+    overflow: hidden;
 }
-.domain__head {
-    display: flex;
-    align-items: center;
-    gap: var(--space-3) var(--space-4);
-    flex-wrap: wrap;
-    padding: var(--space-1) var(--space-1) var(--space-4);
+.domains__count {
+    margin: 0 0 var(--space-4);
+    font-size: 13px;
+    color: var(--muted);
 }
 .domain__mark {
-    width: 40px;
-    height: 40px;
+    width: 32px;
+    height: 32px;
     flex: none;
-    border-radius: 12px;
+    border-radius: 10px;
     display: flex;
     align-items: center;
     justify-content: center;
     color: var(--on-button);
     background: var(--brand-gradient);
 }
-.domain__title {
-    flex: 1 1 240px;
+/* Rows inside a domain block: no own box, separated by lines. */
+.row--flat {
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.row--flat > .row__head {
+    flex-wrap: nowrap;
+    gap: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+}
+.row--flat .row__main {
     min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
 }
-.domain__title h3 {
-    margin: 0;
-    font-weight: 590;
-    color: var(--heading);
-}
-.domain__actions {
-    display: flex;
-    gap: var(--space-2);
+.row--flat .row__actions {
     flex: none;
+    gap: var(--space-1);
 }
-.domain__rows > .row--sub {
+.row--base > .row__head {
+    padding-block: var(--space-4);
+}
+.row--base .row__name {
+    font-size: 16px;
+    font-weight: 590;
+}
+.domain__subs {
+    border-top: 1px solid var(--edge);
+    background: color-mix(in srgb, var(--well) 55%, transparent);
+}
+.domain__subs > .row--sub + .row--sub {
+    border-top: 1px solid var(--edge);
+}
+/* Subdomains hang off a tree line under the domain mark. */
+.row--sub > .row__head {
     position: relative;
-    margin-left: var(--space-7);
+    padding-left: calc(var(--space-4) + 36px);
 }
-.domain__rows > .row--sub::before {
+.row--sub > .row__head::before {
     content: '';
     position: absolute;
-    left: calc(-1 * var(--space-5));
-    top: -8px;
-    bottom: 50%;
+    left: calc(var(--space-4) + 15px);
+    top: 0;
+    height: 50%;
     width: 12px;
     border-left: 1px solid var(--edge-strong);
     border-bottom: 1px solid var(--edge-strong);
     border-bottom-left-radius: 6px;
 }
+/* The line runs on past every subdomain but the last. */
+.row--sub:not(:last-child) > .row__head::after {
+    content: '';
+    position: absolute;
+    left: calc(var(--space-4) + 15px);
+    top: 50%;
+    bottom: -1px;
+    border-left: 1px solid var(--edge-strong);
+}
+.domain__empty {
+    margin: 0;
+    padding: var(--space-3) var(--space-4) var(--space-3) calc(var(--space-4) + 36px);
+    font-size: 13px;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+}
 /* Host names read as text (sans); addresses and ports in the facts stay
    monospace (.data). */
-.row__name .data,
-.domain__title h3 {
+.row__name .data {
     font-family: var(--font-sans);
     font-size: inherit;
     letter-spacing: -0.005em;
-}
-.domain__title h3 {
-    font-size: 17px;
+    overflow-wrap: anywhere;
+    text-align: left;
 }
 .row__prefix {
     color: var(--heading);
@@ -2070,15 +2098,35 @@ textarea {
     color: var(--faint);
 }
 @media (max-width: 640px) {
-    .domain {
+    /* Phones: the add-subdomain button keeps its icon and label for
+       assistive tech only. */
+    .hide-narrow {
+        display: none;
+    }
+    /* The name gets the full width; the actions go to a line of their own. */
+    .row--flat > .row__head {
+        flex-wrap: wrap;
+        align-items: flex-start;
         padding: var(--space-3);
     }
-    .domain__rows > .row--sub {
-        margin-left: var(--space-5);
+    .row--flat .row__main {
+        flex: 1 1 calc(100% - 48px);
     }
-    .domain__rows > .row--sub::before {
-        left: calc(-1 * var(--space-4));
-        width: 10px;
+    .row--flat .row__actions {
+        margin-left: 44px;
+    }
+    .row--sub .row__actions {
+        margin-left: 0;
+    }
+    .row--sub > .row__head {
+        padding-left: calc(var(--space-3) + 28px);
+    }
+    .row--sub > .row__head::before,
+    .row--sub:not(:last-child) > .row__head::after {
+        left: calc(var(--space-3) + 11px);
+    }
+    .domain__empty {
+        padding-left: calc(var(--space-3) + 28px);
     }
 }
 
@@ -2430,44 +2478,154 @@ textarea {
     min-width: 12rem;
 }
 
-/* ---- multi-user mode: workspace bar, one-time password panel ---- */
+/* ---- multi-user mode: workspace pill, one-time password panel ---- */
+/* The workspace switcher floats bottom right like a chat launcher (above
+   the phone bottom bar), can be dragged (inline left/top then), and opens
+   its panel towards the larger free side. Below dialogs and toasts. */
 .ws-bar {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 80;
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
-    padding: 0 0 var(--space-3);
-    margin-bottom: var(--space-6);
-    border-bottom: 1px solid var(--edge);
-    position: relative;
-    z-index: 1;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--space-2);
+    max-width: calc(100vw - 16px);
 }
 .ws-bar[hidden] {
+    display: none;
+}
+.ws-bar--moved {
+    right: auto;
+    bottom: auto;
+}
+.ws-bar--top {
+    flex-direction: column-reverse;
+}
+.ws-bar--left {
+    align-items: flex-start;
+}
+.ws-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(320px, calc(100vw - 16px));
+    min-height: 44px;
+    padding: 0 16px 0 12px;
+    border-radius: var(--radius-pill);
+    border: 0.5px solid var(--edge-strong);
+    background: var(--menu);
+    color: var(--heading);
+    font: 510 13px/1.2 var(--font-sans);
+    box-shadow: var(--shadow-menu);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    transition:
+        border-color 0.2s,
+        transform 0.2s var(--ease-out);
+}
+.ws-pill > .icon {
+    flex: none;
+    color: var(--brand-1);
+}
+.ws-pill:hover {
+    border-color: var(--brand-2);
+}
+.ws-pill:focus-visible {
+    outline: 2px solid var(--brand-1);
+    outline-offset: 2px;
+}
+.ws-pill[aria-expanded='true'] {
+    border-color: var(--brand-1);
+}
+.ws-bar--dragging .ws-pill {
+    cursor: grabbing;
+    transform: scale(1.03);
+}
+.ws-pill__name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.ws-pill__role {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--hover);
+    color: var(--muted);
+    font-size: 11px;
+}
+/* The platform owner in somebody else's workspace: the pill is the warning. */
+.ws-pill--admin {
+    border-color: var(--status-warn);
+}
+.ws-pill--admin > .icon,
+.ws-pill--admin .ws-pill__role {
+    color: var(--warn-text);
+}
+.ws-pill--admin .ws-pill__role {
+    background: color-mix(in srgb, var(--status-warn) 16%, transparent);
+}
+.ws-panel {
+    display: grid;
+    gap: var(--space-3);
+    width: min(320px, calc(100vw - 16px));
+    padding: var(--space-4);
+    border-radius: var(--radius-panel);
+    border: 0.5px solid var(--edge-raised);
+    background: var(--menu);
+    box-shadow: var(--shadow-menu);
+    animation: panelIn 0.25s var(--ease-out) both;
+}
+.ws-panel[hidden] {
     display: none;
 }
 .ws-bar__label {
     font-size: 12px;
     color: var(--muted);
 }
-.ws-bar .select {
-    width: auto;
-    min-width: 0;
-    max-width: 100%;
-    flex: 0 1 260px;
+.ws-panel .chips {
+    align-items: center;
 }
 .ws-bar__admin {
-    display: inline-flex;
-    align-items: center;
+    display: flex;
+    align-items: flex-start;
     gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 10px;
     font-size: 12px;
     color: var(--warn-text);
-    border: 1px solid currentColor;
+    border: 1px solid color-mix(in srgb, var(--status-warn) 50%, transparent);
     overflow-wrap: anywhere;
+}
+.ws-bar__admin .icon {
+    flex: none;
+    margin-top: 1px;
 }
 .ws-bar__user {
     overflow-wrap: anywhere;
+}
+.ws-panel__hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--faint);
+}
+/* Room at the end of every page so the pill never hides the last row. */
+.has-ws-pill .work {
+    padding-bottom: calc(var(--space-8) + 56px);
+}
+@media (max-width: 760px) {
+    .ws-bar {
+        right: 12px;
+        bottom: calc(72px + env(safe-area-inset-bottom));
+    }
+    .has-ws-pill .work {
+        padding-bottom: calc(var(--space-7) + 56px);
+    }
 }
 .pw-panel {
     display: grid;
