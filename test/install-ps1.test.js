@@ -229,7 +229,8 @@ test('Protect-Dir: refuses pre-created or linked dirs, repairs a 3.2.2 data dir,
             'function Fail($msg) { "FAIL"; exit 3 }',
             '$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
             pick('Test-AdminOnly'),
-            pick('Find-ReparsePoint'),
+            pick('Test-TreeAdminOnly'),
+            pick('New-AdminDir'),
             pick('Protect-Dir'),
             // A dir hardened like install.ps1 leaves it (Administrators, SYSTEM, the user).
             'function New-Hardened($d) { New-Item -ItemType Directory $d | Out-Null; icacls $d /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*${userSid}:(OI)(CI)F" | Out-Null }',
@@ -260,6 +261,9 @@ test('Protect-Dir: refuses pre-created or linked dirs, repairs a 3.2.2 data dir,
         // A new dir is created and secured.
         r = run([`$d = ${q(path.join(base, 'fresh'))}`, 'Protect-Dir $d', "'safe=' + (Test-AdminOnly $d $userSid)"]);
         assert.deepEqual([r.status, r.out], [0, 'safe=True'], r.out);
+        // An admin-only dir with one file inside that others can write: refused (whole tree checked).
+        r = run([`$d = ${q(path.join(base, 'planted'))}`, 'New-Hardened $d', "$p = Join-Path $d 'plugins'; New-Item -ItemType Directory $p | Out-Null; $f = Join-Path $p 'evil.js'; Set-Content $f '1'; icacls $f /grant '*S-1-1-0:(M)' | Out-Null", 'Protect-Dir $d', "'done'"]);
+        assert.deepEqual([r.status, r.out], [3, 'FAIL'], r.out);
         // A junction inside an admin-only dir, or the dir itself a junction: refused.
         r = run([`$d = ${q(path.join(base, 'linked'))}`, 'New-Hardened $d', `New-Item -ItemType Junction -Path (Join-Path $d 'plugins') -Target ${q(squat)} | Out-Null`, 'Protect-Dir $d', "'done'"]);
         assert.deepEqual([r.status, r.out], [3, 'FAIL'], r.out);

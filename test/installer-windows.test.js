@@ -136,7 +136,10 @@ test('installer: a pre-created data dir is refused before anything is stopped; n
     const check = install.indexOf('RequireSafeExisting(DataDir, me);');
     assert.ok(check > 0, 'Install checks the data dir');
     assert.ok(check < install.indexOf('StopService();') && check < install.indexOf('Extract(CodeDir);'), 'before the service is stopped or files unpacked');
-    assert.match(cs, /if \(!AdminOnly\(dir, me\) \|\| HasReparsePoint\(dir\)\)/);
+    // The whole tree, not just the root; a new dir gets its ACL at creation.
+    assert.match(cs, /if \(!TreeAdminOnly\(dir, me\)\)/);
+    assert.match(cs, /CreateAdminDir\(dir\);/);
+    assert.match(cs, /Directory\.CreateDirectory\(dir, sec\);/);
     // A dir this run creates must be ours and empty.
     assert.match(cs, /Directory\.GetFileSystemEntries\(dir\)\.Length > 0/);
     // winget sits in the user's profile; it must not run elevated.

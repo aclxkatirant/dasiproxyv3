@@ -142,27 +142,40 @@ class Installer
         return true;
     }
 
-    // True when a junction or symlink sits anywhere below dir (not followed).
-    static bool HasReparsePoint(string dir)
+    // AdminOnly for dir and every file and folder below it (junctions and
+    // symlinks fail AdminOnly, so none is followed).
+    static bool TreeAdminOnly(string dir, string me)
     {
+        if (!AdminOnly(dir, me)) return false;
         var stack = new Stack<string>();
         stack.Push(dir);
         while (stack.Count > 0)
             foreach (var e in Directory.GetFileSystemEntries(stack.Pop()))
             {
-                var a = File.GetAttributes(e);
-                if ((a & FileAttributes.ReparsePoint) != 0) return true;
-                if ((a & FileAttributes.Directory) != 0) stack.Push(e);
+                if (!AdminOnly(e, me)) return false;
+                if ((File.GetAttributes(e) & FileAttributes.Directory) != 0) stack.Push(e);
             }
-        return false;
+        return true;
     }
 
-    // An existing data or backup dir is used only when it is already
-    // admin-only with no junction or symlink inside (see SecureDir).
+    // Creates dir with a protected ACL (Administrators and SYSTEM only) in
+    // one step: a folder created plainly in ProgramData inherits "Users may
+    // create files" and could be filled before its ACL is set.
+    static void CreateAdminDir(string dir)
+    {
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(true, false);
+        foreach (var sid in new[] { "S-1-5-32-544", "S-1-5-18" })
+            sec.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid), FileSystemRights.FullControl, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        Directory.CreateDirectory(dir, sec);
+    }
+
+    // An existing data or backup dir is used only when it and everything in
+    // it are already admin-only, with no junction or symlink (see SecureDir).
     static void RequireSafeExisting(string dir, string me)
     {
         if (!Directory.Exists(dir) && !File.Exists(dir)) return;
-        if (!AdminOnly(dir, me) || HasReparsePoint(dir))
+        if (!TreeAdminOnly(dir, me))
             throw new InstallError(dir + " onceden olusturulmus ve yalnizca yoneticilerin yazabildigi bir klasor degil (ya da icinde baglanti var); icerigine guvenilmedi, kurulum durduruldu. Klasoru inceleyip silin ya da tasiyin, sonra tekrar deneyin.");
     }
 
@@ -180,7 +193,7 @@ class Installer
         if (Directory.Exists(dir) || File.Exists(dir)) RequireSafeExisting(dir, me);
         else
         {
-            Directory.CreateDirectory(dir);
+            CreateAdminDir(dir);
             string owner = Directory.GetAccessControl(dir).GetOwner(typeof(SecurityIdentifier)).Value;
             if ((owner != me && Array.IndexOf(AdminSids, owner) < 0) || Directory.GetFileSystemEntries(dir).Length > 0)
                 throw new InstallError(dir + " olusturulurken baska biri tarafindan degistirildi; kurulum durduruldu.");

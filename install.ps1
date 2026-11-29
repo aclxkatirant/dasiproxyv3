@@ -121,35 +121,52 @@ if ($env:DASIIPROXY_YES -ne '1') {
     if ($answer -notmatch '^(e|evet|y)$') { Write-Host 'İptal edildi.'; exit 0 }
 }
 
-# True when a junction or symlink sits anywhere below $Dir (not followed).
-function Find-ReparsePoint([string]$Dir) {
+# Test-AdminOnly for $Dir and every file and folder below it (junctions and
+# symlinks fail Test-AdminOnly, so none is followed).
+function Test-TreeAdminOnly([string]$Dir) {
+    if (-not (Test-AdminOnly $Dir $userSid)) { return $false }
     $stack = New-Object System.Collections.Stack
     $stack.Push($Dir)
     while ($stack.Count) {
         foreach ($e in [IO.Directory]::GetFileSystemEntries($stack.Pop())) {
-            $a = [IO.File]::GetAttributes($e)
-            if ($a -band [IO.FileAttributes]::ReparsePoint) { return $true }
-            if ($a -band [IO.FileAttributes]::Directory) { $stack.Push($e) }
+            if (-not (Test-AdminOnly $e $userSid)) { return $false }
+            if ([IO.File]::GetAttributes($e) -band [IO.FileAttributes]::Directory) { $stack.Push($e) }
         }
     }
-    return $false
+    return $true
+}
+
+# Creates $Dir with a protected ACL (Administrators, SYSTEM, the user) in one
+# step: a folder created plainly in ProgramData inherits "Users may create
+# files" and could be filled before its ACL is set. Windows PowerShell has
+# the .NET Framework overload; PowerShell 7 the FileSystemAclExtensions one.
+function New-AdminDir([string]$Dir) {
+    $sec = New-Object System.Security.AccessControl.DirectorySecurity
+    $sec.SetAccessRuleProtection($true, $false)
+    foreach ($sid in 'S-1-5-32-544', 'S-1-5-18', $userSid) {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+        $sec.AddAccessRule($rule)
+    }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { [void][IO.Directory]::CreateDirectory($Dir, $sec) }
+    else { [System.IO.FileSystemAclExtensions]::Create((New-Object IO.DirectoryInfo $Dir), $sec) }
 }
 
 # Only Administrators, SYSTEM and the current user (PM2 runs as that user)
 # may read the data dir and the backups (they hold secrets.json). Any user may
 # create a folder in ProgramData first and fill it (plugins/, config.json), so
 # an existing dir is used only when it is already admin-only with no junction
-# or symlink inside; otherwise the install stops before touching anything. A
-# dir this run creates must be ours and empty. Then: owner Administrators,
+# or symlink inside and everything in it is admin-only too; otherwise the
+# install stops before touching anything. A dir this run creates gets its ACL
+# at creation and must be ours and empty. Then: owner Administrators,
 # explicit entries reset, the grants by SID (see header), everything inside
 # reset to inherit them, and the result checked.
 function Protect-Dir([string]$Dir) {
     if (Test-Path -LiteralPath $Dir) {
-        if (-not (Test-AdminOnly $Dir $userSid) -or (Find-ReparsePoint $Dir)) {
+        if (-not (Test-TreeAdminOnly $Dir)) {
             Fail "$Dir önceden oluşturulmuş ve yalnızca yöneticilerin yazabildiği bir klasör değil (ya da içinde bağlantı var); içeriğine güvenilmedi. Klasörü inceleyip silin ya da taşıyın, sonra tekrar deneyin."
         }
     } else {
-        New-Item -ItemType Directory -Path $Dir | Out-Null
+        New-AdminDir $Dir
         $owner = (Get-Acl -LiteralPath $Dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
         if (($owner -notin @('S-1-5-32-544', 'S-1-5-18', $userSid)) -or @(Get-ChildItem -LiteralPath $Dir -Force).Count) {
             Fail "$Dir oluşturulurken başka biri tarafından değiştirildi."
