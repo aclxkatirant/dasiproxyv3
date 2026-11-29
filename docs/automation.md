@@ -16,7 +16,7 @@ keeps only a SHA-256 hash.
 | `rules:write` | `/api/v1/rules*` |
 | `cache:write` | `/api/v1/cache/purge` |
 | `attack:write` | `/api/v1/attack` |
-| `config:write` | `/api/config` (secrets only with `admin`), `/api/reload`, `/api/v1/config/*` |
+| `config:write` | `/api/config`, `/api/reload`, `/api/v1/config/*`. Secrets and sensitive settings need `admin`: outbound targets (webhooks, notifications), plugins, TLS, IP trust and whitelist, and where Cloudflare points the sites (`serverPublicIp`, `serverPublicIpv6`, `enableCloudflare`, `cfZoneId`, `cfZones`) |
 | `admin` | everything above and every other write endpoint |
 
 Never with a token: login, logout, session, password, 2FA, dpsession key

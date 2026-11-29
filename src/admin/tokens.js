@@ -42,9 +42,11 @@ function scopeFor(key) {
 
 const sha = (s) => crypto.createHash('sha256').update(s).digest();
 
-// Settings that can send data out, run code, open the proxy or change TLS:
-// only an admin token may change them (POST /api/config, config apply).
-const ADMIN_SETTINGS = new Set(['multiUser', 'workspaces', 'webhooks', 'plugins', 'notifications', 'ipWhitelist', 'https', 'acme', 'workers', 'cloudflareBanSync', 'statusPage', 'trustedProxies', 'cloudflareTunnelProxies', 'requireCloudflare', 'maintenanceMode', 'enableDpSessionApi', 'dpSessionApiDomain']); // lint-allow: setting names, not paths
+// Settings that can send data out, run code, open the proxy, change TLS or
+// decide where Cloudflare points the sites (server IPs, zones: the next DNS
+// sync writes them into the records of every route): only an admin token may
+// change them (POST /api/config, config apply).
+const ADMIN_SETTINGS = new Set(['serverPublicIp', 'serverPublicIpv6', 'enableCloudflare', 'cfZoneId', 'cfZones', 'multiUser', 'workspaces', 'webhooks', 'plugins', 'notifications', 'ipWhitelist', 'https', 'acme', 'workers', 'cloudflareBanSync', 'statusPage', 'trustedProxies', 'cloudflareTunnelProxies', 'requireCloudflare', 'maintenanceMode', 'enableDpSessionApi', 'dpSessionApiDomain']); // lint-allow: setting names, not paths
 
 // Extra scopes a config document needs besides config:write.
 function scopesForDoc(doc) {

@@ -86,6 +86,14 @@ test('API tokens: scopes enforced, no CSRF needed, secrets need admin, tokens ca
         // Sensitive settings need admin; webhook URLs are redacted for non-admin tokens.
         assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { webhooks: [{ id: 'x', url: 'https://evil.example.com/' }] })).status, 403);
         assert.equal((await bearer(ctx, tok, 'POST', '/api/config', { ipWhitelist: ['0.0.0.0/0'] })).status, 403);
+        // Where Cloudflare points the sites: the next DNS sync would write these
+        // into every route's records, so config:write alone must not change them.
+        for (const part of [{ serverPublicIp: '203.0.113.66' }, { serverPublicIpv6: '2001:db8::66' }, { cfZoneId: 'b'.repeat(32) }, { enableCloudflare: true }]) {
+            assert.equal((await bearer(ctx, tok, 'POST', '/api/config', part)).status, 403, JSON.stringify(part));
+            const doc = { dasiiproxy: 'config', version: 1, settings: part };
+            assert.equal((await bearer(ctx, tok, 'POST', '/api/v1/config/apply', { doc, dryRun: true })).status, 403, JSON.stringify(part));
+        }
+        assert.notEqual((await admin(ctx, 'GET', '/api/config')).json.serverPublicIp, '203.0.113.66');
         await admin(ctx, 'POST', '/api/config', { webhooks: [{ id: 'siem', url: 'https://siem.example.com/hooks/SECRETPATH' }] });
         const seen = JSON.stringify((await bearer(ctx, tok, 'GET', '/api/config')).json) + JSON.stringify((await bearer(ctx, tok, 'GET', '/api/v1/config/export')).json) + JSON.stringify((await bearer(ctx, tok, 'GET', '/api/v1/webhooks')).json);
         assert.equal(seen.includes('SECRETPATH'), false);
