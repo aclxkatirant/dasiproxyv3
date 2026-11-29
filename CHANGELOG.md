@@ -4,6 +4,20 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Security
+
+- Upstreams no longer receive client-sent client IP headers. `X-Real-IP`
+  was dropped before, but `CF-Connecting-IP`, `True-Client-IP` and
+  `Forwarded` from the client passed through; with `requireCloudflare: false`
+  a direct client could hand an app that trusts `CF-Connecting-IP` any
+  address. They are now dropped (with `CF-Connecting-IPv6`, `X-Client-IP`,
+  `X-Cluster-Client-IP`), and `CF-Connecting-IP` is set to the verified IP
+  for requests that came through Cloudflare.
+- API tokens: `serverPublicIp`, `serverPublicIpv6`, `enableCloudflare`,
+  `cfZoneId` and `cfZones` now need the `admin` scope. A `config:write`
+  token could set the server IP, and the next DNS sync pointed every
+  route's Cloudflare records at it, in the workspaces too.
+
 ## [3.2.2] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Windows installer

@@ -21,7 +21,17 @@ Previous release report: docs/v3.2.1-report.md.
   Also fixed: Windows PowerShell started from pwsh (PSModulePath), and a
   flaky token leak assert (secret split on "_").
 
+- Cloudflare security review (after v3.2.2, unreleased on main): fixed
+  client IP headers passed to upstreams (forward.js) and the Cloudflare
+  target settings missing from ADMIN_SETTINGS (tokens.js).
+
 ## Next
+
+- Open from that review: other Cloudflare accounts can reach the origin
+  through the edge (docs should recommend Tunnel or zone-level AOP with an
+  own certificate; port 80 has no mTLS); workspace export holds the
+  plaintext cfApiToken; viewer GET /api/v1/cloudflare/dns is unthrottled;
+  DNS delete uses the raw domain (handlers.js:598).
 
 - CodeQL on main is red for one known finding only:
   js/remote-property-injection at src/proxy/forward.js:250 (upstream
