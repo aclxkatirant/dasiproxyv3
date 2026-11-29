@@ -15,6 +15,8 @@
 //     workspace
 // plus mixed ids (A's URL, B's object ids), path traversal and id guessing,
 // header / query / body tricks, export contents, and the live streams.
+// Extra users of the default workspace (editor, viewer; v3.2.1) walk the
+// same table: the default workspace by role, nothing of A, B or the platform.
 // An endpoint that is in the route table or in the document but was not
 // exercised here fails the build. The same table is walked once more with
 // multi-user mode OFF: every multi-user endpoint must be 404 and the
@@ -59,6 +61,7 @@ const DOCUMENTED = (() => {
 // ---- fixtures
 const B_NEEDLE = /beta-needle|BetaNeedle|203\.0\.113\.222|beta\.(owner|editor|viewer)|Beta Space/;
 const DEFAULT_NEEDLE = /default-needle|DefaultNeedle|Default Space Rule/;
+const A_NEEDLE = /alfa-needle|AlfaUA|203.0.113.111|198.51.100.111|alfa.(owner|editor|viewer)|Alfa Space|alfa.test/;
 const PASS = 'correct horse battery staple';
 let ctx;
 let upstream;
@@ -66,6 +69,7 @@ let dash;
 let A;
 let B;
 let outsider;
+let D; // extra users of the default workspace
 let aToken;
 const covered = new Set();
 let checks = 0;
@@ -124,6 +128,15 @@ const noLeak = (res, what, { alsoDefault = true } = {}) => {
     assert.equal(text.includes(B.id), false, `${what}: the id of workspace B in the answer`);
     if (alsoDefault) assert.equal(DEFAULT_NEEDLE.test(text), false, `${what}: data of the default workspace in the answer: ${(DEFAULT_NEEDLE.exec(text) || [])[0]}`);
 };
+// For the default workspace's extra users: nothing of A or B.
+const foreign = (res, what) => {
+    checks++;
+    const text = `${res.text}
+${JSON.stringify(res.headers)}`;
+    assert.equal(B_NEEDLE.test(text), false, `${what}: data of workspace B in the answer: ${(B_NEEDLE.exec(text) || [])[0]}`);
+    assert.equal(A_NEEDLE.test(text), false, `${what}: data of workspace A in the answer: ${(A_NEEDLE.exec(text) || [])[0]}`);
+    assert.equal(text.includes(B.id) || text.includes(A.id), false, `${what}: the id of another workspace in the answer`);
+};
 
 before(async () => {
     upstream = await startUpstream();
@@ -139,6 +152,7 @@ before(async () => {
     A = await makeWorkspace('Alfa Space', 'alfa', 'alfa.test');
     B = await makeWorkspace('Beta Space', 'beta', 'beta-needle.test');
     outsider = await makeUser('no.workspace', null, null);
+    D = { editor: await makeUser('dflt.editor', 'default', 'editor'), viewer: await makeUser('dflt.viewer', 'default', 'viewer') };
     aToken = { authorization: `Bearer ${A.token}` };
 });
 after(async () => {
@@ -498,6 +512,203 @@ test('other surfaces: metrics, proxy answers, status and error pages, platform o
     assert.equal((await call(B.owner, 'GET', `${B.base}/admin-access?limit=500`)).json.entries.length, before + 1);
 });
 
+test('extra users of the default workspace: its data under their role, nothing of A or B, nothing of the platform', async () => {
+    const RANK = { viewer: 1, editor: 2, owner: 3, platform: 4 };
+    const may = (have, need) => RANK[have] >= RANK[need || 'platform'];
+    const actors = [['editor', D.editor], ['viewer', D.viewer]];
+    const body = { id: 'owner', username: 'beta.owner', name: 'x', role: 'owner', status: 'disabled', password: 'A-strong-password-1234', passphrase: PASS, export: 'x' };
+    // Workspace routes: other workspaces do not exist for them; the default
+    // workspace answers on its scoped and on its legacy path, by role.
+    for (const r of ROUTES.filter((x) => x.level === 'workspace' && x.path !== '/api/events')) {
+        const key = `${r.method} ${r.path}`;
+        for (const [role, headers] of actors) {
+            for (const w of [A, B]) {
+                const res = await call(headers, r.method, r.scoped.replace('{id}', w.id));
+                assert.equal(res.status, 404, `default ${role} on ${w.tag}: ${key} -> ${res.status}`);
+                assert.equal(res.json.code, 'workspace.notFound');
+                foreign(res, `default ${role} ${key} on ${w.tag}`);
+            }
+            for (const p of [r.scoped.replace('{id}', 'default'), r.path]) {
+                const res = await call(headers, r.method, p);
+                if (may(role, r.role)) assert.ok(res.status < 500 && res.status !== 401 && (res.json || {}).code !== 'workspace.notFound', `default ${role}: ${r.method} ${p} -> ${res.status} ${res.text.slice(0, 120)}`);
+                else assert.equal(res.status, 403, `default ${role}: ${r.method} ${p} -> ${res.status}`);
+                foreign(res, `default ${role} ${r.method} ${p}`);
+            }
+        }
+    }
+    // Platform routes: refused on the legacy path, absent under the default workspace.
+    for (const r of ROUTES.filter((x) => x.level === 'platform')) {
+        for (const [role, headers] of actors) {
+            const res = await call(headers, r.method, r.path);
+            assert.equal(res.status, 403, `default ${role}: ${r.method} ${r.path} -> ${res.status}`);
+            foreign(res, `default ${role} ${r.path}`);
+            const under = await call(headers, r.method, `/api/v1/workspaces/default${r.path.replace(/^\/api(\/v1)?/, '')}`);
+            assert.ok([404, 405].includes(under.status), `${r.path} under default -> ${under.status}`);
+        }
+    }
+    // Management: platform pages refused, other workspaces absent, owner-level routes of default refused.
+    for (const r of ROUTES.filter((x) => x.level === 'manage')) {
+        const key = `${r.method} ${r.path}`;
+        if (key === 'POST /api/v1/me/logout-all') continue;
+        for (const [role, headers] of actors) {
+            if (r.path.includes('{id}')) {
+                for (const w of [A, B]) {
+                    const res = await call(headers, r.method, r.path.replace('{id}', w.id), body);
+                    assert.equal(res.status, 404, `default ${role}: ${key} on ${w.tag} -> ${res.status}`);
+                    foreign(res, `default ${role} ${key} on ${w.tag}`);
+                }
+                const res = await call(headers, r.method, r.path.replace('{id}', 'default'), body);
+                if (r.role !== 'platform' && may(role, r.role)) assert.equal(res.status, 200, `default ${role}: ${key} on default -> ${res.status}`);
+                else assert.equal(res.status, 403, `default ${role}: ${key} on default -> ${res.status}`);
+                foreign(res, `default ${role} ${key} on default`);
+            } else {
+                const res = await call(headers, r.method, `${r.path}${r.method === 'GET' ? '?username=beta.owner&limit=500' : ''}`, body);
+                assert.equal(res.status, r.role === 'platform' ? 403 : 200, `default ${role}: ${key} -> ${res.status}`);
+                foreign(res, `default ${role} ${key}`);
+            }
+        }
+    }
+    assert.equal(ctx.app.registry.findUser('beta.owner').status, 'active');
+    assert.equal(ctx.app.registry.findUser('admin').status, 'active');
+
+    // Their view: the default workspace only, no platform facts or settings.
+    const me = (await call(D.viewer, 'GET', '/api/v1/me')).json;
+    assert.deepEqual([me.isPlatformAdmin, me.workspaces.map((w) => `${w.id}:${w.role}`)], [false, ['default:viewer']]);
+    const allowed = ['ipWhitelist', 'rateLimit', 'rateLimitBanMultiplier', 'enableAccessLogs', 'enableCloudflare', 'statusPage', 'timezone', 'maintenanceMode', 'secrets'];
+    for (const [role, headers] of actors) {
+        const config = (await call(headers, 'GET', '/api/config')).json;
+        assert.deepEqual(Object.keys(config).filter((k) => !allowed.includes(k)), [], `${role} sees platform settings`);
+        assert.deepEqual(config.secrets, {});
+        const summary = (await call(headers, 'GET', '/api/summary')).json;
+        assert.equal(summary.uptime, undefined);
+        assert.equal(summary.live.memory, undefined);
+        assert.equal(summary.live.workers, null);
+        assert.equal(summary.live.atr, null);
+        assert.equal(summary.live.attack.override, null);
+        assert.deepEqual(summary.posture, { score: null, checks: [] });
+        assert.deepEqual(Object.keys(summary.config).filter((k) => !allowed.includes(k)), []);
+        assert.deepEqual(Object.keys(summary.vhosts), ['default-needle.test']);
+        assert.deepEqual(Object.keys(summary.live.health).filter((h) => h !== 'default-needle.test'), [], 'host health of another workspace in the default summary');
+        const status = (await call(headers, 'GET', '/api/status')).json;
+        assert.equal(status.uptime, undefined);
+        assert.equal(status.totalMemory, undefined);
+    }
+    // The platform owner's own summary of the default workspace is scoped to its routes too (v3.2.0 fix).
+    const ownerSummary = (await admin(ctx, 'GET', '/api/summary')).json;
+    assert.deepEqual(Object.keys(ownerSummary.live.health).filter((h) => h !== 'default-needle.test'), []);
+    assert.ok(ownerSummary.uptime >= 0);
+
+    // In the default workspace the whitelist, bans, rules and settings are the
+    // platform's global stores (they act on every workspace's traffic), and its
+    // notification channels, certificates, Cloudflare and error pages are the
+    // platform's: refused to its extra members whatever the role or body.
+    const ruleBody = { id: 'reach-all', name: 'reach all', when: { all: [{ field: 'path', op: 'eq', value: '/alfa-needle-path' }] }, action: { type: 'block', status: 403 } };
+    for (const [m, p, b] of [
+        ['POST', '/api/whitelist/add', { ip: '203.0.113.250' }],
+        ['POST', '/api/whitelist/delete', { ip: '203.0.113.99' }],
+        ['POST', '/api/bans/add', { target: '203.0.113.251' }],
+        ['POST', '/api/bans/remove', { target: '203.0.113.111' }],
+        ['POST', '/api/sessions/ban', { sid: 'x' }],
+        ['POST', '/api/v1/rules', ruleBody],
+        ['POST', '/api/v1/rules/update', { ...ruleBody, id: 'default-needle-rule' }],
+        ['POST', '/api/v1/rules/delete', { id: 'default-needle-rule' }],
+        ['POST', '/api/v1/rules/toggle', { id: 'default-needle-rule', enabled: false }],
+        ['POST', '/api/v1/rules/toggle', { id: 'builtin:waf', enabled: false }],
+        ['POST', '/api/v1/rules/reorder', { order: ['default-needle-rule'] }],
+        ['POST', '/api/v1/rules/rollback', { version: 1 }],
+        ['POST', '/api/config', { ipWhitelist: ['203.0.113.252'] }],
+        ['POST', '/api/config', { wafMode: 'off' }],
+        ['POST', '/api/v1/notify/test', { channel: 'x' }],
+        ['POST', '/api/v1/error-pages', { code: 403, html: '<h1>x</h1>' }],
+        ['GET', '/api/v1/notify'],
+        ['GET', '/api/v1/certs'],
+        ['GET', '/api/v1/cloudflare/dns'],
+        ['GET', '/api/v1/cloudflare/bans'],
+        ['GET', '/api/v1/error-pages'],
+        ['GET', '/api/v1/attack'],
+    ]) {
+        for (const [role, headers] of actors) {
+            for (const path0 of [p, `/api/v1/workspaces/default${p.replace(/^\/api(\/v1)?/, '')}`]) {
+                const res = await call(headers, m, path0, b);
+                assert.equal(res.status, 403, `default ${role}: ${m} ${path0} -> ${res.status}`);
+            }
+        }
+    }
+    assert.equal(ctx.app.settings.get().wafMode !== 'off', true);
+    assert.equal(ctx.app.settings.get().ipWhitelist.includes('203.0.113.250'), false);
+    const bans = (await admin(ctx, 'GET', '/api/bans')).text;
+    assert.equal(bans.includes('203.0.113.251'), false);
+    assert.deepEqual((await admin(ctx, 'GET', '/api/v1/rules')).json.rules.filter((r) => !String(r.id).startsWith('builtin:')).map((r) => [r.id, r.enabled]), [['default-needle-rule', true]]);
+    // Traffic of A is untouched by anything they tried.
+    assert.equal((await request(ctx.ports.proxy, { path: '/alfa-needle-path', headers: cfHeaders('alfa.test', { 'cf-connecting-ip': '198.51.100.5' }) })).status, 200);
+    // What an editor of default can change: its own routes' options and cache.
+    assert.equal((await call(D.editor, 'POST', '/api/v1/routes/options', { domain: 'default-needle.test', options: { compress: true } })).status, 200);
+    assert.equal((await call(D.editor, 'POST', '/api/v1/routes/options', { domain: 'alfa.test', options: { maintenance: true } })).status >= 400, true);
+    assert.equal((await call(D.editor, 'POST', '/api/v1/cache/purge', { domain: 'default-needle.test' })).status, 200);
+    assert.equal((await call(D.viewer, 'POST', '/api/v1/routes/options', { domain: 'default-needle.test', options: { compress: false } })).status, 403);
+    // Routes are the platform owner's, as everywhere (decision 2).
+    assert.equal((await call(D.editor, 'POST', '/api/vhosts/add', { domain: 'sneaky.test', port: upstream.port })).status, 403);
+
+    // A status page of another workspace is never logged in the default workspace.
+    await request(ctx.ports.proxy, { headers: cfHeaders('status.alfa.test') });
+    await request(ctx.ports.proxy, { path: '/status.json', headers: cfHeaders('status.beta-needle.test') });
+    for (const p of ['/api/access-logs', '/api/decisions?limit=200', '/api/sessions/list', '/api/metrics']) {
+        for (const headers of [D.viewer, ctx.authHeaders]) {
+            const res = await call(headers, 'GET', p);
+            assert.equal(res.status, 200, p);
+            assert.equal(/status\.(alfa|beta-needle)\.test/.test(res.text), false, `${p}: a status page request of another workspace is logged in default`);
+            // The platform owner's numbers are the platform's (all workspaces); the members' are default's own.
+            if (headers === D.viewer) foreign(res, `default ${p}`);
+        }
+    }
+
+    // The live stream of the default workspace: its own events, no machine facts.
+    const s = await new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port: dash, path: '/api/events', headers: D.viewer }, (res) => {
+            let text = '';
+            res.on('data', (c) => (text += c));
+            resolve({ status: res.statusCode, req, text: () => text });
+        });
+        req.on('error', reject);
+        req.end();
+    });
+    assert.equal(s.status, 200);
+    await request(ctx.ports.proxy, { path: '/beta-needle-blocked', headers: cfHeaders('beta-needle.test', { 'user-agent': 'Mozilla/5.0 BetaNeedleUA', 'cf-connecting-ip': '198.51.100.222' }) });
+    await request(ctx.ports.proxy, { path: '/alfa-needle-blocked', headers: cfHeaders('alfa.test', { 'cf-connecting-ip': '198.51.100.111' }) });
+    await request(ctx.ports.proxy, { path: '/default-needle-blocked', headers: cfHeaders('default-needle.test', { 'cf-connecting-ip': '198.51.100.99' }) });
+    await new Promise((res) => setTimeout(res, 500));
+    const text = s.text();
+    s.req.destroy();
+    assert.match(text, /default-needle-blocked/);
+    assert.equal(/"memory"|"loadAvg"/.test(text), false, 'machine facts in the stream of a default member');
+    foreign({ text, headers: {} }, 'stream of default (viewer)');
+
+    // The platform owner stays the only owner of the default workspace.
+    const members = (await admin(ctx, 'GET', '/api/v1/workspaces/default/members')).json;
+    assert.deepEqual(members.roles, ['viewer', 'editor']);
+    assert.deepEqual(members.members.map((m) => `${m.username}:${m.role}${m.locked ? ':locked' : ''}`), ['admin:owner:locked', 'dflt.editor:editor', 'dflt.viewer:viewer']);
+    for (const [p, b, status] of [
+        ['/api/v1/workspaces/default/members/set', { username: 'dflt.editor', role: 'owner' }, 409],
+        ['/api/v1/workspaces/default/members/set', { username: 'admin', role: 'viewer' }, 404],
+        ['/api/v1/workspaces/default/members/remove', { username: 'admin' }, 409],
+        ['/api/v1/users/status', { id: 'owner', status: 'disabled' }, 409],
+        ['/api/v1/users', { username: 'dflt.second.owner', password: 'A-strong-password-1234', workspaceId: 'default', role: 'owner' }, 409],
+    ]) {
+        const res = await admin(ctx, 'POST', p, b);
+        assert.equal(res.status, status, `${p} ${JSON.stringify(b)} -> ${res.status}`);
+    }
+    assert.equal(ctx.app.registry.findUser('dflt.second.owner'), null, 'a refused role left an account behind');
+    assert.equal(ctx.app.registry.roleOf('owner', 'default'), 'platform');
+    assert.equal(ctx.app.registry.roleOf(ctx.app.registry.findUser('dflt.editor').id, 'default'), 'editor');
+
+    // A disabled extra user is out at once and cannot sign in.
+    const tmp = await makeUser('dflt.tmp', 'default', 'viewer');
+    const tmpId = ctx.app.registry.findUser('dflt.tmp').id;
+    assert.equal((await admin(ctx, 'POST', '/api/v1/users/status', { id: tmpId, status: 'disabled' })).status, 200);
+    assert.equal((await call(tmp, 'GET', '/api/bans')).status, 401);
+    assert.equal((await request(dash, { method: 'POST', path: '/api/login', body: { username: 'dflt.tmp', password: 'Leak-suite-dflt.tmp-pw-1' } })).status, 401);
+});
+
 test('coverage: every endpoint of the route table and of the document was exercised', () => {
     const all = ROUTES.map((r) => `${r.method} ${r.path}`);
     assert.deepEqual(all.filter((k) => !covered.has(k)), [], 'endpoints the leak suite did not cover');
@@ -526,6 +737,9 @@ test('multi-user mode off: every multi-user endpoint is 404, data stays, single-
         assert.equal((await call(A.owner, 'GET', '/api/session')).json.authenticated, false);
         assert.equal((await request(dash, { method: 'POST', path: '/api/login', body: { username: 'alfa.owner', password: 'Leak-suite-alfa.owner-pw-1' } })).status, 401);
         assert.equal((await call(A.owner, 'GET', '/api/bans')).status, 401);
+        // So are the default workspace's extra users.
+        assert.equal((await call(D.editor, 'GET', '/api/bans')).status, 401);
+        assert.equal((await request(dash, { method: 'POST', path: '/api/login', body: { username: 'dflt.editor', password: 'Leak-suite-dflt.editor-pw-1' } })).status, 401);
         // The single-user login and API work as in 3.1.
         const session = (await request(dash, { path: '/api/session' })).json;
         assert.deepEqual(Object.keys(session).sort(), ['authenticated', 'csrfToken', 'passwordSet', 'totpEnabled']);

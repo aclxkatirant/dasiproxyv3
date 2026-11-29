@@ -29,7 +29,7 @@ Plugins are trusted code and see all traffic of all workspaces (see
 | --- | --- | --- |
 | Platform owner | Platform Yöneticisi | The existing dashboard account. The only platform admin. Cannot be deleted, disabled or demoted. User name `admin`. |
 | Workspace | Çalışma Alanı | A set of routes with everything that belongs to them. Has a random id (`ws_` + 20 hex characters); the slug is for display only. |
-| `default` workspace | | The platform owner's own workspace: the 3.1 installation. It has no other members. |
+| `default` workspace | Varsayılan | The platform owner's own workspace: the 3.1 installation. The platform owner is its only owner; since 3.2.1 it can also have editors and viewers (see below). |
 | Member | Üye | A user account with a role in a workspace. |
 | Role | Sahip / Düzenleyici / İzleyici | `owner`, `editor`, `viewer`. |
 | Quota | Kota | Per-workspace limits set by the platform owner. |
@@ -106,6 +106,54 @@ creates accounts.
 Secret values are never shown to anyone, the platform owner included. The
 dashboard and the API show "set / not set" and the last four characters'
 fingerprint.
+
+### The default workspace
+
+Since 3.2.1 the platform owner can add extra users to the `default`
+workspace as well: in "Kullanıcı Ekle" pick the default workspace (or
+`dasiiproxy user create <name> --workspace default --role editor|viewer`).
+Accounts are made exactly as for other workspaces: one-time password,
+forced change at first login, no invitations. The workspace's Üyeler page
+lists the platform owner (locked) and the extra users, with role change,
+disable and password reset.
+
+- Roles there are **Düzenleyici** (editor) and **İzleyici** (viewer) only.
+  The platform owner is the only **Sahip** of `default`; the server refuses
+  the owner role for anyone else (`workspace.default.role`), and nobody can
+  remove, demote or disable the platform owner. An owner role would let
+  another person manage the members and secrets of the platform owner's own
+  workspace.
+- They see the default workspace's data only: its routes, rules, bans,
+  whitelist, logs, sessions and statistics (requests to its own routes, not
+  the platform totals). They do not see other workspaces, the platform
+  pages (Çalışma Alanları, Platform Denetimi, Kullanıcılar, Entegrasyonlar,
+  Sertifikalar), platform settings, notification channels, certificates,
+  Cloudflare state, facts about the machine (memory, uptime, workers), the
+  platform posture checks, or any secret.
+- In `default` the whitelist, bans, rules and settings are the platform's
+  global stores: they act on the traffic of every workspace (a rule without
+  a host scope applies everywhere). So the extra users cannot change them,
+  whatever their role; the server refuses those routes
+  (`DEFAULT_MEMBER_DENIED` in `src/admin/routes.js`). An editor of
+  `default` changes the options of its routes (maintenance, methods, body
+  limit, timeouts, microcache, compression), purges its cache and runs
+  what-if tests and dry runs.
+- Admin access auditing is unchanged: `default` is the platform owner's own
+  workspace, so the owner opening it is not "cross-workspace access" and is
+  not written to a Yönetici Erişimleri log.
+
+Use `default` for your own sites and for people you trust to work on them.
+Other people's sites belong in their own workspaces, where they are owners,
+their data is theirs, and your access to it is logged for them.
+
+| Action in `default` | Platform owner | Editor | Viewer |
+| --- | :-: | :-: | :-: |
+| See its routes, statistics, decisions, bans, rules, sessions, logs | yes | yes | yes |
+| Route options of its routes, cache purge | yes | yes | no |
+| Rules, bans, whitelist (global stores) | yes | read | read |
+| Create or delete a route; change its target | yes | no | no |
+| Platform settings, notification channels, certificates, Cloudflare, error pages, secrets, API tokens, audit log | yes | no | no |
+| Members of `default` | yes | no | no |
 
 ## What is shared and what is not
 

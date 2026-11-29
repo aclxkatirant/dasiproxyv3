@@ -18,7 +18,7 @@
 const { t } = require('../i18n');
 const { HttpError, readBody } = require('./http');
 const { hashPassword, passwordProblem } = require('./password');
-const { RegistryError, ROLES } = require('../workspaces/registry');
+const { RegistryError, ROLES, DEFAULT_ROLES } = require('../workspaces/registry');
 const { DEFAULT_WORKSPACE, OWNER_USER, isUserId, isWorkspaceId } = require('../workspaces/ids');
 const { exportWorkspace, restoreWorkspace } = require('../workspaces/export');
 const { ensurePlatformSecret } = require('../workspaces/migrate');
@@ -145,14 +145,23 @@ function createManagement(deps, shared) {
         },
 
         // ---- members (workspace owner or platform owner)
-        'GET /api/v1/workspaces/{id}/members': ({ workspaceId }) => ({
-            roles: ROLES,
-            members: registry
-                .membersOf(workspaceId)
-                .map((m) => [registry.getUser(m.userId), m.role])
-                .filter(([u]) => u)
-                .map(([u, role]) => ({ username: u.username, role, status: u.status, twoFactor: u.twoFactor })),
-        }),
+        // In the default workspace the platform owner is listed first, as its
+        // owner, locked: nobody can change, disable or remove that row.
+        'GET /api/v1/workspaces/{id}/members': ({ workspaceId }) => {
+            const isDefault = workspaceId === DEFAULT_WORKSPACE;
+            const owner = registry.getUser(OWNER_USER);
+            return {
+                roles: isDefault ? DEFAULT_ROLES : ROLES,
+                members: [
+                    ...(isDefault ? [{ username: owner.username, role: 'owner', status: 'active', twoFactor: Boolean(settings && settings.get().totpSecret), locked: true }] : []),
+                    ...registry
+                        .membersOf(workspaceId)
+                        .map((m) => [registry.getUser(m.userId), m.role])
+                        .filter(([u]) => u)
+                        .map(([u, role]) => ({ username: u.username, role, status: u.status, twoFactor: u.twoFactor })),
+                ],
+            };
+        },
         'POST /api/v1/workspaces/{id}/members/set': async ({ req, workspaceId }) => {
             const body = await readBody(req);
             const user = registry.findUser(String(body.username || ''));
@@ -165,6 +174,7 @@ function createManagement(deps, shared) {
             const body = await readBody(req);
             const user = registry.findUser(String(body.username || ''));
             if (!user) throw new HttpError(404, 'membership.notFound', t('errors.membership_notFound'));
+            if (user.id === OWNER_USER) throw new HttpError(409, 'user.owner.protected', t('errors.user_owner_protected'));
             registry.removeMembership(user.id, workspaceId);
             // Their open sessions keep working for other workspaces only: roles are read per request.
             return { success: true };
@@ -198,8 +208,9 @@ function createManagement(deps, shared) {
             const wantsMembership = body.workspaceId !== undefined && body.workspaceId !== null && body.workspaceId !== '';
             if (wantsMembership) {
                 if (!isWorkspaceId(body.workspaceId) || !registry.getWorkspace(body.workspaceId)) throw new HttpError(404, 'workspace.notFound', t('errors.workspace_notFound'));
-                if (body.workspaceId === DEFAULT_WORKSPACE) throw new HttpError(409, 'workspace.default.members', t('errors.workspace_default_members'));
                 if (!ROLES.includes(body.role)) throw new HttpError(400, 'membership.role', t('errors.membership_role'));
+                // Checked before the account is made, so a refused role leaves no user behind.
+                if (body.workspaceId === DEFAULT_WORKSPACE && !DEFAULT_ROLES.includes(body.role)) throw new HttpError(409, 'workspace.default.role', t('errors.workspace_default_role'));
             }
             const passwordHash = await hashPassword(strongPassword(body.password));
             const user = registry.createUser({ username: body.username, passwordHash, mustChangePassword: true });

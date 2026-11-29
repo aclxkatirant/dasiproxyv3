@@ -17,7 +17,7 @@ const { writeFileAtomicSync } = require('../util/atomic-write');
 const { createLogger } = require('../logging/logger');
 const { version } = require('../../package.json');
 const { migrateWorkspaces } = require('../workspaces/migrate');
-const { createRegistry } = require('../workspaces/registry');
+const { createRegistry, DEFAULT_ROLES } = require('../workspaces/registry');
 const { createRepository } = require('../workspaces/repository');
 const { generatePassword } = require('../workspaces/accounts');
 
@@ -181,7 +181,8 @@ function userCreate(dataDir, username, { workspace, role = 'viewer' } = {}) {
     const sc = scope(dataDir, workspace);
     migrateWorkspaces(dataDir, { settings: settingsFor(dataDir) });
     sc.registry.load();
-    if (workspace !== undefined && sc.ctx.isDefault) throw Object.assign(new Error('workspace.default.members'), { code: 'workspace.default.members' });
+    // The default workspace takes editors and viewers only; checked before the account is made.
+    if (workspace !== undefined && sc.ctx.isDefault && !DEFAULT_ROLES.includes(role)) throw Object.assign(new Error('workspace.default.role'), { code: 'workspace.default.role' });
     const password = generatePassword();
     const user = sc.registry.createUser({ username, passwordHash: hashPasswordSync(password), mustChangePassword: true });
     if (workspace !== undefined) sc.registry.setMembership(user.id, sc.ws.id, role);

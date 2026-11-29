@@ -1,23 +1,19 @@
 # STATUS
 
-v3.2.0 is released: PR #9 merged as 8b4dea5, tag `v3.2.0`, GitHub release
-published. No work in progress.
+v3.2.1 release step: branch `v3.2.1-ui`, PR #12. Plan: docs/v3.2.1-prompt.md.
+Report (done, decisions, unverified, known issues): docs/v3.2.1-report.md.
 
 ## Done
 
-- 3.2: multi-user mode (workspaces), off by default. Report, decisions,
-  unverified items and known issues: docs/v3.2-report.md.
-  Design: docs/workspaces.md. Plan that was followed: docs/v3.2-prompt.md.
-
-## Open
-
-- CodeQL on pushes to `main` is red since v3.0.0 for one old finding in
-  `src/proxy/forward.js` (forwarded header names); pull request checks are
-  green. Needs a decision, see docs/v3.2-report.md, Known issues.
+- A: shared layout layer (public/dashboard.css), pages on it, layout
+  assertions in scripts/ui-smoke.mjs (`npm run ui-smoke`, optional CI job).
+- B: docs/ui-layout.md, screenshots in docs/img, CHANGELOG.
+- C: editors and viewers in `default`; leak suite and
+  test/default-members.test.js; docs/workspaces.md.
+- Version 3.2.1.
 
 ## Next
 
-- Nothing scheduled. Candidates (docs/v3.2-report.md, Known issues):
-  dashboard forms for custom error pages, workspace export / import and
-  `cfZones`; a maintenance switch per route for members; a cluster test
-  with several workspaces; real-service checks of the Unverified list.
+- CI + CodeQL green on PR #12 -> ready, merge, tag v3.2.1, GitHub release;
+  then check CodeQL on main for the merge commit (only the known
+  forward.js finding is allowed).

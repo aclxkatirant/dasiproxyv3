@@ -2,7 +2,7 @@
 // Dashboard smoke test in a real headless browser. Zero dependencies: it
 // talks to the DevTools protocol through Node's built-in WebSocket.
 //
-//   node scripts/ui-smoke.mjs [--shots DIR] [--widths 360,768] [--pages rules,certs]
+//   node scripts/ui-smoke.mjs [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only]
 //
 // It starts a throwaway dasiiproxy on random ports with seeded data (routes,
 // rules, bans, tokens, a status page; several values are XSS probe strings),
@@ -12,8 +12,12 @@
 //   - probe strings never execute and never become elements
 //   - every dialog and drawer takes focus, traps Tab and closes on Escape
 //   - clickable things are reachable by keyboard
+//   - layout (see LAYOUT): no dead strip right of the content, header
+//     actions on one row, card grids without a dangling half-width card,
+//     gaps from the spacing scale, aligned controls in form grids
 // It also walks the first-run wizard, opens the public status page, and
-// goes through multi-user mode (--pages multiuser runs only that part).
+// goes through multi-user mode, including an extra editor of the default
+// workspace (--pages multiuser runs only that part).
 // BROWSER=<path> picks the browser. Without a Chromium-based browser the
 // script prints a message and exits 0 (skipped).
 
@@ -31,10 +35,12 @@ const helpers = require(path.join(ROOT, 'test', 'helpers.js'));
 const args = process.argv.slice(2);
 const argOf = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const SHOTS = argOf('--shots');
-const WIDTHS = (argOf('--widths') || '360,768,1280,1920').split(',').map(Number);
+const WIDTHS = (argOf('--widths') || '360,768,1280,1440,1920,2560').split(',').map(Number);
+// --layout-only: skip pressing every button (faster layout iterations).
+const LAYOUT_ONLY = args.includes('--layout-only');
 const ONLY = argOf('--pages') ? argOf('--pages').split(',') : null;
 const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit'];
-const INTERACT_WIDTHS = new Set([360, 1280]);
+const INTERACT_WIDTHS = new Set(LAYOUT_ONLY ? [] : [360, 1280]);
 const PROBE = '<img src=x onerror="window.__xss=1">\'"><script>window.__xss=1</script>';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -207,6 +213,85 @@ const OVERFLOW = `(() => {
     return out;
 })()`;
 
+// Layout assertions for the page shell (docs/ui-layout.md). Returns
+// [check, detail] pairs. Numbers are CSS pixels; tolerance 2 px.
+const SPACE_SCALE = [4, 8, 12, 16, 20, 24, 32, 48];
+const LAYOUT = (width) => `(() => {
+    const W = ${width}, TOL = 2, SCALE = ${JSON.stringify(SPACE_SCALE)};
+    const out = [];
+    const page = document.getElementById('page');
+    const work = document.getElementById('main');
+    if (!page || document.getElementById('app-view').hidden || document.querySelector('#layer .overlay')) return out;
+    const px = (v) => parseFloat(v) || 0;
+    const vis = (n) => { if (n.hidden || !n.getClientRects().length || !n.getBoundingClientRect().width) return false; const p = getComputedStyle(n).position; return p !== 'absolute' && p !== 'fixed'; };
+    const name = (n) => n.tagName.toLowerCase() + (typeof n.className === 'string' && n.className.trim() ? '.' + n.className.trim().split(/\\s+/).join('.') : '');
+    const label = (n) => { const h = n.querySelector('h1, h2, h3, legend, span'); return name(n) + (h ? ' "' + h.textContent.trim().slice(0, 24) + '"' : ''); };
+    const inner = (n) => { const r = n.getBoundingClientRect(), s = getComputedStyle(n); return { left: r.left + px(s.borderLeftWidth) + px(s.paddingLeft), right: r.right - px(s.borderRightWidth) - px(s.paddingRight) }; };
+    const onScale = (g) => SCALE.some((v) => Math.abs(v - g) <= 1);
+    const rows = (items) => {
+        const m = [];
+        for (const n of items) { const r = n.getBoundingClientRect(); const row = m.find((x) => Math.abs(x.top - r.top) <= TOL); if (row) row.items.push(n); else m.push({ top: r.top, items: [n] }); }
+        m.sort((a, b) => a.top - b.top);
+        for (const x of m) x.items.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+        return m;
+    };
+    // 2. No dead strip: the content and each top-level block reach the panel's inner right edge.
+    if (W >= 1280) {
+        const edge = inner(work).right;
+        const pr = page.getBoundingClientRect().right;
+        if (Math.abs(pr - edge) > TOL) out.push(['dead-strip', 'content ends at ' + Math.round(pr) + ', panel inner edge at ' + Math.round(edge)]);
+        else for (const c of page.children) if (vis(c) && Math.abs(c.getBoundingClientRect().right - edge) > TOL) out.push(['dead-strip', label(c) + ' ends at ' + Math.round(c.getBoundingClientRect().right) + ', panel inner edge at ' + Math.round(edge)]);
+    }
+    // 3. Header actions share one row.
+    if (W >= 768) for (const head of page.querySelectorAll('.page-head')) {
+        const box = head.children[1];
+        if (!box || !vis(box)) continue;
+        const items = box.matches('.search') ? [box] : [...box.children].filter(vis);
+        const mids = items.map((n) => { const r = n.getBoundingClientRect(); return (r.top + r.bottom) / 2; });
+        if (mids.length > 1 && Math.max(...mids) - Math.min(...mids) > 4) out.push(['header-row', items.map(name).join(' + ') + ' are not on one row']);
+    }
+    // 4 + 5. Card grids: every row ends at the container edge, cards in a row
+    // have one height, gaps are on the spacing scale.
+    for (const grid of page.querySelectorAll('.grid-2, .stats')) {
+        if (!vis(grid)) continue;
+        const box = inner(grid);
+        const cs = getComputedStyle(grid);
+        for (const [gname, gv] of [['column', px(cs.columnGap)], ['row', px(cs.rowGap)]]) if (!onScale(gv)) out.push(['gap', name(grid) + ' ' + gname + '-gap ' + gv + 'px is not on the spacing scale']);
+        const rs = rows([...grid.children].filter(vis));
+        rs.forEach((row, i) => {
+            const first = row.items[0].getBoundingClientRect();
+            const last = row.items[row.items.length - 1].getBoundingClientRect();
+            if (Math.abs(last.right - box.right) > TOL || Math.abs(first.left - box.left) > TOL) out.push(['card-grid', name(grid) + ' row ' + (i + 1) + ' (' + row.items.map(label).join(', ') + ') spans ' + Math.round(first.left) + '..' + Math.round(last.right) + ' of ' + Math.round(box.left) + '..' + Math.round(box.right)]);
+            const hs = row.items.map((n) => n.getBoundingClientRect().height);
+            if (Math.max(...hs) - Math.min(...hs) > TOL) out.push(['card-grid', name(grid) + ' row ' + (i + 1) + ' cards differ in height (' + hs.map(Math.round).join('/') + ')']);
+            for (let k = 1; k < row.items.length; k++) {
+                const g = row.items[k].getBoundingClientRect().left - row.items[k - 1].getBoundingClientRect().right;
+                if (!onScale(g)) out.push(['gap', name(grid) + ' row ' + (i + 1) + ' gap ' + Math.round(g) + 'px']);
+            }
+            if (i > 0) {
+                const g = row.top - Math.max(...rs[i - 1].items.map((n) => n.getBoundingClientRect().bottom));
+                if (!onScale(g)) out.push(['gap', name(grid) + ' rows ' + i + '/' + (i + 1) + ' gap ' + Math.round(g) + 'px']);
+            }
+        });
+    }
+    // 5. Sections: vertical gaps between top-level blocks are on the scale.
+    const tops = [...page.children].filter(vis);
+    for (let i = 1; i < tops.length; i++) {
+        const g = tops[i].getBoundingClientRect().top - tops[i - 1].getBoundingClientRect().bottom;
+        if (!onScale(g)) out.push(['gap', 'between ' + label(tops[i - 1]) + ' and ' + label(tops[i]) + ': ' + Math.round(g) + 'px']);
+    }
+    // 6. Form grids: controls in one row share their top edge.
+    for (const grid of page.querySelectorAll('.form-grid')) {
+        if (!vis(grid)) continue;
+        for (const row of rows([...grid.children].filter(vis))) {
+            const controls = row.items.map((n) => (n.matches('.field') ? n.children[1] : n.querySelector('button, input, select, textarea'))).filter(Boolean);
+            const ts = controls.map((n) => n.getBoundingClientRect().top);
+            if (ts.length > 1 && Math.max(...ts) - Math.min(...ts) > TOL) out.push(['form-grid', 'controls ' + row.items.map((n) => '"' + ((n.querySelector('span') || n).textContent || '').trim().slice(0, 18) + '"').join(', ') + ' start at ' + ts.map(Math.round).join('/')]);
+        }
+    }
+    return out;
+})()`;
+
 const XSS = `(() => {
     const out = [];
     if (window.__xss) out.push('probe script executed');
@@ -261,6 +346,24 @@ async function checkPage(tab, label, defects, { expectProbe = false } = {}) {
     if (expectProbe && !(await tab.evaluate(`document.body.innerText.includes('<img src=x')`))) defects.push(`${label}: probe text is not shown as plain text`);
 }
 
+// Per page and width layout results, printed as a table at the end.
+const layoutTable = new Map();
+async function checkLayout(tab, page, width, defects) {
+    await sleep(900); // entrance animations (riseIn, slideIn) move boxes while they run
+    const found = await tab.evaluate(LAYOUT(width));
+    if (!layoutTable.has(page)) layoutTable.set(page, new Map());
+    layoutTable.get(page).set(width, found.length);
+    for (const [check, detail] of found) defects.push(`${page}@${width}: layout ${check}: ${detail}`);
+}
+function printLayoutTable() {
+    if (!layoutTable.size) return;
+    const widths = [...new Set([...layoutTable.values()].flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
+    const w0 = Math.max(4, ...[...layoutTable.keys()].map((p) => p.length));
+    const line = (cells) => cells.map((c, i) => String(c).padEnd(i ? 6 : w0)).join(' ');
+    process.stdout.write('layout (failures per page and width):\n' + line(['page', ...widths]) + '\n');
+    for (const [page, m] of layoutTable) process.stdout.write(line([page, ...widths.map((w) => (m.has(w) ? m.get(w) || 'ok' : '-'))]) + '\n');
+}
+
 async function checkOverlay(tab, label, defects) {
     await sleep(120);
     await checkPage(tab, label, defects);
@@ -303,6 +406,7 @@ async function walkPages(tab, pages, prefix, defects, counts, { probePages = [] 
             await sleep(350); // page data requests
             counts.pages++;
             await checkPage(tab, label, defects, { expectProbe: probePages.includes(page) });
+            await checkLayout(tab, `${prefix}${page}`, width, defects);
             await tab.shot(label.replace(/[^a-z0-9]+/gi, '-'));
             if (!INTERACT_WIDTHS.has(width)) continue;
             const total = Math.min(await tab.evaluate(`${BUTTONS}.length`), 40);
@@ -424,7 +528,56 @@ async function multiUserRun(browser, mu, defects, counts) {
         await checkPage(viewer, `mu viewer ${page}@1280`, defects);
     }
     if (await viewer.evaluate(`[...document.querySelectorAll('#nav .nav-item')].some((a) => ['members', 'access', 'audit'].includes(a.dataset.page))`)) defects.push('mu: a viewer sees owner pages in the menu');
-    return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`)];
+
+    // The default workspace's members page (owner row locked) and the
+    // "Kullanıcı Ekle" dialog offering default with editor and viewer only.
+    await admin.size(1280);
+    await pick(admin, 'default');
+    await walkPages(admin, ['members'], 'mu owner default ', defects, counts);
+    await admin.size(1280);
+    await admin.evaluate(`location.hash = '#/members'`);
+    await admin.waitFor(`Boolean(document.querySelector('#page table'))`, 'members table of default');
+    const rows = JSON.parse(await admin.evaluate(`JSON.stringify([...document.querySelectorAll('#page table tbody tr')].map((tr) => ({ text: tr.innerText, controls: tr.querySelectorAll('select, button').length })))`));
+    if (!rows.length || !/admin/.test(rows[0].text) || rows[0].controls !== 0) defects.push(`mu: the platform owner's row in default is not locked (${JSON.stringify(rows[0] || null)})`);
+    if (!rows.some((r) => /dflt\.editor/.test(r.text) && r.controls >= 3)) defects.push('mu: the extra user of default has no role, disable and reset controls');
+    await admin.evaluate(`location.hash = '#/users'`);
+    await sleep(400);
+    await admin.evaluate(`document.querySelector('#page .page-head__actions button').click()`);
+    await admin.waitFor(OVERLAY_OPEN, 'add user dialog');
+    const roles = await admin.evaluate(`(() => { const sels = document.querySelectorAll('#layer .overlay select'); sels[0].value = 'default'; sels[0].dispatchEvent(new Event('change')); return [...sels[1].options].map((o) => o.value).join(','); })()`);
+    if (roles !== 'viewer,editor') defects.push(`mu: roles offered for default in "Kullanıcı Ekle": ${roles}`);
+    await checkOverlay(admin, 'mu add user (default)', defects);
+
+    // An extra editor of the default workspace: forced change, then the
+    // default workspace only, without platform pages, panels or numbers.
+    const extra = await openTab(browser, null, { isolated: true });
+    await extra.size(1280);
+    await signIn(extra, 'dflt.editor', mu.defaultPassword);
+    await extra.waitFor(`Boolean(document.getElementById('force-form'))`, 'forced password change form (default editor)');
+    await extra.setValue('#force-form input', 0, 'Smoke-dflt-password-2026');
+    await extra.setValue('#force-form input', 1, 'Smoke-dflt-password-2026');
+    await extra.evaluate(`document.getElementById('force-form').requestSubmit()`);
+    await extra.waitFor(READY, 'dashboard (default editor)');
+    const dv = JSON.parse(await extra.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.value), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`));
+    if (dv.options.join(',') !== 'default') defects.push(`mu: the default editor sees workspaces ${dv.options.join(',')}`);
+    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'members', 'access', 'integrations', 'certs']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
+    for (const leak of ['ws.test', 'Other Space', 'A space with']) if (dv.text.includes(leak)) defects.push(`mu: the default editor sees "${leak}"`);
+    await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'settings'], 'mu default editor ', defects, counts);
+    await extra.size(1280);
+    for (const page of ['security', 'settings']) {
+        await extra.evaluate(`location.hash = '#/${page}'`);
+        await sleep(500);
+        const shown = await extra.evaluate(`[...document.querySelectorAll('#page .panel')].filter((n) => !n.hidden && n.offsetParent !== null).map((n) => (n.querySelector('h3') || n).textContent.trim()).join(' | ')`);
+        if (/WAF|Bot politikası|Çalışan süreçler|Kayıtlar ve yenileme/.test(shown)) defects.push(`mu default editor ${page}: platform panels are shown (${shown.slice(0, 160)})`);
+    }
+    // Global stores of the default workspace: no live write control for its editor.
+    for (const page of ['bans', 'rules', 'security']) {
+        await extra.evaluate(`location.hash = '#/${page}'`);
+        await sleep(500);
+        const live = await extra.evaluate(`[...document.querySelectorAll('#page button[type="submit"], #page .btn--danger, #page .icon-btn--danger, #page .toggle input')].filter((n) => !n.disabled && n.offsetParent !== null && !n.closest('[data-read]')).length`);
+        if (live) defects.push(`mu default editor ${page}: ${live} write control(s) are enabled on a global store`);
+    }
+    return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`), ...extra.errors.map((e) => `mu default editor: ${e}`)];
 }
 
 async function wizardRun(tab, base, dataDir, defects) {
@@ -463,7 +616,7 @@ async function main() {
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
     // Multi-user instance: one extra workspace with a route, an owner and a viewer.
     const muCtx = await helpers.startApp({ vhosts: () => ({ 'default.test': upstream.port }), config: { multiUser: { enabled: true } } });
-    const mu = { ctx: muCtx, ownerPassword: 'Smoke-temp-owner-pw-1', viewerPassword: 'Smoke-temp-viewer-pw-1' };
+    const mu = { ctx: muCtx, ownerPassword: 'Smoke-temp-owner-pw-1', viewerPassword: 'Smoke-temp-viewer-pw-1', defaultPassword: 'Smoke-temp-default-pw-1' };
     {
         const must = async (method, p, body) => {
             const r = await helpers.admin(muCtx, method, p, body);
@@ -477,6 +630,7 @@ async function main() {
         await must('POST', `${b}/bans/add`, { target: '198.51.100.88', reason: PROBE.slice(0, 190) });
         await must('POST', '/api/v1/users', { username: 'ws.owner', password: mu.ownerPassword, workspaceId: mu.workspaceId, role: 'owner' });
         await must('POST', '/api/v1/users', { username: 'ws.viewer', password: mu.viewerPassword, workspaceId: mu.workspaceId, role: 'viewer' });
+        await must('POST', '/api/v1/users', { username: 'dflt.editor', password: mu.defaultPassword, workspaceId: 'default', role: 'editor' });
         await helpers.request(muCtx.ports.proxy, { path: '/hello', headers: helpers.cfHeaders('ws.test') });
         await must('GET', `${b}/access-logs`);
     }
@@ -514,6 +668,7 @@ async function main() {
         await muCtx.close();
         await upstream.close();
     }
+    printLayoutTable();
     const all = [...new Set([...defects, ...errors])];
     process.stdout.write(`ui-smoke: ${counts.pages} page views, ${counts.dialogs} dialogs, widths ${WIDTHS.join('/')}\n`);
     if (all.length) {

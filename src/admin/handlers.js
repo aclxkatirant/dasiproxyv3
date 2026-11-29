@@ -27,9 +27,29 @@ const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream'
 // Route options a workspace editor may change.
 const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'frameOptions', 'timeoutMs', 'wsIdleMs', 'maxBodyBytes', 'honeypot', 'microcache', 'compress', 'maintenance'];
 
+// Settings an extra member of the default workspace may see (v3.2.1):
+// the workspace-sized part of the platform's configuration.
+const DEFAULT_MEMBER_CONFIG_KEYS = ['ipWhitelist', 'rateLimit', 'rateLimitBanMultiplier', 'enableAccessLogs', 'enableCloudflare', 'statusPage', 'timezone', 'maintenanceMode'];
+const MEMBER_ROLES = new Set(['viewer', 'editor', 'owner']);
+
 function createHandlers(b, shared) {
     const { log } = shared;
     const cfg = () => b.settings.get();
+    // The default workspace is the platform owner's; its extra members
+    // (editors and viewers, v3.2.1) work on its data, not on the platform.
+    // For them it looks like any other workspace: no facts about the
+    // machine, no platform settings, the built-in packs locked.
+    const memberOfDefault = (role) => Boolean(b.isDefault) && MEMBER_ROLES.has(role);
+    const platformView = (role) => Boolean(b.platform) && !memberOfDefault(role);
+    // Platform numbers count every workspace; the members get the default workspace's own.
+    const metricsFor = (role) => (memberOfDefault(role) && b.defaultMetrics) || b.metrics;
+    function configView(role) {
+        const all = b.settings.publicView();
+        if (!memberOfDefault(role)) return all;
+        const out = { secrets: {} };
+        for (const k of DEFAULT_MEMBER_CONFIG_KEYS) if (k in all) out[k] = all[k];
+        return out;
+    }
 
     function todayLogFile() {
         return path.join(b.logsDir, `access-${new Date().toISOString().slice(0, 10)}.log`);
@@ -59,6 +79,8 @@ function createHandlers(b, shared) {
     // Applies a settings patch with the caller's role. A workspace store
     // refuses keys above the role and values above the quota.
     function updateSettings(patch, role) {
+        // Second line of defence; the route table already refuses these (DEFAULT_MEMBER_DENIED).
+        if (memberOfDefault(role)) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
         try {
             return b.settings.update(patch, { role });
         } catch (e) {
@@ -74,12 +96,12 @@ function createHandlers(b, shared) {
     const cfFor = (domain) => (b.cloudflareFor ? b.cloudflareFor(domain) : b.cloudflare);
 
     const routes = {
-        'GET /api/status': () => {
-            const m = b.metrics.snapshot();
+        'GET /api/status': ({ role }) => {
+            const m = metricsFor(role).snapshot();
             return {
             version: b.version,
             // Facts about the machine and the listener are the platform's.
-            ...(b.platform
+            ...(platformView(role)
                 ? { dashboardPort: b.getDashboardPort ? b.getDashboardPort() : null, uptime: Math.floor(process.uptime()), totalMemory: os.totalmem(), freeMemory: os.freemem(), loadAvg: os.loadavg(), cpus: os.cpus().length, connections: m.connections }
                 : {}),
             sessions: b.dpSessions.size(),
@@ -90,7 +112,7 @@ function createHandlers(b, shared) {
             whitelistCount: cfg().ipWhitelist.length,
             };
         },
-        'GET /api/metrics': () => b.metrics.snapshot(),
+        'GET /api/metrics': ({ role }) => metricsFor(role).snapshot(),
         // "Why was this blocked?": recent decisions and one trace by request ID.
         'GET /api/decisions': ({ url }) =>
             b.decisions.recent({
@@ -124,13 +146,13 @@ function createHandlers(b, shared) {
             const d = b.evaluate(fake, { dryRun: true, client: { ip, peer: ip, viaCloudflare: true } });
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
         },
-        'GET /api/metrics/history': ({ url }) => {
-            const h = b.metrics.history(url.searchParams.get('range') || '1h');
+        'GET /api/metrics/history': ({ url, role }) => {
+            const h = metricsFor(role).history(url.searchParams.get('range') || '1h');
             if (!h) throw new HttpError(400, 'range.invalid', t('errors.badRequest'));
             return h;
         },
 
-        'GET /api/config': ({ token }) => (token && !token.scopes.includes('admin') ? redactSettings(b.settings.publicView()) : b.settings.publicView()),
+        'GET /api/config': ({ token, role }) => (token && !token.scopes.includes('admin') ? redactSettings(configView(role)) : configView(role)),
         'POST /api/config': async ({ req, token, role }) => {
             const body = await readBody(req);
             // Secrets and sensitive settings only with a session or an admin token.
@@ -139,7 +161,7 @@ function createHandlers(b, shared) {
             // (the workspace settings store checks each key against the role).
             const changed = updateSettings(body, role);
             log.info('[CONFIG] updated via dashboard:', changed.join(', '), b.isDefault ? '' : b.id);
-            return { success: true, config: b.settings.publicView() };
+            return { success: true, config: configView(role) };
         },
 
         'GET /api/whitelist': () => cfg().ipWhitelist,
@@ -217,13 +239,13 @@ function createHandlers(b, shared) {
             return { success: true, ...rulesView() };
         },
         // Built-in packs are switched through the settings they stand for.
-        'POST /api/v1/rules/toggle': async ({ req, ip }) => {
+        'POST /api/v1/rules/toggle': async ({ req, ip, role }) => {
             const body = await readBody(req);
             const id = String(body.id);
             if (id.startsWith('builtin:')) {
                 const patch = builtinPatch(id, body);
                 // The built-in packs are the platform's; a workspace cannot switch them.
-                if (!patch || !b.isDefault) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
+                if (!patch || !platformView(role)) throw new HttpError(409, 'rule.builtin.locked', t('errors.rules.builtinLocked'));
                 b.settings.update(patch);
             } else {
                 const current = b.ruleStore.get().rules.find((r) => r.id === id);
@@ -292,9 +314,9 @@ function createHandlers(b, shared) {
         },
 
         'GET /api/audit': ({ url }) => b.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
-        'GET /api/posture': () => posture(),
+        'GET /api/posture': ({ role }) => posture(role),
         // Everything the overview needs in one call (P23).
-        'GET /api/summary': () => summary(),
+        'GET /api/summary': ({ role }) => summary(role),
         // Server-sent events: a summary every few seconds instead of polling.
         'GET /api/events': (ctx) => {
             const { req, res } = ctx;
@@ -318,7 +340,7 @@ function createHandlers(b, shared) {
                     stop();
                     return res.end();
                 }
-                res.write(`event: summary\ndata: ${JSON.stringify(live())}\n\n`);
+                res.write(`event: summary\ndata: ${JSON.stringify(live(ctx.role))}\n\n`);
             };
             push();
             timer = setInterval(push, SSE_INTERVAL_MS);
@@ -379,9 +401,9 @@ function createHandlers(b, shared) {
             return { success: true, codes: b.errorPages.codes() };
         },
         // Prometheus text for this workspace only (workspace tokens).
-        'GET /api/v1/metrics/prometheus': ({ res }) => {
+        'GET /api/v1/metrics/prometheus': ({ res, role }) => {
             res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' });
-            res.end(b.prometheusText());
+            res.end(memberOfDefault(role) && b.defaultMetrics ? b.defaultMetrics.prometheus() : b.prometheusText());
         },
         'GET /api/v1/config/export': ({ token }) => {
             if (b.ascode) {
@@ -676,20 +698,21 @@ function createHandlers(b, shared) {
     const sseClients = new Set();
 
     // Small, frequently refreshed part of the overview (sent over SSE).
-    function live() {
-        const m = b.metrics.snapshot();
+    function live(role) {
+        const m = metricsFor(role).snapshot();
+        const pv = platformView(role);
         return {
             time: Date.now(),
             metrics: m,
-            ...(b.platform ? { memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() }, loadAvg: os.loadavg() } : {}),
+            ...(pv ? { memory: { rss: process.memoryUsage().rss, total: os.totalmem(), free: os.freemem() }, loadAvg: os.loadavg() } : {}),
             sessions: b.dpSessions.size(),
             bans: b.lists.blacklistEntries().length,
             maintenanceMode: Boolean(cfg().maintenanceMode),
             health: b.health ? b.health.snapshot() : {},
-            workers: b.platform && b.workers ? b.workers.status() : null,
-            atr: b.platform && b.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(b.atr.status()) : null,
+            workers: pv && b.workers ? b.workers.status() : null,
+            atr: pv && b.atr ? (({ enabled, inFlight, queued, use, counters }) => ({ enabled, inFlight, queued, use, shed: counters.shed + counters.rejectedFull + counters.timedOut }))(b.atr.status()) : null,
             // The attack state is one for the platform; a workspace sees the state, not who set it.
-            attack: b.attack ? { state: b.attack.status().state, active: b.attack.active(), override: b.platform ? b.attack.status().override : null, since: b.attack.status().since } : null,
+            attack: b.attack ? { state: b.attack.status().state, active: b.attack.active(), override: pv ? b.attack.status().override : null, since: b.attack.status().since } : null,
             recentBlocks: b.decisions.recent({ limit: 10, blockedOnly: true }).map((d) => ({
                 id: d.id,
                 time: d.time,
@@ -702,23 +725,26 @@ function createHandlers(b, shared) {
         };
     }
 
-    function summary() {
+    function summary(role) {
         return {
             version: b.version,
-            ...(b.platform ? { uptime: Math.floor(process.uptime()), cpus: os.cpus().length } : {}),
-            config: b.settings.publicView(),
+            ...(platformView(role) ? { uptime: Math.floor(process.uptime()), cpus: os.cpus().length } : {}),
+            config: configView(role),
             vhosts: b.vhosts.toJSON(),
             whitelist: cfg().ipWhitelist,
-            posture: posture(),
-            live: live(),
+            posture: posture(role),
+            live: live(role),
         };
     }
 
     // Security posture checks (v3 feature 18). Each check has a stable id;
     // the UI maps ids to Turkish text and guidance.
-    function posture() {
+    function posture(role) {
         // A workspace has its own, smaller list (secrets, 2FA, certificates).
         if (b.posture) return b.posture();
+        // The platform checks describe the machine and the platform owner's
+        // account: not for the default workspace's extra members.
+        if (memberOfDefault(role)) return { score: null, checks: [] };
         const c = cfg();
         const loop = ['127.0.0.1', '::1', 'localhost'].includes(String(c.dashboardHost));
         const nodeMajor = Number(process.versions.node.split('.')[0]);

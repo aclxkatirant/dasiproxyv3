@@ -48,3 +48,17 @@ jobs:
           fetch-depth: 0
       - name: install.sh in a clean ubuntu:24.04 container (install, then update)
         run: bash scripts/test-install.sh
+
+  # The dashboard in headless Chrome (preinstalled on ubuntu-latest): console
+  # and CSP errors, focus, and the layout table (docs/ui-layout.md). Optional:
+  # it does not block a merge, and the script skips when no browser is found.
+  ui-smoke:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm run ui-smoke

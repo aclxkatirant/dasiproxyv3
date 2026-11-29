@@ -91,6 +91,20 @@
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
     --ease-hover: cubic-bezier(0.25, 0.46, 0.45, 0.94);
     --ease-line: cubic-bezier(0.65, 0, 0.35, 1);
+    /* Spacing scale (docs/ui-layout.md). Gaps, card padding and section
+       spacing use these steps only; the smoke test checks gaps against them. */
+    --space-1: 4px;
+    --space-2: 8px;
+    --space-3: 12px;
+    --space-4: 16px;
+    --space-5: 20px;
+    --space-6: 24px;
+    --space-7: 32px;
+    --space-8: 48px;
+    /* Horizontal padding of the content area: 16px on phones to 32px on desktop. */
+    --gutter: clamp(16px, 2.2vw, 32px);
+    --section-gap: var(--space-7);
+    --card-gap: var(--space-4);
 }
 
 *,
@@ -344,15 +358,47 @@ textarea {
 }
 .form-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 14px;
-    align-items: end;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+    gap: var(--space-4);
+    align-items: start;
+}
+.form-grid:has(> :last-child:nth-child(-n + 4)) {
+    grid-template-columns: minmax(0, 1fr);
+}
+.form-grid > * {
+    grid-row: span 3;
+    display: grid;
+    grid-template-rows: subgrid;
+    row-gap: 6px;
+    align-content: start;
+}
+/* A button (or button group) in a form grid sits on the controls' row. */
+.form-grid > :not(.field) {
+    justify-items: start;
+}
+.form-grid > :not(.field) > * {
+    grid-row: 2;
+}
+.form-grid > .form-actions {
+    display: grid;
+    grid-auto-flow: column;
+    justify-content: start;
+    column-gap: 10px;
+    margin-top: 0;
+}
+/* Buttons in a form grid are as tall as the controls beside them. */
+.form-grid .btn--compact {
+    min-height: 40px;
+}
+.form-grid + .form-grid {
+    margin-top: var(--space-4);
 }
 .form-actions {
     display: flex;
+    align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-    margin-top: 16px;
+    margin-top: var(--space-4);
 }
 
 .search {
@@ -758,7 +804,7 @@ textarea {
     position: relative;
     flex: 1;
     min-width: 0;
-    padding: 36px 40px 48px;
+    padding: var(--space-7) var(--gutter) var(--space-8);
     border-radius: var(--radius-panel);
     background: var(--panel);
     border: 0.5px solid var(--edge-raised);
@@ -774,25 +820,68 @@ textarea {
     pointer-events: none;
     background: radial-gradient(closest-side, var(--glow-green), transparent);
 }
+/* The content area fills the panel. Only on very wide screens does it stop
+   growing (and center), so lines and grids stay readable. */
 .work__inner {
     position: relative;
-    max-width: 1320px;
+    container-type: inline-size;
+}
+@media (min-width: 2561px) {
+    .work__inner {
+        max-width: 2400px;
+        margin-inline: auto;
+    }
+}
+
+/* ---------- Section stack ---------- */
+/* Top-level blocks of a page are separated by one gap; a section heading
+   sits a smaller, constant gap above its content. */
+.work__inner > * + * {
+    margin-top: var(--section-gap);
+}
+.section-head + *,
+.work__inner > :has(> .section-head:last-child) + * {
+    margin-top: var(--space-4);
+}
+* + .section-head {
+    margin-top: var(--section-gap);
 }
 
 /* ---------- Page header ---------- */
 .page-head {
     display: flex;
     justify-content: space-between;
-    align-items: flex-start;
-    gap: 20px;
+    align-items: center;
+    gap: var(--space-4) var(--space-6);
     flex-wrap: wrap;
     animation: riseIn 0.8s var(--ease-out) 0.1s both;
 }
-.page-head + .grid-2,
-.page-head + .panel,
-.page-head + .rows,
-.page-head + div {
-    margin-top: 32px;
+.page-head > :first-child {
+    flex: 1 1 320px;
+    min-width: 0;
+}
+.page-head__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+}
+.page-head__actions > * {
+    flex: none;
+}
+.page-head__actions > .search {
+    flex: 0 1 auto;
+    width: 320px;
+    min-width: 200px;
+}
+@media (max-width: 640px) {
+    .page-head__actions {
+        flex: 1 1 100%;
+        flex-wrap: wrap;
+    }
+    .page-head__actions > .search {
+        flex: 1 1 200px;
+    }
 }
 .page-head h1 {
     margin: 0;
@@ -805,9 +894,6 @@ textarea {
     margin: 8px 0 0;
     color: var(--muted);
 }
-.page-head .search {
-    flex: 0 1 320px;
-}
 .accent-name {
     color: var(--accent-green);
     text-shadow: 0 0 24px rgba(76, 183, 130, 0.45);
@@ -816,9 +902,8 @@ textarea {
 .section-head {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: var(--space-3);
     flex-wrap: wrap;
-    margin: 40px 0 16px;
 }
 .section-head::before {
     content: '';
@@ -850,8 +935,8 @@ textarea {
 /* ---------- Stat cards ---------- */
 .stats-panel {
     position: relative;
-    margin-top: 32px;
-    padding: 20px;
+    container-type: inline-size;
+    padding: var(--space-5);
     border-radius: 16px;
     border: 0.5px solid var(--edge);
     background: var(--card);
@@ -869,8 +954,38 @@ textarea {
 .stats {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--card-gap);
+}
+/* Visible cards only: a workspace has no memory card. 2 columns with the
+   last odd card spanning; then 3 across, 2 + 2 or 3 + 2 on a 6-column grid;
+   then all cards in one row. */
+@container (min-width: 380px) and (max-width: 599.98px) {
+    .stats {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .stats > :nth-last-child(1 of :not([hidden])):nth-child(odd of :not([hidden])) {
+        grid-column: 1 / -1;
+    }
+}
+@container (min-width: 600px) and (max-width: 999.98px) {
+    .stats {
+        grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .stats > * {
+        grid-column: span 2;
+    }
+    .stats:has(> :nth-child(4 of :not([hidden])):nth-last-child(1 of :not([hidden]))) > *,
+    .stats:has(> :nth-child(5 of :not([hidden])):nth-last-child(1 of :not([hidden]))) > :nth-child(n + 4 of :not([hidden])) {
+        grid-column: span 3;
+    }
+}
+@container (min-width: 1000px) {
+    .stats {
+        grid-template-columns: none;
+        grid-auto-flow: column;
+        grid-auto-columns: minmax(0, 1fr);
+    }
 }
 .stat {
     display: flex;
@@ -1138,7 +1253,9 @@ textarea {
 }
 .row__actions {
     display: flex;
-    gap: 8px;
+    align-items: center;
+    gap: var(--space-2);
+    margin-left: auto;
 }
 .row__body {
     display: grid;
@@ -1200,13 +1317,14 @@ textarea {
 
 /* ---------- Panels (generic content blocks) ---------- */
 .panel {
-    padding: 20px;
+    container-type: inline-size;
+    padding: var(--space-5);
     border-radius: var(--radius-panel);
     border: 0.5px solid var(--edge);
     background: var(--card);
 }
 .panel + .panel {
-    margin-top: 16px;
+    margin-top: var(--space-4);
 }
 .panel h3 {
     margin: 0 0 4px;
@@ -1218,11 +1336,23 @@ textarea {
     font-size: 13px;
     color: var(--muted);
 }
+/* Card grid: one or two equal columns, cards in a row share one height.
+   The last card spans the row when it would otherwise stand alone, and
+   .span-all makes a card full width (put those first or last in the grid). */
 .grid-2 {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
-    gap: 16px;
-    align-items: start;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--card-gap);
+    align-items: stretch;
+}
+@container (min-width: 880px) {
+    .grid-2 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+.grid-2 > .span-all,
+.grid-2 > :nth-last-child(1 of :not([hidden], .span-all)):nth-child(odd of :not([hidden], .span-all)) {
+    grid-column: 1 / -1;
 }
 .grid-2 > .panel + .panel {
     margin-top: 0;
@@ -1516,6 +1646,7 @@ textarea {
     animation: fadeIn 0.2s ease-out both;
 }
 .dialog {
+    container-type: inline-size;
     width: min(440px, 100%);
     max-height: calc(100vh - 32px);
     overflow: auto;
@@ -1549,6 +1680,7 @@ textarea {
     padding: 8px;
 }
 .drawer {
+    container-type: inline-size;
     width: min(520px, 100%);
     overflow: auto;
     padding: 24px;
@@ -1885,9 +2017,6 @@ textarea {
         right: auto;
         width: 220px;
     }
-    .work {
-        padding: 32px 28px 40px;
-    }
 }
 
 /* Phone: content first, navigation in a bottom bar. */
@@ -1903,17 +2032,11 @@ textarea {
         border-radius: 0;
         border-left: 0;
         border-right: 0;
-        padding: 24px 16px 32px;
+        padding: var(--space-6) var(--gutter) var(--space-7);
         min-height: 100vh;
     }
     .page-head h1 {
         font-size: 26px;
-    }
-    .page-head .search {
-        flex: 1 1 100%;
-    }
-    .stats {
-        grid-template-columns: 1fr;
     }
     .stat {
         min-height: 0;
@@ -2011,8 +2134,9 @@ textarea {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px 12px;
-    padding: 10px 24px;
+    gap: var(--space-2) var(--space-3);
+    padding: 0 0 var(--space-3);
+    margin-bottom: var(--space-6);
     border-bottom: 1px solid var(--edge);
     position: relative;
     z-index: 1;
@@ -2080,8 +2204,21 @@ textarea {
     display: grid;
     gap: 4px;
 }
-@media (max-width: 760px) {
-    .ws-bar {
-        padding: 8px 16px;
+
+/* ---- form grid columns: 2 fields -> 2, 3 -> 3, 4 -> 4 or 2x2, never a lone field ---- */
+@container (min-width: 440px) {
+    .form-grid:has(> :last-child:nth-child(2)),
+    .form-grid:has(> :last-child:nth-child(4)) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@container (min-width: 600px) {
+    .form-grid:has(> :last-child:nth-child(3)) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+@container (min-width: 880px) {
+    .form-grid:not(.form-grid--2):has(> :last-child:nth-child(4)) {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }

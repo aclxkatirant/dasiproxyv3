@@ -14,8 +14,9 @@
 // Fixed rules, enforced here so no caller can forget them:
 //   - the platform owner cannot be deleted, disabled or demoted, and no
 //     second platform admin can be made
-//   - the default workspace cannot be deleted or suspended and has no
-//     members besides the owner
+//   - the default workspace cannot be deleted or suspended; its extra
+//     members are editors or viewers, never owners (the platform owner is
+//     its only owner)
 //   - user names are unique without regard to case
 
 const fs = require('fs');
@@ -24,6 +25,10 @@ const { writeFileAtomicSync } = require('../util/atomic-write');
 const { DEFAULT_WORKSPACE, OWNER_USER, isWorkspaceId, isUserId, newWorkspaceId, newUserId } = require('./ids');
 
 const ROLES = ['viewer', 'editor', 'owner'];
+// Roles an extra member of the default workspace may have (v3.2.1): an owner
+// there would manage the members and secrets of the platform owner's own
+// workspace.
+const DEFAULT_ROLES = ['viewer', 'editor'];
 const ROLE_RANK = Object.freeze({ viewer: 1, editor: 2, owner: 3, platform: 4 });
 const USERNAME = /^[a-z0-9._-]{3,32}$/;
 const RESERVED = new Set(['admin', 'administrator', 'root', 'system', 'owner', 'platform', 'default', 'dasiiproxy', 'support', 'security', 'null', 'undefined', 'api', 'me']);
@@ -150,7 +155,7 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
         }
         for (const raw of (w && Array.isArray(w.memberships) ? w.memberships : [])) {
             if (!raw || !nextU.has(raw.userId) || !nextW.has(raw.workspaceId) || !ROLES.includes(raw.role)) continue;
-            if (raw.userId === OWNER_USER || raw.workspaceId === DEFAULT_WORKSPACE) continue;
+            if (raw.userId === OWNER_USER || (raw.workspaceId === DEFAULT_WORKSPACE && !DEFAULT_ROLES.includes(raw.role))) continue;
             if (nextM.some((m) => m.userId === raw.userId && m.workspaceId === raw.workspaceId)) continue;
             nextM.push({ userId: raw.userId, workspaceId: raw.workspaceId, role: raw.role });
         }
@@ -312,10 +317,10 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
     // ---------------------------------------------------------- memberships
     function setMembership(userId, workspaceId, role) {
         protectOwner(userId); // the owner is platform admin everywhere; a role would be a demotion
-        if (workspaceId === DEFAULT_WORKSPACE) throw new RegistryError('workspace.default.members');
         if (!users.has(userId)) throw new RegistryError('user.notFound');
         if (!workspaces.has(workspaceId)) throw new RegistryError('workspace.notFound');
         if (!ROLES.includes(role)) throw new RegistryError('membership.role', 'role');
+        if (workspaceId === DEFAULT_WORKSPACE && !DEFAULT_ROLES.includes(role)) throw new RegistryError('workspace.default.role', 'role');
         memberships = memberships.filter((m) => !(m.userId === userId && m.workspaceId === workspaceId));
         memberships.push({ userId, workspaceId, role });
         save();
@@ -376,4 +381,4 @@ function createRegistry({ dataDir, log, now = () => Date.now(), random, readOnly
 
 const roleAtLeast = (role, wanted) => Boolean(role) && (ROLE_RANK[role] || 0) >= (ROLE_RANK[wanted] || 99);
 
-module.exports = { createRegistry, RegistryError, normalizeUsername, cleanQuotas, slugOf, roleAtLeast, ROLES, ROLE_RANK, RESERVED, DEFAULT_QUOTAS, QUOTA_LIMITS, USERNAME };
+module.exports = { createRegistry, RegistryError, normalizeUsername, cleanQuotas, slugOf, roleAtLeast, ROLES, DEFAULT_ROLES, ROLE_RANK, RESERVED, DEFAULT_QUOTAS, QUOTA_LIMITS, USERNAME };

@@ -63,7 +63,7 @@ test('workspace and user commands, --workspace on add/remove/ban/unban', async (
         assert.equal(dup.status, 1);
         assert.match(dup.stderr, /Kullanıcı Adı kullanılıyor/);
         assert.match(cli(dataDir, 'user', 'create', 'root').stderr, /ayrılmış/);
-        assert.match(cli(dataDir, 'user', 'create', 'veli', '--workspace', 'default').stderr, /Varsayılan Çalışma Alanı/);
+        assert.match(cli(dataDir, 'user', 'create', 'veli', '--workspace', 'default', '--role', 'owner').stderr, /Varsayılan Çalışma Alanı/);
         assert.equal(cli(dataDir, 'user').status, 1);
         assert.match(cli(dataDir, 'workspace', 'list').stdout, /arkadas\s+Arkadas\s+\(etkin, 2 rota, 1 üye\)/);
         assert.match(cli(dataDir, 'multiuser', 'enable').stdout, /Çoklu Kullanıcı Modu açıldı/);
