@@ -1,3 +1,23 @@
+# Upgrading from 3.2.2 to 3.3.0
+
+No file format changes; update the code and restart (Linux: `install.sh`
+with `DASIIPROXY_REF=v3.3.0`; Docker: rebuild).
+
+- **Windows with `install.ps1`: run the new one.** Updating with 3.2.2's
+  `install.ps1` left the files in `C:\ProgramData\dasiiproxy` with an empty
+  ACL, so the service could not read its own `config.json` and
+  `secrets.json` after the next restart. The 3.3.0 script resets them to
+  inherit the folder's permissions. To repair by hand from an elevated
+  PowerShell: `icacls "C:\ProgramData\dasiiproxy\*" /reset /T /C`.
+- Upstreams no longer get client-sent `CF-Connecting-IP`,
+  `True-Client-IP`, `Forwarded`, `X-Real-IP`, `X-Client-IP`,
+  `X-Cluster-Client-IP` or `CF-Connecting-IPv6`; `CF-Connecting-IP` is the
+  verified IP for requests through Cloudflare, `X-Forwarded-For` as before.
+- API tokens need the `admin` scope to change `serverPublicIp`,
+  `serverPublicIpv6`, `enableCloudflare`, `cfZoneId` and `cfZones`.
+- New route option `catchAll` (off by default) and the Windows installer
+  exe: see the CHANGELOG.
+
 # Upgrading from 3.2.1 to 3.2.2
 
 3.2.2 only changes the Windows installer (`install.ps1`); Linux, Docker

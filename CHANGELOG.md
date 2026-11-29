@@ -42,6 +42,14 @@ Report: [docs/v3.3-report.md](docs/v3.3-report.md).
 
 - The main panel moved sideways between short and long pages (scrollbar);
   the scrollbar's space is now always kept.
+- Windows `install.ps1` (3.2.2): an update left every existing file in
+  `C:\ProgramData\dasiiproxy` (`secrets.json`, `config.json`, ...) with an
+  empty ACL (`icacls /inheritance:r ... /T`), so the service could not read
+  them after a restart. The grant is now set on the folder and everything
+  inside inherits it; running the new `install.ps1` repairs such files.
+- Catch-all routes and the microcache: one subdomain could get another's
+  cached page (the key was the route's host). Pages are keyed by the
+  visitor's host, and purging a domain clears its subdomains too.
 
 ### Security
 
@@ -56,6 +64,25 @@ Report: [docs/v3.3-report.md](docs/v3.3-report.md).
   `cfZoneId` and `cfZones` now need the `admin` scope. A `config:write`
   token could set the server IP, and the next DNS sync pointed every
   route's Cloudflare records at it, in the workspaces too.
+- Windows data and backup folders: any user may create them in ProgramData
+  first and fill them (`plugins/`, `config.json`). An existing folder is
+  now used only when it is already admin-only with no junction or symlink
+  inside, otherwise the installer stops before touching anything; a new one
+  must be the installer's own and empty. Then owner Administrators,
+  explicit entries reset, the grants, checked. The backups (with
+  `secrets.json`) were readable by every local user.
+- Windows installer exe (runs elevated, service as SYSTEM): system tools by
+  full path from System32 (a `powershell.exe` next to the downloaded exe
+  would have run as admin); `node.exe` only from an admin-only Program Files
+  folder, and no winget (it lives in the user's profile), so Node.js comes
+  from the nodejs.org installer; data dir for Administrators and SYSTEM only; `C:\dasiiproxy`
+  state migrated only when admin-only, and copied; it refuses to unpack
+  over an `install.ps1` checkout; only git-tracked files are packed. CI
+  publishes the exe (with its SHA256) only from `main`, never from a pull
+  request.
+- CodeQL gate fails closed (no SARIF file or no runs) and matches the
+  reviewed `forward.js` flow by its message; an entry that matches nothing
+  fails the job so it is pruned.
 
 ## [3.2.2] - 2026-11-29
 
