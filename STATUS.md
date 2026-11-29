@@ -42,6 +42,11 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
   with an own certificate; port 80 has no mTLS); workspace export holds the
   plaintext cfApiToken; viewer GET /api/v1/cloudflare/dns is unthrottled;
   DNS delete uses the raw domain (handlers.js).
+- ui-smoke (firefox), optional CI job, fails on main 3532079: in form grids
+  (Entegrasyonlar, Ayarlar at 768/1440/1920) a button sits 5px lower than
+  the input beside it; Chromium is fine. Likely Firefox's subgrid row gaps
+  (.form-grid > * subgrid with row-gap 6px vs .field flex gap). Needs a
+  local Firefox to fix and verify.
 - Consider CODEOWNERS for .github/** and scripts/codeql-gate.js (a pull
   request can edit the gate and its accepted list).
 
