@@ -371,6 +371,32 @@ class Installer
         if (PowerShell(ps) != 0) throw new InstallError("Windows gorevi olusturulamadi.");
     }
 
+    // Update agent (docs/updates.md): a SYSTEM scheduled task that looks
+    // every minute for a request the dashboard wrote into the data dir and
+    // then builds and runs the installer of that release tag. Registered
+    // only when missing or changed: the agent runs this installer itself,
+    // and replacing its own task mid-run could stop it.
+    const string UpdateTaskName = "dasiiproxy-update";
+    static void InstallUpdateAgent()
+    {
+        string agent = Path.Combine(CodeDir, @"installers\windows\update-agent.ps1");
+        if (!File.Exists(agent)) return;
+        string args = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + agent + "\" -Kind exe";
+        string ps =
+            "$args0 = '" + args.Replace("'", "''") + "';" +
+            "$task = Get-ScheduledTask -TaskName '" + UpdateTaskName + "' -ErrorAction SilentlyContinue;" +
+            "if ($task -and @($task.Actions)[0].Arguments -eq $args0 -and $task.Principal.UserId -eq 'SYSTEM') { exit 0 }" +
+            "$a = New-ScheduledTaskAction -Execute '" + PowerShellExe + "' -Argument $args0;" +
+            "$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1);" +
+            "$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest;" +
+            "$s = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 45) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable;" +
+            "Register-ScheduledTask -TaskName '" + UpdateTaskName + "' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null";
+        if (PowerShell(ps) != 0) { Warn("Guncelleme gorevi olusturulamadi; panelden guncelleme kullanilamayacak."); return; }
+        string dir = Path.Combine(DataDir, "update");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "agent.json"), "{\"kind\":\"windows-exe\",\"installedAt\":\"" + DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ") + "\"}", new UTF8Encoding(false));
+    }
+
     // An install.ps1 setup ran from C:\dasiiproxy under PM2; drop that PM2
     // entry so it does not start a second copy at boot. The old code dir is
     // left in place for the user to delete (it may hold their own files).
@@ -451,6 +477,7 @@ class Installer
         Step("Servis kuruluyor (Windows gorevi, acilista otomatik baslar)");
         InstallService(node);
         RetireOldInstall(oldTrusted);
+        InstallUpdateAgent();
 
         int port = DashboardPort();
         Step("Servis baslatiliyor");
@@ -462,7 +489,8 @@ class Installer
         Console.WriteLine("Panel: " + url + " (yalnizca bu bilgisayardan).");
         Console.WriteLine("Guvenlik: 80/443 portlarini yalnizca Cloudflare IP araliklarina acin (docs/security.md).");
         Console.WriteLine("Kaldirmak icin: dasiiproxy-setup.exe /uninstall");
-        try { Process.Start(url); } catch { }
+        // Not when run unattended (/yes: the update agent, as SYSTEM).
+        if (!AssumeYes) { try { Process.Start(url); } catch { } }
         return true;
     }
 
@@ -473,6 +501,7 @@ class Installer
         Step("Servis durduruluyor");
         StopService();
         PowerShell("Unregister-ScheduledTask -TaskName '" + TaskName + "' -Confirm:$false -ErrorAction SilentlyContinue");
+        PowerShell("Unregister-ScheduledTask -TaskName '" + UpdateTaskName + "' -Confirm:$false -ErrorAction SilentlyContinue");
         Step("Dosyalar siliniyor");
         if (Directory.Exists(CodeDir)) Directory.Delete(CodeDir, true);
         Ok("Kaldirildi. Verileri de silmek isterseniz: " + DataDir);

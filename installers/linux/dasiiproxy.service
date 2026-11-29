@@ -1,4 +1,4 @@
-# systemd unit for dasiiproxy. Installed by install.sh to
+# systemd unit for dasiiproxy. Installed by installers/linux/install.sh to
 # /etc/systemd/system/dasiiproxy.service.
 #
 # Runs as the unprivileged "dasiiproxy" user. Binding port 80 is allowed by

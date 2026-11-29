@@ -1,0 +1,19 @@
+# Runs one queued dasiiproxy update (see dasiiproxy-update.path). Installed
+# by install.sh to /etc/systemd/system/dasiiproxy-update.service.
+#
+# Root, like `sudo bash install.sh`: it replaces the root-owned code in
+# /opt/dasiiproxy and restarts dasiiproxy.service. It runs only the agent
+# installed with the installer, never code from the data dir.
+
+[Unit]
+Description=dasiiproxy update agent
+Documentation=https://github.com/mcnkc/dasiproxyv3/blob/main/docs/updates.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/dasiiproxy/update-agent
+TimeoutStartSec=30min
+PrivateTmp=true
+UMask=0077

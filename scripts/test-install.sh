@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end test of install.sh in a clean ubuntu:24.04 container.
+# End-to-end test of installers/linux/install.sh in a clean ubuntu:24.04 container.
 #
 #   bash scripts/test-install.sh          # needs Docker; tests the committed HEAD
 #
@@ -9,7 +9,8 @@
 # unit file is still installed and checked with `systemd-analyze verify`.
 # Checked: fresh install, file owners and modes, hashed password, the
 # service answering as the unprivileged user, then an update run (backup,
-# data kept, service back up).
+# data kept, service back up), then the update agent: a request written the
+# way the dashboard writes it is installed, a malformed tag is refused.
 
 set -euo pipefail
 
@@ -74,7 +75,7 @@ hash -r
 
 run_install() {
     DASIIPROXY_REPO=git://127.0.0.1/repo DASIIPROXY_REF=main DASIIPROXY_YES=1 \
-        DASIIPROXY_ADMIN_PASSWORD='Kurulum-Testi-Parola-2026' bash /src/install.sh
+        DASIIPROXY_ADMIN_PASSWORD='Kurulum-Testi-Parola-2026' bash /src/installers/linux/install.sh
 }
 owner_mode() { stat -c '%U %a' "$1"; }
 healthy() { curl -fsS --max-time 3 http://127.0.0.1:8081/healthz | grep -q '"ok"'; }
@@ -119,5 +120,32 @@ check "password hash survived the update" grep -q 'scrypt\$' /var/lib/dasiiproxy
 check "code dir still root-owned and not writable" test -z "$(find /opt/dasiiproxy -not -user root -print -quit)$(find /opt/dasiiproxy -perm /022 -not -type l -print -quit)"
 sleep 2
 check "service is back after the update" healthy
+
+step "update agent"
+check "agent is root 755 outside the code dir" test "$(owner_mode /usr/local/libexec/dasiiproxy/update-agent)" = "root 755"
+check "agent units installed" test -f /etc/systemd/system/dasiiproxy-update.path -a -f /etc/systemd/system/dasiiproxy-update.service
+check "agent unit runs the installed agent" grep -q '^ExecStart=/usr/local/libexec/dasiiproxy/update-agent$' /etc/systemd/system/dasiiproxy-update.service
+check "path unit watches the request file" grep -q '^PathExists=/var/lib/dasiiproxy/update/request.json$' /etc/systemd/system/dasiiproxy-update.path
+check "agent.json tells the dashboard" grep -q '"kind":"linux-systemd"' /var/lib/dasiiproxy/update/agent.json
+check "agent.json belongs to the service user" test "$(owner_mode /var/lib/dasiiproxy/update/agent.json)" = "dasiiproxy 600"
+# A release tag on the commit under test, requested like the dashboard does.
+git -C /tmp/repo tag -f v99.0.0 HEAD >/dev/null
+request() { printf '%s' "$1" | runuser -u dasiiproxy -- sh -c 'umask 077 && cat > /var/lib/dasiiproxy/update/request.json'; }
+run_agent() { DASIIPROXY_REPO=git://127.0.0.1/repo /usr/local/libexec/dasiiproxy/update-agent; }
+request '{"id":"ab12","tag":"v99.0.0","reason":"manual"}'
+run_agent || { cat /var/lib/dasiiproxy/update/status.json; die "agent run failed"; }
+check "request was taken" test ! -e /var/lib/dasiiproxy/update/request.json
+check "status says done" grep -q '"state":"done"' /var/lib/dasiiproxy/update/status.json
+check "status carries the request id" grep -q '"id":"ab12"' /var/lib/dasiiproxy/update/status.json
+check "status.json belongs to the service user" test "$(owner_mode /var/lib/dasiiproxy/update/status.json)" = "dasiiproxy 600"
+check "the code is at the requested tag" bash -c 'git -C /opt/dasiiproxy tag --points-at HEAD | grep -qx v99.0.0'
+check "code dir still root-owned after the agent" test -z "$(find /opt/dasiiproxy -not -user root -print -quit)"
+sleep 2
+check "service is back after the agent run" healthy
+request '{"id":"cd34","tag":"v1.0.0;touch /tmp/pwned"}'
+run_agent || true
+check "a malformed tag is refused" grep -q '"state":"failed"' /var/lib/dasiiproxy/update/status.json
+check "nothing from the tag ran" test ! -e /tmp/pwned
+check "the refused request is gone" test ! -e /var/lib/dasiiproxy/update/request.json
 
 printf '\nALL INSTALLER CHECKS PASSED\n'

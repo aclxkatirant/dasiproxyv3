@@ -1,0 +1,17 @@
+# Starts the update agent when the dashboard queues an update. Installed by
+# install.sh to /etc/systemd/system/dasiiproxy-update.path.
+#
+# The dashboard (unprivileged) only writes a request file into its data
+# dir; the agent (root) picks it up, removes it and runs the installer with
+# the requested release tag. See installers/linux/update-agent.sh.
+
+[Unit]
+Description=dasiiproxy update requests
+Documentation=https://github.com/mcnkc/dasiproxyv3/blob/main/docs/updates.md
+
+[Path]
+PathExists=/var/lib/dasiiproxy/update/request.json
+Unit=dasiiproxy-update.service
+
+[Install]
+WantedBy=multi-user.target

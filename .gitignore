@@ -160,4 +160,4 @@ vite.config.ts.timestamp-*
 /audit.log
 
 # Windows installer build output
-/installer/windows/dist/
+/installers/windows/exe/dist/

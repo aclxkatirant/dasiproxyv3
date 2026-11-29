@@ -1,6 +1,6 @@
 'use strict';
 
-// The Windows installer (installer/windows): static checks everywhere, and a
+// The Windows installer (installers/windows/exe): static checks everywhere, and a
 // real build on Windows when the .NET Framework compiler is present. Running
 // the exe needs elevation (requireAdministrator), so CI runs /extract in its
 // own job (.github/workflows/ci.yml, installer-windows).
@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const DIR = path.join(__dirname, '..', 'installer', 'windows');
+const DIR = path.join(__dirname, '..', 'installers', 'windows', 'exe');
 const cs = fs.readFileSync(path.join(DIR, 'Installer.cs'), 'utf8');
 const build = fs.readFileSync(path.join(DIR, 'build.ps1'), 'utf8');
 const manifest = fs.readFileSync(path.join(DIR, 'app.manifest'), 'utf8');
@@ -36,7 +36,19 @@ test('installer: ACLs by SID, data kept on uninstall, state migrated not overwri
 
 test('installer: the payload leaves out secrets, runtime state, tests and git', () => {
     for (const f of ['secrets.json', 'config.json', 'vhosts.json', 'setup-token', 'workspaces.json']) assert.match(build, new RegExp(`'${f.replace('.', '\\.')}'`), f);
-    for (const d of ['.git', 'test', 'node_modules', 'installer', 'logs']) assert.match(build, new RegExp(`'${d.replace('.', '\\.')}'`), d);
+    for (const d of ['.git', 'test', 'node_modules', 'logs']) assert.match(build, new RegExp(`'${d.replace('.', '\\.')}'`), d);
+});
+
+test('installer: sets up the update agent as SYSTEM, only when missing or changed, never a browser unattended', () => {
+    assert.ok(cs.includes('@"installers\\windows\\update-agent.ps1"'));
+    assert.ok(cs.includes('-Kind exe'));
+    assert.ok(cs.includes("New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount"));
+    assert.ok(cs.includes('-MultipleInstances IgnoreNew'));
+    assert.ok(cs.includes("Arguments -eq $args0 -and $task.Principal.UserId -eq 'SYSTEM') { exit 0 }"));
+    assert.ok(cs.includes('\\"kind\\":\\"windows-exe\\"'));
+    assert.ok(cs.includes('if (!AssumeYes) { try { Process.Start(url); }'));
+    const uninstall = cs.slice(cs.indexOf('static bool Uninstall()'), cs.indexOf('static int Main('));
+    assert.ok(uninstall.includes('UpdateTaskName'));
 });
 
 const csc = process.platform === 'win32' && path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
@@ -48,9 +60,9 @@ test('installer: build.ps1 compiles the exe with the project inside', { skip: !(
         assert.ok(fs.statSync(path.join(out, 'dasiiproxy-setup.exe')).size > 100000);
         const list = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Add-Type -AssemblyName System.IO.Compression.FileSystem; ([IO.Compression.ZipFile]::OpenRead('${path.join(out, 'payload.zip')}')).Entries | ForEach-Object { $_.FullName }`], { encoding: 'utf8' });
         const entries = list.stdout.split(/\r?\n/).filter(Boolean);
-        for (const must of ['server.js', 'setup.js', 'config.example.json', 'dashboard.html', 'locales/tr.json', 'src/app.js']) assert.ok(entries.includes(must), `missing ${must}`);
+        for (const must of ['server.js', 'setup.js', 'config.example.json', 'dashboard.html', 'locales/tr.json', 'src/app.js', 'installers/windows/update-agent.ps1']) assert.ok(entries.includes(must), `missing ${must}`);
         for (const e of entries) {
-            assert.doesNotMatch(e, /^(test|\.git|installer|node_modules)\//, e);
+            assert.doesNotMatch(e, /^(test|\.git|node_modules)\//, e);
             assert.notEqual(e, 'secrets.json');
             assert.notEqual(e, 'config.json');
         }
