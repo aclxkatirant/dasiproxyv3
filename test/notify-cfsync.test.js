@@ -136,6 +136,8 @@ function mockCf() {
     const handId = id();
     rules.set(handId, { id: handId, mode: 'block', configuration: { target: 'ip', value: '192.0.2.1' }, notes: 'by hand' });
     const calls = [];
+    // Names looked up in dns_records (the query is not kept in calls).
+    const dnsNames = [];
     const dns = [{ id: id(), type: 'A', name: 'a.test', content: '198.51.100.1', comment: 'Added via dasiiproxy', proxied: true }];
     const server = http.createServer((req, res) => {
         let body = '';
@@ -165,6 +167,7 @@ function mockCf() {
                 rules.delete(m[1]);
                 return send(200, { success: true, result: { id: m[1] } });
             }
+            if (u.pathname === '/zones/z1/dns_records' && req.method === 'GET') dnsNames.push(u.searchParams.get('name'));
             if (u.pathname === '/zones/z1/dns_records' && req.method === 'GET') return send(200, { success: true, result: dns.filter((r) => r.name === u.searchParams.get('name')) });
             if (u.pathname === '/zones/z1/dns_records' && req.method === 'POST') {
                 const b = JSON.parse(body);
@@ -174,7 +177,7 @@ function mockCf() {
             return send(404, { success: false });
         });
     });
-    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, rules, calls, handId, close: () => new Promise((r) => server.close(r)) })));
+    return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${server.address().port}`, rules, calls, dnsNames, handId, close: () => new Promise((r) => server.close(r)) })));
 }
 
 function cfRequest(base) {
@@ -236,8 +239,20 @@ test('API: ban sync, DNS status per route, notification test', async () => {
         assert.equal((await admin(ctx, 'GET', '/api/v1/cloudflare/bans')).json.ready, true);
         const dns = (await admin(ctx, 'GET', '/api/v1/cloudflare/dns')).json.routes;
         assert.deepEqual(dns.map((r) => [r.domain, r.state]).sort(), [['a.test', 'ok'], ['b.test', 'missing']]);
+        // A second look (a viewer refreshing) is served without calling Cloudflare again.
+        const before = cf.calls.length;
+        assert.equal((await admin(ctx, 'GET', '/api/v1/cloudflare/dns')).status, 200);
+        assert.equal(cf.calls.length, before, 'DNS status is shared for a short while');
         const fix = await admin(ctx, 'POST', '/api/v1/cloudflare/dns/sync', { domain: 'b.test' });
         assert.equal(fix.json.status.state, 'ok');
+        // A sync drops the shared answer.
+        const fresh = (await admin(ctx, 'GET', '/api/v1/cloudflare/dns')).json.routes;
+        assert.deepEqual(fresh.map((r) => [r.domain, r.state]).sort(), [['a.test', 'ok'], ['b.test', 'ok']]);
+        // Removing a route written with a trailing dot and capitals cleans the record of the stored host.
+        cf.dnsNames.length = 0;
+        assert.equal((await admin(ctx, 'POST', '/api/vhosts/delete', { domain: 'B.TEST.' })).status, 200);
+        await new Promise((r) => setTimeout(r, 100));
+        assert.ok(cf.dnsNames.includes('b.test'), JSON.stringify(cf.dnsNames));
         assert.equal((await admin(ctx, 'POST', '/api/v1/cloudflare/dns/sync', { domain: 'nope.test' })).status, 404);
         const nt = await admin(ctx, 'POST', '/api/v1/notify/test', { channel: 'discord' });
         assert.equal(nt.status, 400); // no webhook configured

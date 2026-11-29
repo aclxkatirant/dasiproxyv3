@@ -17,6 +17,7 @@ const { canonicalIp } = require('../security/ip');
 const { normalizeTarget } = require('../security/bans');
 const { RuleError, LIMITS: RULE_LIMITS } = require('../rules/schema');
 const { SECRET_KEYS } = require('../config/settings');
+const { normalizeHost } = require('../config/vhosts');
 const { scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
 const { redactUrl } = require('../integrations/webhooks');
 const ascode = require('../config/ascode');
@@ -34,8 +35,13 @@ const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'fram
 const DEFAULT_MEMBER_CONFIG_KEYS = ['ipWhitelist', 'rateLimit', 'rateLimitBanMultiplier', 'enableAccessLogs', 'enableCloudflare', 'statusPage', 'timezone', 'maintenanceMode'];
 const MEMBER_ROLES = new Set(['viewer', 'editor', 'owner']);
 
+// How long one Cloudflare DNS status lookup is shared (GET /api/v1/cloudflare/dns).
+const DNS_STATUS_TTL_MS = 30000;
+
 function createHandlers(b, shared) {
     const { log } = shared;
+    // The shared DNS status lookup: { at, promise } or null.
+    let dnsLook = null;
     const cfg = () => b.settings.get();
     // The default workspace is the platform owner's; its extra members
     // (editors and viewers, v3.2.1) work on its data, not on the platform.
@@ -479,13 +485,27 @@ function createHandlers(b, shared) {
             }
         },
         // DNS state of every route (read-only), and creating missing records.
-        'GET /api/v1/cloudflare/dns': async () => {
-            const domains = [...b.vhosts.entries()].map(([d]) => d).slice(0, 200);
-            const out = [];
-            for (const d of domains) out.push(await cfFor(d).dnsStatus(d));
-            return { routes: out };
+        // A viewer may read it, and one look costs up to 200 Cloudflare
+        // calls, so the answer is shared for a short while and concurrent
+        // requests wait for the same lookup (the account's API rate limit
+        // stays free for syncs). A sync or a route change drops it.
+        'GET /api/v1/cloudflare/dns': () => {
+            if (dnsLook && Date.now() - dnsLook.at < DNS_STATUS_TTL_MS) return dnsLook.promise;
+            const promise = (async () => {
+                const domains = [...b.vhosts.entries()].map(([d]) => d).slice(0, 200);
+                const out = [];
+                for (const d of domains) out.push(await cfFor(d).dnsStatus(d));
+                return { routes: out };
+            })();
+            const look = { at: Date.now(), promise };
+            dnsLook = look;
+            promise.catch(() => {
+                if (dnsLook === look) dnsLook = null;
+            });
+            return promise;
         },
         'POST /api/v1/cloudflare/dns/sync': async ({ req }) => {
+            dnsLook = null;
             const body = await readBody(req);
             const domain = String(body.domain || '').toLowerCase();
             if (!b.vhosts.get(domain)) throw new HttpError(404, 'vhost.notFound', t('errors.vhostNotFound'));
@@ -597,13 +617,16 @@ function createHandlers(b, shared) {
                 if (result.error === 'quota') throw new HttpError(409, 'workspace.quota', t('errors.workspace_quota'));
                 throw new HttpError(400, 'vhost.domain', t('errors.domainInvalid', { domain: String(body.domain) }));
             }
+            dnsLook = null;
             if (b.onVhostAdded) b.onVhostAdded(result.host);
             return { success: true, vhosts: b.vhosts.toJSON(), ...(result.warning ? { warning: result.warning } : {}) };
         },
         'POST /api/vhosts/delete': async ({ req }) => {
             const body = await readBody(req);
             if (!b.removeRoute(body.domain)) throw new HttpError(404, 'vhost.notFound', t('errors.domainNotFound'));
-            if (b.onVhostRemoved) b.onVhostRemoved(String(body.domain).toLowerCase());
+            dnsLook = null;
+            // The normalized host (no port, no trailing dot), as the route was stored.
+            if (b.onVhostRemoved) b.onVhostRemoved(normalizeHost(body.domain) || String(body.domain).toLowerCase());
             return { success: true, vhosts: b.vhosts.toJSON() };
         },
 
