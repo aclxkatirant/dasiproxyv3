@@ -19,6 +19,13 @@ Cloudflare" gets 403, for HTTP and WebSocket alike. Set it to `false` only for
 setups without Cloudflare; then forwarding headers from unknown peers are still
 ignored, so bans and rate limits apply to the real peer.
 
+Upstreams get the verified client IP only: `X-Forwarded-For` is rewritten,
+`CF-Connecting-IP` is set to it for requests that came through Cloudflare,
+and client-sent `CF-Connecting-IP`, `CF-Connecting-IPv6`, `True-Client-IP`,
+`X-Real-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Forwarded` are
+dropped, so an app that reads any of them cannot be handed a made-up
+address.
+
 A bare `cf-ray` header proves nothing and is not used for trust decisions.
 
 ## Checklist

@@ -4,7 +4,7 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const net = require('net');
-const { startApp, startUpstream, request, cfHeaders } = require('./helpers');
+const { startApp, startUpstream, request, cfHeaders, BROWSER_UA } = require('./helpers');
 
 async function freePort() {
     const s = net.createServer();
@@ -73,6 +73,14 @@ describe('forwarding', () => {
         assert.equal(h['x-secret'], undefined, 'headers named in Connection are hop-by-hop');
         assert.equal(res.headers['x-request-id'], h['x-request-id']);
         assert.equal(res.json.url, '/a?b=1');
+    });
+
+    test('client IP headers: only the verified IP reaches the upstream (via Cloudflare)', async () => {
+        const spoof = { 'true-client-ip': '6.6.6.6', forwarded: 'for=6.6.6.6', 'x-real-ip': '6.6.6.6', 'x-client-ip': '6.6.6.6', 'x-cluster-client-ip': '6.6.6.6', 'cf-connecting-ipv6': '2001:db8::6' };
+        const h = (await request(ctx.ports.proxy, { headers: cfHeaders('echo.test', spoof) })).json.headers;
+        assert.equal(h['cf-connecting-ip'], '198.51.100.20');
+        assert.equal(h['x-forwarded-for'], '198.51.100.20');
+        for (const name of Object.keys(spoof)) assert.equal(h[name], undefined, name);
     });
 
     test('upstream security headers win; the route can turn X-Frame-Options off', async () => {
@@ -171,5 +179,25 @@ test('upstream headers named __proto__/constructor/prototype are dropped and pol
     } finally {
         await ctx.close();
         await new Promise((r) => raw.close(r));
+    }
+});
+
+// Without Cloudflare (requireCloudflare: false) a direct client must not be
+// able to hand the upstream a client IP of its choosing in any header.
+test('client IP headers from a direct client never reach the upstream', async () => {
+    const echo = await startUpstream((req, res) => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(req.headers));
+    });
+    const ctx = await startApp({ config: { requireCloudflare: false, cloudflareTunnelProxies: [] }, vhosts: { 'direct.test': String(echo.port) } });
+    try {
+        const spoof = { 'cf-connecting-ip': '6.6.6.6', 'true-client-ip': '6.6.6.6', forwarded: 'for=6.6.6.6', 'x-real-ip': '6.6.6.6', 'x-forwarded-for': '6.6.6.6' };
+        const res = await request(ctx.ports.proxy, { headers: { host: 'direct.test', 'user-agent': BROWSER_UA, ...spoof } });
+        assert.equal(res.status, 200, res.text);
+        assert.equal(res.json['x-forwarded-for'], '127.0.0.1');
+        for (const name of ['cf-connecting-ip', 'true-client-ip', 'forwarded', 'x-real-ip']) assert.equal(res.json[name], undefined, name);
+    } finally {
+        await ctx.close();
+        await echo.close();
     }
 });

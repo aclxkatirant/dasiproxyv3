@@ -106,14 +106,21 @@ function forwardedProto(req, ctx) {
     return req.socket.encrypted ? 'https' : 'http';
 }
 
+// Headers an upstream may read the client address from. A client can send
+// any of them, so none is passed through: x-forwarded-for is rewritten and
+// cf-connecting-ip is set from the resolved client only for requests that
+// really came through Cloudflare.
+const CLIENT_IP_HEADERS = ['x-real-ip', 'cf-connecting-ip', 'cf-connecting-ipv6', 'true-client-ip', 'x-client-ip', 'x-cluster-client-ip', 'forwarded'];
+
 function upstreamHeaders(req, ctx) {
     const h = stripHopByHop(req.headers);
+    for (const name of CLIENT_IP_HEADERS) h.delete(name);
     h.set('host', req.headers.host);
     h.set('x-forwarded-for', ctx.ip);
     h.set('x-forwarded-proto', forwardedProto(req, ctx));
     h.set('x-forwarded-host', req.headers.host);
     h.set('x-request-id', ctx.requestId);
-    h.delete('x-real-ip');
+    if (ctx.client && ctx.client.viaCloudflare) h.set('cf-connecting-ip', ctx.ip);
     // Request headers set by rules (names validated by the rule schema).
     if (ctx.requestHeaderOverrides) for (const [k, v] of ctx.requestHeaderOverrides) h.set(k, v);
     return h;
