@@ -4,6 +4,10 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.4.2] - 2026-11-29
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md).
+
 ### Changed
 
 - Multi-user mode: Üyeler and Kullanıcılar are one page, Kullanıcılar. It

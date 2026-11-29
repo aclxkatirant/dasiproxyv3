@@ -1,6 +1,6 @@
 # STATUS
 
-3.4.1 on `main` (profile pictures). 3.4.0: green dashboard palette again, paged audit log, and the
+3.4.2 on `main` (Kullanıcılar page, Domainler blocks, workspace pill). 3.4.1: profile pictures. 3.4.0: green dashboard palette again, paged audit log, and the
 security items left open after 3.3.0. 3.3.0: PR #14 (efecrtgl) with review
 fixes and the Cloudflare security fixes made after v3.2.2.
 Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
@@ -9,6 +9,9 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 - 3.2.2 (tagged): Windows installer fixes from PR #13.
 - 3.3.0 (tagged): CI and CodeQL green on main (3532079).
+- 3.4.2: one Kullanıcılar page (members + accounts, #/members alias),
+  Domainler as flat blocks per domain, floating draggable workspace pill
+  (admin-mode warning on the pill, place in localStorage 'wsPillPos').
 - 3.4.1: profile picture links in multi-user mode (POST /api/v1/me/avatar,
   https only, own button only, CSP img-src https:, initials fallback).
 - 3.4.0: green palette (Nightgauge colours on the 3.3 layout), audit log

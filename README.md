@@ -55,7 +55,7 @@ sudo bash install.sh
 
 Code goes to `/opt/dasiiproxy` (root-owned), state to `/var/lib/dasiiproxy`.
 Re-running the script updates the install; a failed start rolls back. Pin a
-release with `DASIIPROXY_REF=v3.4.1`.
+release with `DASIIPROXY_REF=v3.4.2`.
 
 Docker:
 

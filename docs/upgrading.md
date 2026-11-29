@@ -1,3 +1,14 @@
+# Upgrading from 3.4.1 to 3.4.2
+
+Dashboard only; no file format or API changes. Update the code and restart.
+
+- Multi-user mode: Üyeler and Kullanıcılar are one page (Kullanıcılar);
+  bookmarks to `#/members` still open it.
+- The workspace switcher moved from the bar above the page to a floating
+  pill at the bottom right. Drag it where you like; a double click puts it
+  back.
+- Domainler shows one block per domain with its subdomains as rows.
+
 # Upgrading from 3.4.0 to 3.4.1
 
 No file format changes (`users.json` gains an optional `avatarUrl` per
