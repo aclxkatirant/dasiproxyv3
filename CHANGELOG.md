@@ -4,6 +4,23 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+### Fixed
+
+- Dashboard layout: the content area stopped at 1320px and left a dead
+  strip on wide screens; it now fills the main panel (one `clamp()` gutter,
+  16 to 32px) and only stops growing above 2560px. Page header actions
+  (search and buttons) sit in one row; card grids are one grid with equal
+  card heights and no lone half-width card; stat cards fill their row;
+  form fields line up (Hız Sınırı in one row, Bot politikası as 2 x 2).
+  Shared primitives and rules: [docs/ui-layout.md](docs/ui-layout.md).
+  No change to colors, fonts, icons or wording.
+
+### Added
+
+- `npm run ui-smoke` checks the layout of every dashboard page at 360,
+  768, 1280, 1440, 1920 and 2560px (dead strip, header row, card grid rows,
+  spacing scale, form alignment) and prints a table per page and width.
+
 ## [3.2.0] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Multi-user mode is

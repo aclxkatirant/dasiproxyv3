@@ -114,6 +114,7 @@ dasiiproxy user disable|enable|reset-password <username>
   [notifications and Cloudflare sync](docs/notifications.md),
   [API tokens, webhooks, SDK, config as code, plugins](docs/automation.md)
 - [Workspaces and multi-user mode](docs/workspaces.md) (3.2, off by default)
+- [Dashboard layout conventions](docs/ui-layout.md)
 - [Privacy notes (KVKK/GDPR)](docs/privacy.md)
 - [Benchmarks](bench/RESULTS.md) and the reports: [v3](docs/v3-report.md), [3.1](docs/v3.1-report.md), [3.2](docs/v3.2-report.md)
 - [Changelog](CHANGELOG.md), [Contributing](CONTRIBUTING.md), [Security policy](SECURITY.md)
@@ -136,7 +137,7 @@ atomically; all in-memory tables are bounded.
 npm test        # node:test, no dependencies
 npm run lint    # syntax, DOM-sink ban, language policy
 npm run bench   # local load test
-node scripts/ui-smoke.mjs       # dashboard in a headless browser (skips without one)
+npm run ui-smoke                # dashboard in a headless browser: errors, focus, layout (skips without one)
 node scripts/openapi-sync.js    # after changing src/admin/routes.js
 node scripts/build-error-pages.js   # after editing the error page text in that script
 ```
