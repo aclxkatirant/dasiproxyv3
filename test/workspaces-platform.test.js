@@ -372,7 +372,13 @@ test('backup and restore cover every workspace; workspace secrets stay sealed in
     }
 
     // Per-workspace export and import: only that workspace, routes handed back.
-    const exp = (await call(A.owner, 'POST', `${A.base}/export`, { passphrase: 'correct horse battery staple' })).json.export;
+    // The workspace owner's export never holds secrets in plain text (a
+    // co-owner could read the Cloudflare token); the platform owner's does.
+    const { unseal } = require('../src/workspaces/export');
+    const ownExp = (await call(A.owner, 'POST', `${A.base}/export`, { passphrase: 'correct horse battery staple' })).json.export;
+    assert.deepEqual(unseal(ownExp, 'correct horse battery staple').secrets, {});
+    const exp = (await admin(ctx, 'POST', `${A.base}/export`, { passphrase: 'correct horse battery staple' })).json.export;
+    assert.ok(Object.keys(unseal(exp, 'correct horse battery staple').secrets).length >= 2);
     const made2 = (await admin(ctx, 'POST', '/api/v1/workspaces', { name: 'Copy' })).json.workspace;
     assert.equal((await call(A.owner, 'POST', `/api/v1/workspaces/${made2.id}/import`, { export: exp, passphrase: 'correct horse battery staple' })).status, 404);
     assert.equal((await admin(ctx, 'POST', `/api/v1/workspaces/${made2.id}/import`, { export: exp, passphrase: 'wrong passphrase 000' })).status, 400);

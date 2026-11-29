@@ -298,8 +298,11 @@ files directly without leaving an entry here.
   Access logs, statistics and sessions are not part of a backup.
 - One workspace: `POST /api/v1/workspaces/{id}/export` gives an encrypted
   document (scrypt + AES-256-GCM, passphrase of at least 12 characters)
-  with its settings, secrets, routes, bans and rules. Deleting a workspace
-  with a passphrase returns such an export as its last answer.
+  with its settings, routes, bans and rules. Secrets (Cloudflare token,
+  notification keys) are only in the platform owner's export; a workspace
+  owner's export leaves them out, so they are entered again after an import.
+  Deleting a workspace with a passphrase returns such an export as its last
+  answer.
   `.../import` restores into an existing workspace and hands the routes
   back for the platform owner to assign.
 - Losing `secrets.json` makes workspace secrets unreadable; they then show

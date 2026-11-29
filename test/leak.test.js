@@ -263,7 +263,9 @@ test('platform, management and account endpoints: closed or own data only', asyn
                     // An export is sealed; opened, it holds A and nothing else.
                     const doc = JSON.stringify(unseal(res.json.export, PASS));
                     assert.equal(B_NEEDLE.test(doc) || DEFAULT_NEEDLE.test(doc) || doc.includes(B.id), false, 'the export of A contains foreign data');
-                    assert.match(doc, /alfa-needle-cf-token/);
+                    // A workspace member's export never carries secrets in plain text.
+                    assert.doesNotMatch(doc, /alfa-needle-cf-token/);
+                    assert.match(doc, /alfa-needle-rule/);
                 } else noLeak(res, `${name} ${key} on A`);
             }
             // The default workspace is not theirs.

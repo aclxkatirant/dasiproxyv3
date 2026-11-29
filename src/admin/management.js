@@ -101,14 +101,14 @@ function createManagement(deps, shared) {
         },
         // Deleting needs an empty workspace (no routes); with a passphrase
         // the answer carries a final encrypted export.
-        'POST /api/v1/workspaces/{id}/delete': async ({ req, workspaceId, rt }) => {
+        'POST /api/v1/workspaces/{id}/delete': async ({ req, workspaceId, rt, role }) => {
             const body = await readBody(req);
             if (workspaceId === DEFAULT_WORKSPACE || !rt) throw new HttpError(409, 'workspace.default', t('errors.workspace_default'));
             if (rt.vhosts.size() > 0) throw new HttpError(409, 'workspace.hasRoutes', t('errors.workspace_hasRoutes'));
             let exported = null;
             if (body.passphrase !== undefined) {
                 try {
-                    exported = exportWorkspace(rt, body.passphrase);
+                    exported = exportWorkspace(rt, body.passphrase, { includeSecrets: role === 'platform' });
                 } catch (e) {
                     if (e.code === 'export.passphrase') throw new HttpError(400, e.code, t('errors.export_passphrase'));
                     throw e;
@@ -120,11 +120,11 @@ function createManagement(deps, shared) {
             log.info('[WORKSPACE] deleted', workspaceId);
             return { success: true, ...(exported ? { export: exported } : {}) };
         },
-        'POST /api/v1/workspaces/{id}/export': async ({ req, rt }) => {
+        'POST /api/v1/workspaces/{id}/export': async ({ req, rt, role }) => {
             const body = await readBody(req);
             if (!rt) throw new HttpError(409, 'workspace.default', t('errors.workspace_default'));
             try {
-                return { success: true, export: exportWorkspace(rt, body.passphrase) };
+                return { success: true, export: exportWorkspace(rt, body.passphrase, { includeSecrets: role === 'platform' }) };
             } catch (e) {
                 if (e.code === 'export.passphrase') throw new HttpError(400, e.code, t('errors.export_passphrase'));
                 throw e;

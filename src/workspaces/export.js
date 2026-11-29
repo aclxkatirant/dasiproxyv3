@@ -41,15 +41,18 @@ function unseal(text, passphrase) {
 
 const passphraseOk = (p) => typeof p === 'string' && [...p].length >= MIN_PASSPHRASE && p.length <= 1024;
 
-// The sealed export of a workspace runtime.
-function exportWorkspace(rt, passphrase, { now = () => Date.now() } = {}) {
+// The sealed export of a workspace runtime. Secrets (the Cloudflare token,
+// notification keys) are only included for the platform owner, who restores
+// exports; a workspace owner's export never carries them in plain text, so a
+// co-owner cannot read a token that the dashboard only shows as last4.
+function exportWorkspace(rt, passphrase, { now = () => Date.now(), includeSecrets = false } = {}) {
     if (!passphraseOk(passphrase)) throw Object.assign(new Error('export.passphrase'), { code: 'export.passphrase' });
     const settings = rt.settings.publicView();
     delete settings.secrets;
     delete settings.timezone;
     const live = rt.settings.get();
     const secrets = {};
-    for (const name of Object.keys(rt.settings.publicView().secrets)) if (typeof live[name] === 'string' && live[name]) secrets[name] = live[name];
+    if (includeSecrets) for (const name of Object.keys(rt.settings.publicView().secrets)) if (typeof live[name] === 'string' && live[name]) secrets[name] = live[name];
     const set = rt.ruleStore.get();
     const doc = {
         workspace: { id: rt.id, name: rt.meta.name, slug: rt.meta.slug, quotas: rt.meta.quotas },
