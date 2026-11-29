@@ -125,8 +125,9 @@ test('the page is wired for multi-user mode', () => {
     assert.match(users, /openLayer\(dialog, \{ onClose: \(\) => pw\.clear\(\) \}\)/);
     assert.match(users, /\/api\/v1\/users\/check\?username=/);
     assert.equal(/localStorage|sessionStorage/.test(dialog + users), false, 'a password must never be stored');
-    // Route create/delete/re-target controls are marked for the platform owner.
-    assert.equal((js.match(/data: \{ role: 'platform' \}/g) || []).length, 4);
+    // Route create/delete/re-target controls (add domain, add subdomain,
+    // upstreams, edit, delete) are marked for the platform owner.
+    assert.equal((js.match(/data: \{ role: 'platform' \}/g) || []).length, 5);
     // The mode switch card is for the platform owner in the default workspace.
     assert.match(js, /isPlatformAdmin\(\) && !inWorkspace\(\) \? multiUserCard\(\) : null/);
 });

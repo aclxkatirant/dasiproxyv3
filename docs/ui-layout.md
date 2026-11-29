@@ -14,6 +14,30 @@ Before and after (1920px, Rotalar and Güvenlik):
 [before](img/layout-before-security-1920.png) /
 [after](img/layout-after-security-1920.png).
 
+## Design language (v3.3, "Ice Terminal")
+
+Colours come from the brand palette and are only used through the tokens at
+the top of `dashboard.css`; components never hard-code a colour.
+
+| Token | Dark | Use |
+| --- | --- | --- |
+| `--canvas` / `--panel` | `#010204` Void Black / `#0A0A0F` Surface Dark | page and panel ground |
+| `--heading` / `--muted` | `#F2F2F2` Starlight White / `#A6A6A6` Muted Slate | text |
+| `--brand-gradient` | 135deg `#ADD8E6` Neon Ice Blue to `#4682B4` Deep Steel Blue | primary button, logo, active page bar, section bar, domain mark |
+| `--brand-1` | `#ADD8E6` | focus ring, chart line, toggles, active icon |
+| `--status-ok/-warn/-alert` | `#27CA40` / `#FFBD2E` / `#FF5F56` | health, chips, meters |
+| `--status-ai` / `--tile-lilac` | `#C792EA` Code Purple | memory and AI-related tiles |
+
+The light theme defines the same tokens (darker steel blue for contrast).
+Status tints use `color-mix()` on the status token, so a token change is
+enough. Host names read as text (sans); addresses, ports, IPs and IDs use
+`.data`, which is monospace.
+
+Layout fixes in 3.3: the page keeps the scrollbar's space
+(`scrollbar-gutter: stable`), so the panel no longer moves between short and
+long pages; on phones the bottom bar shows four pages and "Daha fazla",
+which opens every page in a sheet, and stat cards sit two per row.
+
 ## Spacing scale
 
 Defined on `:root` in `public/dashboard.css`:
@@ -109,6 +133,12 @@ h('div', { class: 'form-grid' }, [field('ui.a', inputA), field('ui.b', inputB, '
 `.rows` (routes), `.list`, tables in `.table-wrap`: full width, equal row
 padding, actions at the right edge and vertically centered (`.row__actions`
 stays right when the row wraps on phones).
+
+The Domainler page (id `routes`) puts one `.domain` block per domain: a
+header (`.domain__head`: name, subdomain count, catch-all state, "Subdomain
+ekle"), then `.rows` with the base route first and the subdomains
+(`.row--sub`, prefix strong and parent faint) on a tree line. A host is a
+domain unless a shorter listed host is its parent (`groupDomains`).
 
 ## Adding a page
 

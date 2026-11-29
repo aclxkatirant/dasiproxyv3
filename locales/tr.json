@@ -306,7 +306,7 @@
     "ui": {
         "titles": {
             "overview": "Genel Bakış",
-            "routes": "Rotalar",
+            "routes": "Domainler",
             "security": "Güvenlik",
             "sessions": "Oturumlar",
             "bans": "Yasaklar",
@@ -323,7 +323,9 @@
             "platformaudit": "Platform Denetimi"
         },
         "nav": {
-            "label": "Ana menü"
+            "label": "Ana menü",
+            "more": "Daha fazla",
+            "moreTitle": "Tüm sayfalar"
         },
         "profile": {
             "name": "Yönetici",
@@ -407,8 +409,8 @@
             "eventLabel": "{{ip}} adresinden gelen istek: {{reason}}. Ayrıntıları aç."
         },
         "routes": {
-            "subtitle": "Alan adlarını yerel hedef sunuculara yönlendirin.",
-            "search": "Rotalarda ara",
+            "subtitle": "Domainleri ve subdomainleri yerel sunuculara yönlendirin.",
+            "search": "Domain veya subdomain ara",
             "add": "Rota ekle",
             "addTitle": "Yeni rota",
             "editTitle": "{{domain}} rotasını düzenle",
@@ -1525,11 +1527,15 @@
             "mismatch": "Şifreler aynı değil.",
             "timezone": "Saat dilimi",
             "routeHint": "İsterseniz ilk rotayı şimdi ekleyin: alan adı ve uygulamanın yerel portu. Boş bırakabilirsiniz.",
-            "domain": "Alan adı",
+            "domain": "Domain",
             "port": "Port",
             "next": "İleri",
             "back": "Geri",
-            "finish": "Kurulumu bitir"
+            "finish": "Kurulumu bitir",
+            "subtitle": "dasiiproxy'yi iki adımda hazırlayın.",
+            "step1": "Yönetici hesabı",
+            "step2": "Saat dilimi ve ilk domain",
+            "stepOf": "Adım {{n}} / 2"
         },
         "statusPage": {
             "title": "Durum sayfası",
@@ -1703,6 +1709,28 @@
             "notifyAccessHint": "Platform Yöneticisi kayıtlarınızı görüntülediğinde bildirim kanallarınıza haber verilir.",
             "attackCf": "Saldırıda Cloudflare “Under Attack” düzeyi",
             "attackCfHint": "Saldırı Modu başladığında kendi Cloudflare bölgenizin güvenlik düzeyi yükseltilir, bitince eski düzeye döner."
+        },
+        "domains": {
+            "title": "Domainler",
+            "count": "{{n}} domain · {{routes}} rota",
+            "add": "Domain ekle",
+            "addTitle": "Yeni domain",
+            "domainHint": "Ana alan adı, ör. ornek.com. Subdomainleri sonra bu domainin altına eklersiniz.",
+            "baseRoute": "Temel rota (hedef port)",
+            "base": "Temel rota",
+            "catchAll": "Tanımsız subdomainleri yakala",
+            "catchAllHint": "Açıkken rotası olmayan her *.{{domain}} isteği bu temel rotaya gider. Kapalıyken dasiiproxy'nin 404 sayfası gösterilir.",
+            "catchAllOn": "*.{{domain}} → temel rota",
+            "catchAllOff": "Tanımsız subdomain → 404",
+            "addSub": "Subdomain ekle",
+            "addSubLabel": "{{domain}} altına subdomain ekle",
+            "addSubTitle": "{{domain}} altına subdomain",
+            "sub": "Subdomain",
+            "subHint": "Yalnızca ön ek, ör. api veya panel.eu",
+            "subInvalid": "Geçerli bir subdomain ön eki girin (harf, rakam, tire ve nokta).",
+            "subCount": "{{n}} subdomain",
+            "deleteWithSubs": "{{n}} subdomain kendi rotalarıyla çalışmaya devam eder.",
+            "empty": "Henüz domain yok. İlk domaininizi ekleyin."
         }
     },
     "setup": {
