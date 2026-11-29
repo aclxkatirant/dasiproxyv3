@@ -40,6 +40,28 @@ jobs:
       - run: bash -n install.sh
       - run: shellcheck -S warning install.sh
 
+  # Windows installer: build dasiiproxy-setup.exe from this commit, unpack its
+  # payload (runners are elevated) and keep the exe as a build artifact.
+  installer-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer/windows/build.ps1
+      - name: unpack the payload
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'payload'
+          $p = Start-Process -FilePath installer/windows/dist/dasiiproxy-setup.exe -ArgumentList '/extract', $dir -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "extract exit code $($p.ExitCode)" }
+          foreach ($f in 'server.js', 'setup.js', 'config.example.json', 'locales/tr.json') { if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" } }
+          foreach ($f in 'secrets.json', 'config.json', 'test') { if (Test-Path (Join-Path $dir $f)) { throw "unexpected $f" } }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dasiiproxy-setup
+          path: installer/windows/dist/dasiiproxy-setup.exe
+
   installer-e2e:
     runs-on: ubuntu-latest
     steps:
