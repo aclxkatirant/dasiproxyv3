@@ -16,10 +16,12 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
     cached pages); purge of a domain clears its subdomains;
   - install.ps1: 3.2.2 emptied the ACL of existing data files on update
     (icacls /inheritance:r with /T); now the dir is granted and its content
-    reset to inherit (repairs them); data and backup dirs taken over and
-    checked (Protect-Dir);
-  - installer exe: full tool paths, admin-only node.exe, SecureDir for data
-    and backups, AdminOnly-checked migration by copy, refuses an
+    reset to inherit (repairs them); an existing data or backup dir must
+    already be admin-only with no junction inside, else the install stops
+    (Protect-Dir);
+  - installer exe: full tool paths, admin-only node.exe and no winget,
+    SecureDir/RequireSafeExisting for data and backups (checked before
+    anything is stopped), AdminOnly-checked migration by copy, refuses an
     install.ps1 checkout, exit 2 on cancel, /yes, git-tracked payload;
   - CI: exe artifact (+ SHA256) only from main; CodeQL gate fails closed,
     matches by message, fails on stale entries.
