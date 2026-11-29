@@ -30,9 +30,6 @@ const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'fram
 // Settings an extra member of the default workspace may see (v3.2.1):
 // the workspace-sized part of the platform's configuration.
 const DEFAULT_MEMBER_CONFIG_KEYS = ['ipWhitelist', 'rateLimit', 'rateLimitBanMultiplier', 'enableAccessLogs', 'enableCloudflare', 'statusPage', 'timezone', 'maintenanceMode'];
-// ... and may change (editors). Notification channels stay the platform
-// owner's here: in the default workspace they also carry platform alerts.
-const DEFAULT_MEMBER_WRITABLE = new Set(['ipWhitelist']);
 const MEMBER_ROLES = new Set(['viewer', 'editor', 'owner']);
 
 function createHandlers(b, shared) {
@@ -82,7 +79,8 @@ function createHandlers(b, shared) {
     // Applies a settings patch with the caller's role. A workspace store
     // refuses keys above the role and values above the quota.
     function updateSettings(patch, role) {
-        if (memberOfDefault(role) && Object.keys(patch || {}).some((k) => !DEFAULT_MEMBER_WRITABLE.has(k))) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
+        // Second line of defence; the route table already refuses these (DEFAULT_MEMBER_DENIED).
+        if (memberOfDefault(role)) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
         try {
             return b.settings.update(patch, { role });
         } catch (e) {

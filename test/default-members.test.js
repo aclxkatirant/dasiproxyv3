@@ -52,7 +52,9 @@ test('a new editor of the default workspace: one-time password, forced change, t
     assert.deepEqual(me.workspaces.map((w) => [w.id, w.role]), [['default', 'editor']]);
     assert.equal((await call(h, 'GET', '/api/bans')).status, 200);
     assert.equal((await call(h, 'GET', '/api/v1/workspaces/default/vhosts')).json['own.test'] !== undefined, true);
-    assert.equal((await call(h, 'POST', '/api/v1/workspaces/default/bans/add', { target: '203.0.113.60' })).status, 200);
+    // The global ban list is the platform's; an editor of default changes its route options.
+    assert.equal((await call(h, 'POST', '/api/v1/workspaces/default/bans/add', { target: '203.0.113.60' })).status, 403);
+    assert.equal((await call(h, 'POST', '/api/v1/workspaces/default/routes/options', { domain: 'own.test', options: { compress: true } })).status, 200);
     // Owner-level and platform-level things are not theirs.
     for (const [m, p] of [['GET', '/api/audit'], ['GET', '/api/v1/tokens'], ['POST', '/api/v1/secrets'], ['GET', '/api/v1/workspaces/default/members'], ['GET', '/api/v1/users'], ['GET', '/api/v1/platform/audit'], ['POST', '/api/reload'], ['GET', '/api/logs'], ['POST', '/api/vhosts/add']]) {
         assert.equal((await call(h, m, p, { name: 'cfApiToken', value: 'x', domain: 'z.test', port: 1 })).status, 403, `${m} ${p}`);

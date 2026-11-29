@@ -123,16 +123,21 @@ disable and password reset.
   remove, demote or disable the platform owner. An owner role would let
   another person manage the members and secrets of the platform owner's own
   workspace.
-- They see the default workspace's data only, under the matrix above: its
-  routes, rules, bans, whitelist, logs, sessions and statistics (requests
-  to its own routes, not the platform totals). They do not see other
-  workspaces, the platform pages (Çalışma Alanları, Platform Denetimi,
-  Kullanıcılar), platform settings, facts about the machine (memory,
-  uptime, workers), the platform posture checks, or any secret.
-- The settings of `default` are the platform's settings. An editor there
-  changes the whitelist, bans, rules, route options and cache, as in any
-  workspace; the other settings (rate limit, WAF, bot policy, notification
-  channels, built-in rule packs) stay the platform owner's.
+- They see the default workspace's data only: its routes, rules, bans,
+  whitelist, logs, sessions and statistics (requests to its own routes, not
+  the platform totals). They do not see other workspaces, the platform
+  pages (Çalışma Alanları, Platform Denetimi, Kullanıcılar, Entegrasyonlar,
+  Sertifikalar), platform settings, notification channels, certificates,
+  Cloudflare state, facts about the machine (memory, uptime, workers), the
+  platform posture checks, or any secret.
+- In `default` the whitelist, bans, rules and settings are the platform's
+  global stores: they act on the traffic of every workspace (a rule without
+  a host scope applies everywhere). So the extra users cannot change them,
+  whatever their role; the server refuses those routes
+  (`DEFAULT_MEMBER_DENIED` in `src/admin/routes.js`). An editor of
+  `default` changes the options of its routes (maintenance, methods, body
+  limit, timeouts, microcache, compression), purges its cache and runs
+  what-if tests and dry runs.
 - Admin access auditing is unchanged: `default` is the platform owner's own
   workspace, so the owner opening it is not "cross-workspace access" and is
   not written to a Yönetici Erişimleri log.
@@ -144,9 +149,10 @@ their data is theirs, and your access to it is logged for them.
 | Action in `default` | Platform owner | Editor | Viewer |
 | --- | :-: | :-: | :-: |
 | See its routes, statistics, decisions, bans, rules, sessions, logs | yes | yes | yes |
-| Rules, bans, whitelist, route options, cache purge | yes | yes | read |
+| Route options of its routes, cache purge | yes | yes | no |
+| Rules, bans, whitelist (global stores) | yes | read | read |
 | Create or delete a route; change its target | yes | no | no |
-| Platform settings, notification channels, secrets, API tokens, audit log | yes | no | no |
+| Platform settings, notification channels, certificates, Cloudflare, error pages, secrets, API tokens, audit log | yes | no | no |
 | Members of `default` | yes | no | no |
 
 ## What is shared and what is not

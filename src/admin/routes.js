@@ -156,6 +156,38 @@ const TABLE = [
     R('GET /api/v1/platform/audit', 'manage', 'platform'),
 ];
 
+// Workspace routes that extra members of the default workspace (editors and
+// viewers, v3.2.1) may not call whatever their role. In the default
+// workspace these stores are the platform's and act on every workspace's
+// traffic: the whitelist and bans are global, rules without a host scope
+// apply everywhere, the settings are config.json; notification channels,
+// certificates, Cloudflare, error pages and the attack history are the
+// platform's too. What stays: reads of the default workspace's data, route
+// options and cache of its own routes, tests and dry runs.
+const DEFAULT_MEMBER_DENIED = new Set([
+    'POST /api/config',
+    'POST /api/whitelist/add',
+    'POST /api/whitelist/delete',
+    'POST /api/bans/add',
+    'POST /api/bans/remove',
+    'POST /api/sessions/ban',
+    'POST /api/sessions/unban',
+    'POST /api/v1/rules',
+    'POST /api/v1/rules/update',
+    'POST /api/v1/rules/delete',
+    'POST /api/v1/rules/toggle',
+    'POST /api/v1/rules/reorder',
+    'POST /api/v1/rules/rollback',
+    'POST /api/v1/notify/test',
+    'POST /api/v1/error-pages',
+    'GET /api/v1/notify',
+    'GET /api/v1/certs',
+    'GET /api/v1/cloudflare/bans',
+    'GET /api/v1/cloudflare/dns',
+    'GET /api/v1/error-pages',
+    'GET /api/v1/attack',
+]);
+
 // '/api/bans/add' and '/api/v1/rules' -> '/bans/add' and '/rules': the path
 // of a workspace route under /api/v1/workspaces/{id}.
 const wsPathOf = (key) => key.split(' ')[1].replace(/^\/api(\/v1)?/, '');
@@ -203,4 +235,6 @@ function pathKnown(pathname) {
     return ['GET', 'POST'].some((m) => resolve(m, pathname));
 }
 
-module.exports = { TABLE, resolve, pathKnown, wsPathOf, WORKSPACE_PREFIX };
+for (const k of DEFAULT_MEMBER_DENIED) if (!byKey.has(k) || byKey.get(k).level !== 'workspace') throw new Error(`DEFAULT_MEMBER_DENIED: not a workspace route: ${k}`);
+
+module.exports = { TABLE, resolve, pathKnown, wsPathOf, WORKSPACE_PREFIX, DEFAULT_MEMBER_DENIED };

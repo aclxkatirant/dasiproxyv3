@@ -1104,8 +1104,9 @@
         { id: 'sessions', icon: 'sessions', render: renderSessions },
         { id: 'bans', icon: 'bans', render: renderBans },
         { id: 'logs', icon: 'logs', render: renderLogs },
-        { id: 'integrations', icon: 'integrations', render: renderIntegrations },
-        { id: 'certs', icon: 'key', render: renderCerts },
+        // Notification channels, Cloudflare and certificates of the default workspace are the platform's.
+        { id: 'integrations', icon: 'integrations', render: renderIntegrations, when: () => !defaultMember() },
+        { id: 'certs', icon: 'key', render: renderCerts, when: () => !defaultMember() },
         { sep: true },
         { id: 'settings', icon: 'settings', render: renderSettings },
         { id: 'audit', icon: 'audit', render: renderAudit, when: () => roleAtLeast('owner') },
@@ -2742,6 +2743,11 @@
     // platform owner in the default workspace. The default workspace's extra
     // members (editors, viewers) see it like any other workspace.
     const platformScope = () => !state.multiUser || (state.ws === 'default' && state.role === 'platform');
+    // An extra member (editor, viewer) of the default workspace. Its whitelist,
+    // bans, rules and settings are the platform's global stores, so outside
+    // the Rotalar page (options of its own routes) they are read-only here;
+    // the server refuses those writes in any case.
+    const defaultMember = () => Boolean(state.multiUser && state.ws === 'default' && state.role && state.role !== 'platform');
     const wsBase = () => `/api/v1/workspaces/${state.ws}`;
 
     function currentWorkspace() {
@@ -2821,7 +2827,8 @@
         }
         // A heading whose panel is hidden goes with it.
         for (const head of root.querySelectorAll('.section-head')) if (head.nextElementSibling && head.nextElementSibling.hidden && head.nextElementSibling.classList.contains('panel')) head.hidden = true;
-        if (state.role !== 'viewer') return;
+        const readOnly = state.role === 'viewer' || (defaultMember() && !location.hash.startsWith('#/routes'));
+        if (!readOnly) return;
         for (const n of root.querySelectorAll('button[type="submit"], .btn--danger, .icon-btn--danger, .toggle input, [data-write]')) {
             if (n.closest('[data-read]')) continue;
             n.disabled = true;

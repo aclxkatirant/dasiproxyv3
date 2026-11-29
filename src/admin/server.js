@@ -25,7 +25,7 @@ const { HttpError, readBody } = require('./http');
 const { createHandlers } = require('./handlers');
 const { defaultBundle, workspaceBundle } = require('./bundles');
 const { createManagement } = require('./management');
-const { resolve, pathKnown } = require('./routes');
+const { resolve, pathKnown, DEFAULT_MEMBER_DENIED } = require('./routes');
 const { OWNER_USER, DEFAULT_WORKSPACE, isWorkspaceId } = require('../workspaces/ids');
 const { roleAtLeast } = require('../workspaces/registry');
 
@@ -530,6 +530,8 @@ function createDashboardServer(deps) {
                     if (scoped && (!exists || !role || (workspaceId !== DEFAULT_WORKSPACE && !rt))) throw new HttpError(404, 'workspace.notFound', t('errors.workspace_notFound'));
                     // The legacy paths are the platform owner's (default workspace and platform).
                     if (!roleAtLeast(role, entry.role || 'platform')) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
+                    // The default workspace's global stores and platform channels are not its extra members' (routes.js).
+                    if (workspaceId === DEFAULT_WORKSPACE && role !== 'platform' && DEFAULT_MEMBER_DENIED.has(entry.key)) throw new HttpError(403, 'forbidden', t('errors.forbidden'));
                     // A suspended workspace is read-only for its members.
                     if (rt && rt.suspended() && role !== 'platform' && req.method !== 'GET') throw new HttpError(403, 'workspace.suspended', t('errors.workspace_suspended'));
                 }

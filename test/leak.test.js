@@ -598,22 +598,54 @@ test('extra users of the default workspace: its data under their role, nothing o
     assert.deepEqual(Object.keys(ownerSummary.live.health).filter((h) => h !== 'default-needle.test'), []);
     assert.ok(ownerSummary.uptime >= 0);
 
-    // An editor keeps the whitelist and the bans; platform settings, notification
-    // channels and the built-in packs stay the platform owner's.
-    assert.equal((await call(D.editor, 'POST', '/api/whitelist/add', { ip: '203.0.113.250' })).status, 200);
-    assert.ok(ctx.app.settings.get().ipWhitelist.includes('203.0.113.250'));
-    assert.equal((await call(D.editor, 'POST', '/api/whitelist/delete', { ip: '203.0.113.250' })).status, 200);
-    for (const patch of [{ wafMode: 'off' }, { notifications: { channels: [] } }, { multiUser: { enabled: false } }, { requireCloudflare: false }, { ipWhitelist: ['203.0.113.252'], rateLimit: { limit: 1, window: 1000 } }]) {
-        const res = await call(D.editor, 'POST', '/api/config', patch);
-        assert.equal(res.status, 403, `editor of default changed ${Object.keys(patch).join(',')}`);
+    // In the default workspace the whitelist, bans, rules and settings are the
+    // platform's global stores (they act on every workspace's traffic), and its
+    // notification channels, certificates, Cloudflare and error pages are the
+    // platform's: refused to its extra members whatever the role or body.
+    const ruleBody = { id: 'reach-all', name: 'reach all', when: { all: [{ field: 'path', op: 'eq', value: '/alfa-needle-path' }] }, action: { type: 'block', status: 403 } };
+    for (const [m, p, b] of [
+        ['POST', '/api/whitelist/add', { ip: '203.0.113.250' }],
+        ['POST', '/api/whitelist/delete', { ip: '203.0.113.99' }],
+        ['POST', '/api/bans/add', { target: '203.0.113.251' }],
+        ['POST', '/api/bans/remove', { target: '203.0.113.111' }],
+        ['POST', '/api/sessions/ban', { sid: 'x' }],
+        ['POST', '/api/v1/rules', ruleBody],
+        ['POST', '/api/v1/rules/update', { ...ruleBody, id: 'default-needle-rule' }],
+        ['POST', '/api/v1/rules/delete', { id: 'default-needle-rule' }],
+        ['POST', '/api/v1/rules/toggle', { id: 'default-needle-rule', enabled: false }],
+        ['POST', '/api/v1/rules/toggle', { id: 'builtin:waf', enabled: false }],
+        ['POST', '/api/v1/rules/reorder', { order: ['default-needle-rule'] }],
+        ['POST', '/api/v1/rules/rollback', { version: 1 }],
+        ['POST', '/api/config', { ipWhitelist: ['203.0.113.252'] }],
+        ['POST', '/api/config', { wafMode: 'off' }],
+        ['POST', '/api/v1/notify/test', { channel: 'x' }],
+        ['POST', '/api/v1/error-pages', { code: 403, html: '<h1>x</h1>' }],
+        ['GET', '/api/v1/notify'],
+        ['GET', '/api/v1/certs'],
+        ['GET', '/api/v1/cloudflare/dns'],
+        ['GET', '/api/v1/cloudflare/bans'],
+        ['GET', '/api/v1/error-pages'],
+        ['GET', '/api/v1/attack'],
+    ]) {
+        for (const [role, headers] of actors) {
+            for (const path0 of [p, `/api/v1/workspaces/default${p.replace(/^\/api(\/v1)?/, '')}`]) {
+                const res = await call(headers, m, path0, b);
+                assert.equal(res.status, 403, `default ${role}: ${m} ${path0} -> ${res.status}`);
+            }
+        }
     }
     assert.equal(ctx.app.settings.get().wafMode !== 'off', true);
-    assert.equal((await call(D.editor, 'POST', '/api/v1/rules/toggle', { id: 'builtin:waf', enabled: false })).status, 409);
-    assert.equal((await call(D.editor, 'POST', '/api/bans/add', { target: '203.0.113.251' })).status, 200);
-    assert.ok((await admin(ctx, 'GET', '/api/bans')).text.includes('203.0.113.251'));
-    assert.equal((await call(D.editor, 'POST', '/api/bans/remove', { target: '203.0.113.251' })).status, 200);
-    assert.equal((await call(D.viewer, 'POST', '/api/bans/add', { target: '203.0.113.253' })).status, 403);
-    assert.equal((await admin(ctx, 'GET', '/api/bans')).text.includes('203.0.113.253'), false);
+    assert.equal(ctx.app.settings.get().ipWhitelist.includes('203.0.113.250'), false);
+    const bans = (await admin(ctx, 'GET', '/api/bans')).text;
+    assert.equal(bans.includes('203.0.113.251'), false);
+    assert.deepEqual((await admin(ctx, 'GET', '/api/v1/rules')).json.rules.filter((r) => !String(r.id).startsWith('builtin:')).map((r) => [r.id, r.enabled]), [['default-needle-rule', true]]);
+    // Traffic of A is untouched by anything they tried.
+    assert.equal((await request(ctx.ports.proxy, { path: '/alfa-needle-path', headers: cfHeaders('alfa.test', { 'cf-connecting-ip': '198.51.100.5' }) })).status, 200);
+    // What an editor of default can change: its own routes' options and cache.
+    assert.equal((await call(D.editor, 'POST', '/api/v1/routes/options', { domain: 'default-needle.test', options: { compress: true } })).status, 200);
+    assert.equal((await call(D.editor, 'POST', '/api/v1/routes/options', { domain: 'alfa.test', options: { maintenance: true } })).status >= 400, true);
+    assert.equal((await call(D.editor, 'POST', '/api/v1/cache/purge', { domain: 'default-needle.test' })).status, 200);
+    assert.equal((await call(D.viewer, 'POST', '/api/v1/routes/options', { domain: 'default-needle.test', options: { compress: false } })).status, 403);
     // Routes are the platform owner's, as everywhere (decision 2).
     assert.equal((await call(D.editor, 'POST', '/api/vhosts/add', { domain: 'sneaky.test', port: upstream.port })).status, 403);
 

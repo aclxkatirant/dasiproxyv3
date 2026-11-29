@@ -560,15 +560,22 @@ async function multiUserRun(browser, mu, defects, counts) {
     await extra.waitFor(READY, 'dashboard (default editor)');
     const dv = JSON.parse(await extra.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.value), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`));
     if (dv.options.join(',') !== 'default') defects.push(`mu: the default editor sees workspaces ${dv.options.join(',')}`);
-    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'members', 'access']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
+    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'members', 'access', 'integrations', 'certs']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
     for (const leak of ['ws.test', 'Other Space', 'A space with']) if (dv.text.includes(leak)) defects.push(`mu: the default editor sees "${leak}"`);
-    await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings'], 'mu default editor ', defects, counts);
+    await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'settings'], 'mu default editor ', defects, counts);
     await extra.size(1280);
     for (const page of ['security', 'settings']) {
         await extra.evaluate(`location.hash = '#/${page}'`);
         await sleep(500);
         const shown = await extra.evaluate(`[...document.querySelectorAll('#page .panel')].filter((n) => !n.hidden && n.offsetParent !== null).map((n) => (n.querySelector('h3') || n).textContent.trim()).join(' | ')`);
         if (/WAF|Bot politikası|Çalışan süreçler|Kayıtlar ve yenileme/.test(shown)) defects.push(`mu default editor ${page}: platform panels are shown (${shown.slice(0, 160)})`);
+    }
+    // Global stores of the default workspace: no live write control for its editor.
+    for (const page of ['bans', 'rules', 'security']) {
+        await extra.evaluate(`location.hash = '#/${page}'`);
+        await sleep(500);
+        const live = await extra.evaluate(`[...document.querySelectorAll('#page button[type="submit"], #page .btn--danger, #page .icon-btn--danger, #page .toggle input')].filter((n) => !n.disabled && n.offsetParent !== null && !n.closest('[data-read]')).length`);
+        if (live) defects.push(`mu default editor ${page}: ${live} write control(s) are enabled on a global store`);
     }
     return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`), ...extra.errors.map((e) => `mu default editor: ${e}`)];
 }

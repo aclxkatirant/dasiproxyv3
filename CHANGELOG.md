@@ -29,9 +29,12 @@ Upgrade notes: [docs/upgrading.md](docs/upgrading.md). Report: [docs/v3.2.1-repo
   page, or `dasiiproxy user create <name> --workspace default --role
   editor|viewer`). The platform owner stays its only owner (`Sahip` is
   refused with `workspace.default.role`). These users see the default
-  workspace's own data only: no platform settings, machine facts, posture
-  checks, other workspaces or platform pages; their statistics count
-  requests to default's routes, not the platform totals. See
+  workspace's own data only: no platform settings, channels, certificates,
+  machine facts, posture checks, other workspaces or platform pages; their
+  statistics count requests to default's routes, not the platform totals.
+  The global whitelist, bans, rules and settings stay read-only for them
+  (they act on every workspace); an editor changes route options and the
+  cache of default's routes. See
   [docs/workspaces.md](docs/workspaces.md#the-default-workspace).
 - `npm run ui-smoke` checks the layout of every dashboard page at 360,
   768, 1280, 1440, 1920 and 2560px (dead strip, header row, card grid rows,
