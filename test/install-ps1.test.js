@@ -211,3 +211,52 @@ test('install.ps1 parses in Windows PowerShell',{ skip: process.platform !== 'wi
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: winPsEnv() });
     assert.equal(r.status, 0, r.stdout + r.stderr);
 });
+
+// Protect-Dir on a folder a user created first and opened to Everyone: the
+// explicit entries are reset, the grants applied, and the result checked.
+// (The owner change needs elevation; here the test's own account owns it,
+// which Test-AdminOnly accepts as the installing user.)
+test('Protect-Dir takes over a pre-created data dir', { skip: process.platform !== 'win32' }, () => {
+    const pick = (name) => {
+        const m = src.match(new RegExp(String.raw`^function ${name}[\s\S]*?^\}`, 'm'));
+        assert.ok(m, `${name} not found`);
+        return m[0];
+    };
+    const base = fs.mkdtempSync(path.join(require('os').tmpdir(), 'protect-'));
+    try {
+        const ps = [
+            "$ErrorActionPreference = 'Stop'",
+            'function Fail($msg) { "FAIL $msg"; exit 3 }',
+            '$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+            pick('Test-AdminOnly'),
+            pick('Protect-Dir'),
+            `$d = Join-Path '${base.replace(/'/g, "''")}' 'data'`,
+            'New-Item -ItemType Directory $d | Out-Null',
+            "icacls $d /grant '*S-1-1-0:(OI)(CI)M' | Out-Null",
+            "Set-Content (Join-Path $d 'secrets.json') '{}'",
+            "'before=' + (Test-AdminOnly $d $userSid)",
+            'Protect-Dir $d',
+            // The file keeps a usable ACL (3.2.2 left it empty) and stays readable.
+            "'after=' + (Test-AdminOnly $d $userSid) + ' file=' + (Test-AdminOnly (Join-Path $d 'secrets.json') $userSid) + ' read=' + (Get-Content -Raw (Join-Path $d 'secrets.json')).Trim() + ' aces=' + @((Get-Acl (Join-Path $d 'secrets.json')).Access).Count",
+            "$j = Join-Path '" + base.replace(/'/g, "''") + "' 'link'; New-Item -ItemType Junction -Path $j -Target $d | Out-Null",
+            'Protect-Dir $j',
+        ].join('\n');
+        const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: winPsEnv() });
+        assert.equal(r.status, 3, r.stdout + r.stderr);
+        const out = r.stdout.trim().split(/\r?\n/);
+        assert.equal(out[0], 'before=False');
+        assert.equal(out[1], 'after=True file=True read={} aces=3');
+        assert.match(out[2], /^FAIL .*junction/);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+
+// icacls /inheritance:r with /T empties the ACL of every existing file (an
+// (OI)(CI) grant does not apply to a file); 3.2.2 shipped that.
+test('no icacls call combines /inheritance:r with /T', () => {
+    const cs = fs.readFileSync(path.join(__dirname, '..', 'installer', 'windows', 'Installer.cs'), 'utf8');
+    for (const line of [...code.split('\n'), ...cs.split('\n')].filter((l) => /icacls/i.test(l) && /\/inheritance:r/.test(l))) {
+        assert.doesNotMatch(line, /\/T\b/, line.trim());
+    }
+});

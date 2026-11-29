@@ -121,11 +121,30 @@ if ($env:DASIIPROXY_YES -ne '1') {
     if ($answer -notmatch '^(e|evet|y)$') { Write-Host 'İptal edildi.'; exit 0 }
 }
 
-New-Item -ItemType Directory -Force -Path $DataDir, (Join-Path $DataDir 'logs'), $BackupDir | Out-Null
-# Only Administrators, SYSTEM and the current user may read the data dir.
-# The user is granted by SID (see header); a partial failure is not fatal.
-icacls $DataDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${userSid}:(OI)(CI)F" /T /C /Q | Out-Null
-if ($LASTEXITCODE -ne 0) { Write-Host "Uyarı: $DataDir izinleri tam ayarlanamadı (icacls çıkış kodu $LASTEXITCODE); kurulum devam ediyor." -ForegroundColor Yellow }
+# Only Administrators, SYSTEM and the current user (PM2 runs as that user)
+# may read the data dir and the backups (they hold secrets.json). Any user may
+# create a folder in ProgramData first and would stay its owner, so the dirs
+# are taken over: owner Administrators, explicit entries reset, then the
+# grants by SID (see header). Single icacls failures are not fatal; the
+# result is checked and the install stops if the dir is not admin-only.
+function Protect-Dir([string]$Dir) {
+    if ((Test-Path -LiteralPath $Dir) -and ((Get-Item -LiteralPath $Dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Fail "$Dir bir bağlantı (junction/symlink); silip tekrar deneyin."
+    }
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    icacls $Dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
+    icacls $Dir /reset /C /Q | Out-Null
+    icacls $Dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${userSid}:(OI)(CI)F" /C /Q | Out-Null
+    # Everything inside inherits the dir's entries. Never /inheritance:r with
+    # /T: it strips the inherited entries of every file, and an (OI)(CI)
+    # grant does not apply to a file, so 3.2.2 left existing files with an
+    # empty ACL. This reset also repairs those files.
+    icacls (Join-Path $Dir '*') /reset /T /C /Q | Out-Null
+    if (-not (Test-AdminOnly $Dir $userSid)) { Fail "$Dir yalnızca yöneticilerin yazabildiği hale getirilemedi." }
+}
+Protect-Dir $DataDir
+Protect-Dir $BackupDir
+New-Item -ItemType Directory -Force -Path (Join-Path $DataDir 'logs') | Out-Null
 
 $prevCommit = $null
 if ($mode -eq 'install') {
