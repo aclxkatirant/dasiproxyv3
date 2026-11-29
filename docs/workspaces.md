@@ -175,7 +175,7 @@ their data is theirs, and your access to it is logged for them.
 | Config as code | One document per workspace; it cannot change domains or upstream targets unless the platform owner applies it. The platform document is separate. |
 | Status page | Per workspace, on a sub-domain of one of its own hosts (for example `status.shop.example.com`) that is nobody's route. |
 | Error pages | The English platform page by default; a workspace can supply its own. |
-| Metrics | `/metrics` is platform-only and has a bounded `workspace` label. A scoped endpoint exists for workspace tokens. |
+| Metrics | `/metrics` is platform-only and has a bounded `workspace` label. A scoped endpoint exists for workspace tokens. The platform owner's `GET /api/metrics`, `/api/metrics/history`, `/api/summary` and `/api/events` count every workspace; with `?scope=workspace` they return the default workspace's own numbers (no per-host data or blocked IPs of other workspaces). |
 | Audit log, "Neden engellendi?" | Entries carry the workspace; a request id resolves only inside the workspace that served the request. |
 | Security score | Workspaces see their own subset (certificates, 2FA, secrets); the full score is platform-only. |
 | Plugins, workers, HTTPS listener | Platform-only. |

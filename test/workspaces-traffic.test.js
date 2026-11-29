@@ -71,6 +71,28 @@ test('host resolution: each host is served by its workspace; unknown hosts behav
     }
 });
 
+test('the owner can see the default workspace alone: ?scope=workspace on metrics, history and summary', async () => {
+    const s = await setup();
+    try {
+        // Blocked on B's host from one IP, a normal request on a.test from another.
+        s.b.bans.ban('203.0.113.66', { reason: 'b only', source: 'manual' });
+        await get(s.ctx, 'b.test', '/', '203.0.113.66');
+        await get(s.ctx, 'a.test', '/');
+        await new Promise((r) => setTimeout(r, 30));
+        const platform = (await admin(s.ctx, 'GET', '/api/metrics')).json;
+        assert.equal(platform.totals.requests, 2);
+        assert.equal(platform.topBlockedIps.some((x) => x.ip === '203.0.113.66'), true);
+        const own = (await admin(s.ctx, 'GET', '/api/metrics?scope=workspace')).json;
+        assert.equal(own.totals.requests, 1);
+        assert.equal(own.topBlockedIps.some((x) => x.ip === '203.0.113.66'), false, 'a blocked IP of another workspace in the default view');
+        const summary = (await admin(s.ctx, 'GET', '/api/summary?scope=workspace')).json;
+        assert.equal(summary.live.metrics.totals.requests, 1);
+        assert.equal((await admin(s.ctx, 'GET', '/api/metrics/history?range=1h&scope=workspace')).status, 200);
+    } finally {
+        await s.close();
+    }
+});
+
 test('rate limits: the same client is counted per workspace; a global ban covers both', async () => {
     const s = await setup({ config: { rateLimit: { limit: 5, window: 60000 }, rateLimitBanMultiplier: 0 } });
     try {
