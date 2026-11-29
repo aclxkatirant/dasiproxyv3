@@ -121,14 +121,20 @@ test('registry: the default workspace and the platform owner always exist and ar
     assert.equal(reg.roleOf('owner', ws.id), 'platform');
     assert.equal(reg.credentials('owner'), null);
 
-    // The default workspace cannot be deleted, suspended or shared.
+    // The default workspace cannot be deleted or suspended; extra members are editors or viewers.
     assert.equal(code(() => reg.removeWorkspace('default')), 'workspace.default');
     assert.equal(code(() => reg.updateWorkspace('default', { status: 'suspended' })), 'workspace.default');
     const u = reg.createUser({ username: 'Friend.One', passwordHash: 'h' });
     assert.equal(u.username, 'friend.one');
     assert.equal(u.mustChangePassword, true);
     assert.equal(u.isPlatformAdmin, false);
-    assert.equal(code(() => reg.setMembership(u.id, 'default', 'viewer')), 'workspace.default.members');
+    assert.equal(code(() => reg.setMembership(u.id, 'default', 'owner')), 'workspace.default.role');
+    assert.equal(reg.roleOf(u.id, 'default'), null);
+    reg.setMembership(u.id, 'default', 'viewer');
+    assert.equal(reg.roleOf(u.id, 'default'), 'viewer');
+    reg.setMembership(u.id, 'default', 'editor');
+    assert.equal(reg.roleOf(u.id, 'default'), 'editor');
+    reg.removeMembership(u.id, 'default');
     assert.equal(reg.roleOf(u.id, 'default'), null);
 
     // Membership and roles.

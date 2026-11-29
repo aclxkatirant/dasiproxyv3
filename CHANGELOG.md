@@ -14,9 +14,21 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
   form fields line up (Hız Sınırı in one row, Bot politikası as 2 x 2).
   Shared primitives and rules: [docs/ui-layout.md](docs/ui-layout.md).
   No change to colors, fonts, icons or wording.
+- Live updates (SSE) of a member of the default workspace ended at once:
+  the stream's session recheck needed a workspace runtime, which the
+  default workspace does not have.
 
 ### Added
 
+- Multi-user mode: the platform owner can add editors and viewers to the
+  `default` workspace ("Kullanıcı Ekle", the default workspace's Üyeler
+  page, or `dasiiproxy user create <name> --workspace default --role
+  editor|viewer`). The platform owner stays its only owner (`Sahip` is
+  refused with `workspace.default.role`). These users see the default
+  workspace's own data only: no platform settings, machine facts, posture
+  checks, other workspaces or platform pages; their statistics count
+  requests to default's routes, not the platform totals. See
+  [docs/workspaces.md](docs/workspaces.md#the-default-workspace).
 - `npm run ui-smoke` checks the layout of every dashboard page at 360,
   768, 1280, 1440, 1920 and 2560px (dead strip, header row, card grid rows,
   spacing scale, form alignment) and prints a table per page and width.

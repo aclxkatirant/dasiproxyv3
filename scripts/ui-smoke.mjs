@@ -16,7 +16,8 @@
 //     actions on one row, card grids without a dangling half-width card,
 //     gaps from the spacing scale, aligned controls in form grids
 // It also walks the first-run wizard, opens the public status page, and
-// goes through multi-user mode (--pages multiuser runs only that part).
+// goes through multi-user mode, including an extra editor of the default
+// workspace (--pages multiuser runs only that part).
 // BROWSER=<path> picks the browser. Without a Chromium-based browser the
 // script prints a message and exits 0 (skipped).
 
@@ -527,7 +528,49 @@ async function multiUserRun(browser, mu, defects, counts) {
         await checkPage(viewer, `mu viewer ${page}@1280`, defects);
     }
     if (await viewer.evaluate(`[...document.querySelectorAll('#nav .nav-item')].some((a) => ['members', 'access', 'audit'].includes(a.dataset.page))`)) defects.push('mu: a viewer sees owner pages in the menu');
-    return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`)];
+
+    // The default workspace's members page (owner row locked) and the
+    // "Kullanıcı Ekle" dialog offering default with editor and viewer only.
+    await admin.size(1280);
+    await pick(admin, 'default');
+    await walkPages(admin, ['members'], 'mu owner default ', defects, counts);
+    await admin.size(1280);
+    await admin.evaluate(`location.hash = '#/members'`);
+    await admin.waitFor(`Boolean(document.querySelector('#page table'))`, 'members table of default');
+    const rows = JSON.parse(await admin.evaluate(`JSON.stringify([...document.querySelectorAll('#page table tbody tr')].map((tr) => ({ text: tr.innerText, controls: tr.querySelectorAll('select, button').length })))`));
+    if (!rows.length || !/admin/.test(rows[0].text) || rows[0].controls !== 0) defects.push(`mu: the platform owner's row in default is not locked (${JSON.stringify(rows[0] || null)})`);
+    if (!rows.some((r) => /dflt\.editor/.test(r.text) && r.controls >= 3)) defects.push('mu: the extra user of default has no role, disable and reset controls');
+    await admin.evaluate(`location.hash = '#/users'`);
+    await sleep(400);
+    await admin.evaluate(`document.querySelector('#page .page-head__actions button').click()`);
+    await admin.waitFor(OVERLAY_OPEN, 'add user dialog');
+    const roles = await admin.evaluate(`(() => { const sels = document.querySelectorAll('#layer .overlay select'); sels[0].value = 'default'; sels[0].dispatchEvent(new Event('change')); return [...sels[1].options].map((o) => o.value).join(','); })()`);
+    if (roles !== 'viewer,editor') defects.push(`mu: roles offered for default in "Kullanıcı Ekle": ${roles}`);
+    await checkOverlay(admin, 'mu add user (default)', defects);
+
+    // An extra editor of the default workspace: forced change, then the
+    // default workspace only, without platform pages, panels or numbers.
+    const extra = await openTab(browser, null, { isolated: true });
+    await extra.size(1280);
+    await signIn(extra, 'dflt.editor', mu.defaultPassword);
+    await extra.waitFor(`Boolean(document.getElementById('force-form'))`, 'forced password change form (default editor)');
+    await extra.setValue('#force-form input', 0, 'Smoke-dflt-password-2026');
+    await extra.setValue('#force-form input', 1, 'Smoke-dflt-password-2026');
+    await extra.evaluate(`document.getElementById('force-form').requestSubmit()`);
+    await extra.waitFor(READY, 'dashboard (default editor)');
+    const dv = JSON.parse(await extra.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.value), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`));
+    if (dv.options.join(',') !== 'default') defects.push(`mu: the default editor sees workspaces ${dv.options.join(',')}`);
+    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'members', 'access']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
+    for (const leak of ['ws.test', 'Other Space', 'A space with']) if (dv.text.includes(leak)) defects.push(`mu: the default editor sees "${leak}"`);
+    await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings'], 'mu default editor ', defects, counts);
+    await extra.size(1280);
+    for (const page of ['security', 'settings']) {
+        await extra.evaluate(`location.hash = '#/${page}'`);
+        await sleep(500);
+        const shown = await extra.evaluate(`[...document.querySelectorAll('#page .panel')].filter((n) => !n.hidden && n.offsetParent !== null).map((n) => (n.querySelector('h3') || n).textContent.trim()).join(' | ')`);
+        if (/WAF|Bot politikası|Çalışan süreçler|Kayıtlar ve yenileme/.test(shown)) defects.push(`mu default editor ${page}: platform panels are shown (${shown.slice(0, 160)})`);
+    }
+    return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`), ...extra.errors.map((e) => `mu default editor: ${e}`)];
 }
 
 async function wizardRun(tab, base, dataDir, defects) {
@@ -566,7 +609,7 @@ async function main() {
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
     // Multi-user instance: one extra workspace with a route, an owner and a viewer.
     const muCtx = await helpers.startApp({ vhosts: () => ({ 'default.test': upstream.port }), config: { multiUser: { enabled: true } } });
-    const mu = { ctx: muCtx, ownerPassword: 'Smoke-temp-owner-pw-1', viewerPassword: 'Smoke-temp-viewer-pw-1' };
+    const mu = { ctx: muCtx, ownerPassword: 'Smoke-temp-owner-pw-1', viewerPassword: 'Smoke-temp-viewer-pw-1', defaultPassword: 'Smoke-temp-default-pw-1' };
     {
         const must = async (method, p, body) => {
             const r = await helpers.admin(muCtx, method, p, body);
@@ -580,6 +623,7 @@ async function main() {
         await must('POST', `${b}/bans/add`, { target: '198.51.100.88', reason: PROBE.slice(0, 190) });
         await must('POST', '/api/v1/users', { username: 'ws.owner', password: mu.ownerPassword, workspaceId: mu.workspaceId, role: 'owner' });
         await must('POST', '/api/v1/users', { username: 'ws.viewer', password: mu.viewerPassword, workspaceId: mu.workspaceId, role: 'viewer' });
+        await must('POST', '/api/v1/users', { username: 'dflt.editor', password: mu.defaultPassword, workspaceId: 'default', role: 'editor' });
         await helpers.request(muCtx.ports.proxy, { path: '/hello', headers: helpers.cfHeaders('ws.test') });
         await must('GET', `${b}/access-logs`);
     }

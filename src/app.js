@@ -515,8 +515,17 @@ function createApp(options = {}) {
 
     // ---- Metrics (live, rolling window, history) ----
     const metrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
-    metrics.restore(storage.read('stats').value || null);
-    const metricsWriter = follower ? NO_WRITER : storage.writer('stats', () => JSON.stringify(metrics), {
+    // The default workspace's own traffic (requests to its routes), for its
+    // extra members in multi-user mode: the platform numbers above also count
+    // every other workspace. Kept in the same stats document.
+    const defaultMetrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
+    const ownedByDefault = (ctx) => Boolean(ctx && !ctx.ws && ctx.host && vhosts.get(ctx.host));
+    {
+        const stored = storage.read('stats').value || null;
+        metrics.restore(stored);
+        defaultMetrics.restore(stored && stored.default);
+    }
+    const metricsWriter = follower ? NO_WRITER : storage.writer('stats', () => JSON.stringify({ ...metrics.toJSON(), default: defaultMetrics.toJSON() }), {
         delayMs: 1000,
         onError: (e) => log.error('[STATS] save failed:', e.message),
     });
@@ -676,6 +685,7 @@ function createApp(options = {}) {
         onBlock(decision, ctx) {
             metrics.requestBlocked(decision.reason, ctx.ip);
             if (ctx.ws) ctx.ws.metrics.requestBlocked(decision.reason, ctx.ip);
+            else if (ownedByDefault(ctx)) defaultMetrics.requestBlocked(decision.reason, ctx.ip);
             if (ctx.ip && decision.reason !== 'score.ban' && decision.reason !== 'score.rateLimit') threatScore.signalForReason(decision.reason, ctx.ip);
             if (decision.reason !== 'host.unknown') logBlock(decision, ctx);
         },
@@ -736,11 +746,14 @@ function createApp(options = {}) {
         let finishedHost = null;
         // The workspace runtime that owns the host; null for the default workspace.
         let ws = null;
+        // A request to one of the default workspace's routes.
+        let ownDefault = false;
         res.once('close', () => {
             // Platform totals count every request; per-host numbers of another
             // workspace are kept only in that workspace's own metrics.
             metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, ws ? null : finishedHost, proxied);
             if (ws) ws.metrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
+            else if (ownDefault) defaultMetrics.requestFinished(res.statusCode, Date.now() - reqStartTime, finishedHost, proxied);
             if (proxied) {
                 attackWindow.proxied++;
                 if (res.statusCode >= 500) attackWindow.s5xx++;
@@ -761,6 +774,9 @@ function createApp(options = {}) {
         if (ws) {
             ws.metrics.requestStarted();
             if (ctx.ip) ws.sawClient(ctx.ip);
+        } else if (ownedByDefault(ctx)) {
+            ownDefault = true;
+            defaultMetrics.requestStarted();
         }
         // A workspace's status page lives on a host that is not a route; its
         // requests belong to that workspace, not to the default one.
@@ -807,6 +823,7 @@ function createApp(options = {}) {
             if (blocked) {
                 metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
                 if (ws) ws.metrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
+                else if (ownDefault) defaultMetrics.requestBlocked(`plugin.${blocked.plugin}`, ip);
                 return sendError(res, blocked.status, ctx);
             }
         }
@@ -856,6 +873,7 @@ function createApp(options = {}) {
                     if (ctx.cacheCapture) ctx.cacheCapture.abort();
                     metrics.requestBlocked(`atr.${a.reason}`, ip);
                     if (ws) ws.metrics.requestBlocked(`atr.${a.reason}`, ip);
+                    else if (ownDefault) defaultMetrics.requestBlocked(`atr.${a.reason}`, ip);
                     return sendError(res, 503, ctx, { 'Retry-After': String(a.retryAfter) });
                 }
                 if (a) res.once('close', a.release);
@@ -1270,6 +1288,7 @@ function createApp(options = {}) {
         dpSessions: sessionsView,
         log,
         metrics,
+        defaultMetrics,
         decisions,
         pipeline,
         ruleStore,
@@ -1443,6 +1462,7 @@ function createApp(options = {}) {
         await workspaces.close();
         storage.close();
         metrics.close();
+        defaultMetrics.close();
     }
 
     return { proxyServer, dashboardServer, tls: tlsManager, start, close, reload, attackTick, attack, log, ipResolver, settings, auth, registry, accounts, repo, workspaces, pipeline, getConfig: cfg };

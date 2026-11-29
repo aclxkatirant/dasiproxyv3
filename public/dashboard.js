@@ -385,7 +385,7 @@
     const OWNER_PANELS = new Set(['ui.security.rateTitle', 'ui.tokens.title', 'ui.ascode.title', 'ui.statusPage.title', 'ui.integrations.cfTitle', 'ui.integrations.discordTitle', 'ui.notify.telegramTitle', 'ui.notify.webhookTitle', 'ui.cfsync.bansTitle', 'ui.wsSettings.title']);
     function panel(titleKey, descKey, children) {
         const node = h('section', { class: 'panel' }, [titleKey ? h('h3', { text: t(titleKey) }) : null, descKey ? h('p', { text: t(descKey) }) : null, ...[].concat(children)]);
-        if (state.multiUser && state.ws && state.ws !== 'default') {
+        if (!platformScope()) {
             if (PLATFORM_PANELS.has(titleKey) || PLATFORM_PANELS.has(descKey)) node.hidden = true;
             else if ((OWNER_PANELS.has(titleKey) || OWNER_PANELS.has(descKey)) && state.role !== 'owner' && state.role !== 'platform') node.hidden = true;
         }
@@ -1111,7 +1111,7 @@
         { id: 'audit', icon: 'audit', render: renderAudit, when: () => roleAtLeast('owner') },
         // Multi-user mode: workspace pages (owner) and platform pages (platform owner).
         { sep: true, when: () => state.multiUser },
-        { id: 'members', icon: 'sessions', render: (root) => renderMembers(root), when: () => inWorkspace() && roleAtLeast('owner') },
+        { id: 'members', icon: 'sessions', render: (root) => renderMembers(root), when: () => Boolean(state.multiUser && state.ws) && roleAtLeast('owner') },
         { id: 'access', icon: 'audit', render: (root) => renderAccess(root), when: () => inWorkspace() && roleAtLeast('owner') },
         { id: 'workspaces', icon: 'routes', render: (root) => renderWorkspaces(root), when: () => state.multiUser && isPlatformAdmin() },
         { id: 'users', icon: 'sessions', render: (root) => renderUsers(root), when: () => state.multiUser && isPlatformAdmin() },
@@ -1222,8 +1222,10 @@
                 const used = live.memory.total ? (live.memory.total - live.memory.free) / live.memory.total : 0;
                 cards.memory.set({ text: pct(used), ratio: used, context: t('ui.overview.memoryContext', { rss: bytes(live.memory.rss), total: bytes(live.memory.total) }) });
             }
+            // No score for the default workspace's extra members (the checks are the platform's).
             const p = state.summary && state.summary.posture;
-            if (p) {
+            if (p && p.score === null) cards.posture.set({});
+            else if (p) {
                 const kind = p.score >= 80 ? 'ok' : p.score >= 50 ? 'warn' : 'alert';
                 const failing = p.checks.filter((c) => c.ok === false).length;
                 cards.posture.set({
@@ -1341,6 +1343,7 @@
         api('GET', '/api/posture')
             .then((p) => {
                 state.summary.posture = p;
+                if (p.score === null) return void clear(postureBox).append(h('p', { class: 'muted', text: t('ui.common.none') }));
                 clear(postureBox).append(h('div', { class: 'score', text: num(p.score) }, [h('small', { text: '/100' })]));
                 const list = h('ul', { class: 'list' });
                 for (const ch of p.checks) {
@@ -1452,7 +1455,7 @@
             attackBox.append(tl);
         }
         // Attack mode is controlled by the platform owner; the panel is hidden in a workspace.
-        if (inWorkspace()) clear(attackBox);
+        if (!platformScope()) clear(attackBox);
         else api('GET', '/api/v1/attack').then(drawAttack, (e) => clear(attackBox).append(errorState(e)));
 
         // Threat scoring (dasiiShield)
@@ -2231,7 +2234,7 @@
         });
 
         // The time zone is the platform's.
-        if (inWorkspace()) tz.disabled = true;
+        if (!platformScope()) tz.disabled = true;
         root.append(
             h('div', { class: 'grid-2' }, [
                 panel('ui.password.title', 'ui.password.desc', [pwForm]),
@@ -2735,6 +2738,10 @@
     const roleAtLeast = (wanted) => !state.multiUser || (ROLE_RANK[state.role] || 0) >= ROLE_RANK[wanted];
     const isPlatformAdmin = () => !state.multiUser || Boolean(state.me && state.me.isPlatformAdmin);
     const inWorkspace = () => Boolean(state.multiUser && state.ws && state.ws !== 'default');
+    // The platform's own settings and controls: single-user mode, or the
+    // platform owner in the default workspace. The default workspace's extra
+    // members (editors, viewers) see it like any other workspace.
+    const platformScope = () => !state.multiUser || (state.ws === 'default' && state.role === 'platform');
     const wsBase = () => `/api/v1/workspaces/${state.ws}`;
 
     function currentWorkspace() {
@@ -2911,9 +2918,21 @@
         const pw = passwordPanel();
         const name = input({ autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', maxlength: 32, required: true, placeholder: 'ayse.k', 'data-autofocus': true });
         const hint = h('small', { class: 'field__state', attrs: { 'aria-live': 'polite' } });
-        const spaces = (state.me ? state.me.workspaces : []).filter((w) => w.id !== 'default');
+        const spaces = state.me ? state.me.workspaces : [];
         const ws = select([['', t('ui.users.noWorkspace')], ...spaces.map((w) => [w.id, w.name])], inWorkspace() ? state.ws : '');
-        const role = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer');
+        const role = select([], 'viewer');
+        // Extra users of the default workspace are editors or viewers (the
+        // platform owner is its only owner); the server checks it as well.
+        const roleHint = h('small', { text: t('ui.users.defaultRoles') });
+        const fillRoles = () => {
+            const keep = role.value || 'viewer';
+            const list = ws.value === 'default' ? ['viewer', 'editor'] : ['viewer', 'editor', 'owner'];
+            clear(role);
+            for (const r of list) role.append(h('option', { text: t(`ui.ws.roles.${r}`), attrs: { value: r, selected: r === keep } }));
+            roleHint.hidden = ws.value !== 'default';
+        };
+        fillRoles();
+        ws.addEventListener('change', fillRoles);
         const submit = h('button', { class: 'btn btn--primary', text: t('ui.users.create'), attrs: { type: 'submit', disabled: true } });
         const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
         let timer = null;
@@ -2943,7 +2962,7 @@
         });
         const form = h('form', { attrs: { novalidate: true } }, [
             h('label', { class: 'field' }, [h('span', { text: t('ui.users.username') }), name, hint]),
-            h('div', { class: 'form-grid' }, [field('ui.users.workspace', ws), field('ui.users.role', role)]),
+            h('div', { class: 'form-grid' }, [field('ui.users.workspace', ws), h('label', { class: 'field' }, [h('span', { text: t('ui.users.role') }), role, roleHint])]),
             pw.node,
             h('div', { class: 'dialog__actions' }, [cancel, submit]),
         ]);
@@ -3046,16 +3065,26 @@
         const name = input({ autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', maxlength: 32, placeholder: 'ayse.k', required: true });
         const role = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), 'viewer');
         const form = h('form', { attrs: { novalidate: true } }, [h('div', { class: 'form-grid' }, [field('ui.users.username', name, 'ui.members.addHint'), field('ui.users.role', role)]), h('div', { class: 'form-actions' }, [h('button', { class: 'btn btn--primary', text: t('ui.members.add'), attrs: { type: 'submit' } })])]);
+        const setRoles = (roles) => {
+            const keep = role.value;
+            clear(role);
+            for (const r of roles) role.append(h('option', { text: t(`ui.ws.roles.${r}`), attrs: { value: r, selected: r === keep } }));
+        };
         async function load() {
             try {
-                const { members } = await api('GET', `${wsBase()}/members`);
+                const { members, roles } = await api('GET', `${wsBase()}/members`);
+                setRoles(roles);
+                // Account controls (disable, password reset) are the platform owner's.
+                const accounts = isPlatformAdmin() ? new Map((await api('GET', '/api/v1/users')).users.map((u) => [u.username, u])) : new Map();
                 clear(box);
                 if (!members.length) return box.append(emptyState(t('ui.members.empty')));
                 box.append(
                     simpleTable(
                         ['username', 'role', 'status', 'actions'].map((k) => t(`ui.members.col.${k}`)),
                         members.map((m) => {
-                            const sel = select(['viewer', 'editor', 'owner'].map((r) => [r, t(`ui.ws.roles.${r}`)]), m.role, { 'aria-label': t('ui.members.roleOf', { username: m.username }) });
+                            const status = h('td', {}, [chip(t(m.status === 'active' ? 'ui.users.active' : 'ui.users.disabled'), m.status === 'active' ? 'ok' : 'warn'), m.twoFactor ? chip(t('ui.users.twoFactor'), 'ok') : null]);
+                            if (m.locked) return h('tr', {}, [h('td', { class: 'data', text: m.username }), h('td', {}, [chip(t('ui.ws.roles.owner'), 'plain')]), status, h('td', { class: 'muted small', text: t('ui.members.locked') })]);
+                            const sel = select(roles.map((r) => [r, t(`ui.ws.roles.${r}`)]), m.role, { 'aria-label': t('ui.members.roleOf', { username: m.username }) });
                             sel.addEventListener('change', async () => {
                                 try {
                                     await api('POST', `${wsBase()}/members/set`, { username: m.username, role: sel.value });
@@ -3075,7 +3104,25 @@
                                     fail(e);
                                 }
                             });
-                            return h('tr', {}, [h('td', { class: 'data', text: m.username }), h('td', {}, [sel]), h('td', {}, [chip(t(m.status === 'active' ? 'ui.users.active' : 'ui.users.disabled'), m.status === 'active' ? 'ok' : 'warn'), m.twoFactor ? chip(t('ui.users.twoFactor'), 'ok') : null]), h('td', {}, [rm])]);
+                            const actions = h('div', { class: 'form-actions' });
+                            const account = accounts.get(m.username);
+                            if (account) {
+                                const reset = h('button', { class: 'btn btn--secondary btn--compact', text: t('ui.users.reset'), attrs: { type: 'button', 'aria-label': t('ui.users.resetLabel', { username: m.username }) } });
+                                reset.addEventListener('click', () => resetDialog(account, load));
+                                const active = account.status === 'active';
+                                const tog = h('button', { class: 'btn btn--secondary btn--compact', text: t(active ? 'ui.users.disable' : 'ui.users.enable'), attrs: { type: 'button', 'aria-label': t(active ? 'ui.users.disableLabel' : 'ui.users.enableLabel', { username: m.username }) } });
+                                tog.addEventListener('click', async () => {
+                                    try {
+                                        await api('POST', '/api/v1/users/status', { id: account.id, status: active ? 'disabled' : 'active' });
+                                        load();
+                                    } catch (e) {
+                                        fail(e);
+                                    }
+                                });
+                                actions.append(reset, tog);
+                            }
+                            actions.append(rm);
+                            return h('tr', {}, [h('td', { class: 'data', text: m.username }), h('td', {}, [sel]), status, h('td', {}, [actions])]);
                         })
                     )
                 );
@@ -3090,7 +3137,11 @@
             toast(t('ui.common.saved'));
             load();
         });
-        root.append(panel('ui.members.addTitle', 'ui.members.addDesc', [form]), sectionHead(t('ui.members.listTitle')), box);
+        root.append(
+            panel('ui.members.addTitle', 'ui.members.addDesc', [state.ws === 'default' ? h('p', { class: 'small', text: t('ui.members.defaultNote') }) : null, form]),
+            sectionHead(t('ui.members.listTitle')),
+            box
+        );
         load();
         return {};
     }

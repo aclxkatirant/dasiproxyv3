@@ -160,8 +160,13 @@ test('management routes: who may do what; nothing about other workspaces in any 
     assert.equal((await call(A.owner, 'POST', `/api/v1/workspaces/${B.id}/members/set`, { username: 'alfa.viewer', role: 'owner' })).status, 404);
     assert.equal((await call(A.owner, 'POST', `/api/v1/workspaces/${A.id}/members/set`, { username: 'admin', role: 'viewer' })).status, 404, 'the owner account cannot be given a role');
     assert.equal((await call(A.owner, 'POST', `/api/v1/workspaces/${A.id}/members/set`, { username: 'no.such.user', role: 'viewer' })).status, 404);
-    // Nobody gets into the default workspace.
-    assert.equal((await admin(ctx, 'POST', '/api/v1/workspaces/default/members/set', { username: 'alfa.viewer', role: 'viewer' })).status, 409);
+    // The default workspace takes editors and viewers, never a second owner (v3.2.1);
+    // a workspace owner elsewhere cannot add anyone to it.
+    const asOwner = await admin(ctx, 'POST', '/api/v1/workspaces/default/members/set', { username: 'alfa.viewer', role: 'owner' });
+    assert.deepEqual([asOwner.status, asOwner.json.code], [409, 'workspace.default.role']);
+    assert.equal((await call(A.owner, 'POST', '/api/v1/workspaces/default/members/set', { username: 'alfa.viewer', role: 'viewer' })).status, 404);
+    assert.equal((await admin(ctx, 'POST', '/api/v1/workspaces/default/members/set', { username: 'alfa.viewer', role: 'viewer' })).status, 200);
+    assert.equal((await admin(ctx, 'POST', '/api/v1/workspaces/default/members/remove', { username: 'alfa.viewer' })).status, 200);
     // Tokens cannot call management or account routes.
     const tok = (await call(A.owner, 'POST', `/api/v1/workspaces/${A.id}/tokens`, { name: 'm', scopes: ['admin'], role: 'owner' })).json.token;
     for (const p of ['/api/v1/me', '/api/v1/workspaces', `/api/v1/workspaces/${A.id}`, `/api/v1/workspaces/${A.id}/members`, `/api/v1/workspaces/${A.id}/admin-access`, '/api/v1/users']) {
@@ -343,7 +348,7 @@ test('account creation and reset: one-time password, forced change, nothing kept
         const r = await admin(ctx, 'POST', '/api/v1/users', { username, password });
         assert.deepEqual([r.status, r.json.code], [400, code], `${username}`);
     }
-    assert.equal((await admin(ctx, 'POST', '/api/v1/users', { username: 'fresh.user', password: first, workspaceId: 'default', role: 'viewer' })).status, 409);
+    assert.equal((await admin(ctx, 'POST', '/api/v1/users', { username: 'fresh.user', password: first, workspaceId: 'default', role: 'owner' })).status, 409);
     assert.equal((await admin(ctx, 'POST', '/api/v1/users', { username: 'fresh.user', password: first, workspaceId: A.id, role: 'boss' })).status, 400);
     assert.equal(ctx.app.registry.findUser('fresh.user'), null, 'a refused request left a user behind');
     assert.deepEqual((await admin(ctx, 'GET', '/api/v1/users/check?username=fresh.user')).json, { ok: true });

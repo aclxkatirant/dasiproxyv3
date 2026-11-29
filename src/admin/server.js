@@ -559,7 +559,8 @@ function createDashboardServer(deps) {
                     const s = sessionOf(req);
                     if (!s) return false;
                     if (s.userId === OWNER_USER) return true;
-                    return Boolean(workspaceId) && roleAtLeast(registry.roleOf(s.userId, workspaceId), entry.role || 'platform') && Boolean(deps.workspaces.get(workspaceId));
+                    // The default workspace has no runtime of its own (its stores are the platform's).
+                    return Boolean(workspaceId) && roleAtLeast(registry.roleOf(s.userId, workspaceId), entry.role || 'platform') && (workspaceId === DEFAULT_WORKSPACE || Boolean(deps.workspaces.get(workspaceId)));
                 },
             };
             // Decision 1: every time the platform owner opens another
