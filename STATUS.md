@@ -1,23 +1,23 @@
 # STATUS
 
-v3.2.0 is released: PR #9 merged as 8b4dea5, tag `v3.2.0`, GitHub release
-published. No work in progress.
+v3.2.1 in progress on branch `v3.2.1-ui`, draft PR #12. Plan: docs/v3.2.1-prompt.md.
 
 ## Done
 
-- 3.2: multi-user mode (workspaces), off by default. Report, decisions,
-  unverified items and known issues: docs/v3.2-report.md.
-  Design: docs/workspaces.md. Plan that was followed: docs/v3.2-prompt.md.
-
-## Open
-
-- CodeQL on pushes to `main` is red since v3.0.0 for one old finding in
-  `src/proxy/forward.js` (forwarded header names); pull request checks are
-  green. Needs a decision, see docs/v3.2-report.md, Known issues.
+- A1-A3: shared layout layer in public/dashboard.css (tokens, gutter, section
+  stack, page header, grid-2, stats, form grid); pages moved onto it.
+- A4: layout assertions in scripts/ui-smoke.mjs (`npm run ui-smoke`).
+- B: docs/ui-layout.md, CHANGELOG (Unreleased), docs/img screenshots.
 
 ## Next
 
-- Nothing scheduled. Candidates (docs/v3.2-report.md, Known issues):
-  dashboard forms for custom error pages, workspace export / import and
-  `cfZones`; a maintenance switch per route for members; a cluster test
-  with several workspaces; real-service checks of the Unverified list.
+- C: extra users in `default` (editor/viewer). Code + tests written, not yet
+  committed: registry, management, CLI, handlers (member view, default-only
+  metrics), server SSE recheck, UI (Üyeler, Kullanıcı Ekle), leak suite,
+  test/default-members.test.js, docs/workspaces.md.
+- Release: version 3.2.1, docs/v3.2.1-report.md, CI + CodeQL, merge, tag.
+
+## Notes
+
+- CodeQL on `main`: old js/remote-property-injection in src/proxy/forward.js
+  is a known issue; do not touch in this release.
