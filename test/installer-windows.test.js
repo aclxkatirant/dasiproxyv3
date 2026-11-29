@@ -130,3 +130,15 @@ test('installer: AdminOnly rejects writable folders, writable files and junction
         fs.rmSync(base, { recursive: true, force: true });
     }
 });
+
+test('installer: a pre-created data dir is refused before anything is stopped; no winget', () => {
+    const install = cs.slice(cs.indexOf('static bool Install()'), cs.indexOf('static bool Uninstall()'));
+    const check = install.indexOf('RequireSafeExisting(DataDir, me);');
+    assert.ok(check > 0, 'Install checks the data dir');
+    assert.ok(check < install.indexOf('StopService();') && check < install.indexOf('Extract(CodeDir);'), 'before the service is stopped or files unpacked');
+    assert.match(cs, /if \(!AdminOnly\(dir, me\) \|\| HasReparsePoint\(dir\)\)/);
+    // A dir this run creates must be ours and empty.
+    assert.match(cs, /Directory\.GetFileSystemEntries\(dir\)\.Length > 0/);
+    // winget sits in the user's profile; it must not run elevated.
+    assert.doesNotMatch(cs, /winget\.exe/);
+});

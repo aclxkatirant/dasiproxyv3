@@ -121,17 +121,40 @@ if ($env:DASIIPROXY_YES -ne '1') {
     if ($answer -notmatch '^(e|evet|y)$') { Write-Host 'İptal edildi.'; exit 0 }
 }
 
+# True when a junction or symlink sits anywhere below $Dir (not followed).
+function Find-ReparsePoint([string]$Dir) {
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($Dir)
+    while ($stack.Count) {
+        foreach ($e in [IO.Directory]::GetFileSystemEntries($stack.Pop())) {
+            $a = [IO.File]::GetAttributes($e)
+            if ($a -band [IO.FileAttributes]::ReparsePoint) { return $true }
+            if ($a -band [IO.FileAttributes]::Directory) { $stack.Push($e) }
+        }
+    }
+    return $false
+}
+
 # Only Administrators, SYSTEM and the current user (PM2 runs as that user)
 # may read the data dir and the backups (they hold secrets.json). Any user may
-# create a folder in ProgramData first and would stay its owner, so the dirs
-# are taken over: owner Administrators, explicit entries reset, then the
-# grants by SID (see header). Single icacls failures are not fatal; the
-# result is checked and the install stops if the dir is not admin-only.
+# create a folder in ProgramData first and fill it (plugins/, config.json), so
+# an existing dir is used only when it is already admin-only with no junction
+# or symlink inside; otherwise the install stops before touching anything. A
+# dir this run creates must be ours and empty. Then: owner Administrators,
+# explicit entries reset, the grants by SID (see header), everything inside
+# reset to inherit them, and the result checked.
 function Protect-Dir([string]$Dir) {
-    if ((Test-Path -LiteralPath $Dir) -and ((Get-Item -LiteralPath $Dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Fail "$Dir bir bağlantı (junction/symlink); silip tekrar deneyin."
+    if (Test-Path -LiteralPath $Dir) {
+        if (-not (Test-AdminOnly $Dir $userSid) -or (Find-ReparsePoint $Dir)) {
+            Fail "$Dir önceden oluşturulmuş ve yalnızca yöneticilerin yazabildiği bir klasör değil (ya da içinde bağlantı var); içeriğine güvenilmedi. Klasörü inceleyip silin ya da taşıyın, sonra tekrar deneyin."
+        }
+    } else {
+        New-Item -ItemType Directory -Path $Dir | Out-Null
+        $owner = (Get-Acl -LiteralPath $Dir).GetOwner([Security.Principal.SecurityIdentifier]).Value
+        if (($owner -notin @('S-1-5-32-544', 'S-1-5-18', $userSid)) -or @(Get-ChildItem -LiteralPath $Dir -Force).Count) {
+            Fail "$Dir oluşturulurken başka biri tarafından değiştirildi."
+        }
     }
-    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     icacls $Dir /setowner '*S-1-5-32-544' /T /C /Q | Out-Null
     icacls $Dir /reset /C /Q | Out-Null
     icacls $Dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' "*${userSid}:(OI)(CI)F" /C /Q | Out-Null

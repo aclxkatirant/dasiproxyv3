@@ -212,41 +212,59 @@ test('install.ps1 parses in Windows PowerShell',{ skip: process.platform !== 'wi
     assert.equal(r.status, 0, r.stdout + r.stderr);
 });
 
-// Protect-Dir on a folder a user created first and opened to Everyone: the
-// explicit entries are reset, the grants applied, and the result checked.
-// (The owner change needs elevation; here the test's own account owns it,
-// which Test-AdminOnly accepts as the installing user.)
-test('Protect-Dir takes over a pre-created data dir', { skip: process.platform !== 'win32' }, () => {
+// Protect-Dir in the situations it meets. The owner change needs elevation;
+// here the test's own account owns the folders, which Test-AdminOnly accepts
+// as the installing user.
+test('Protect-Dir: refuses pre-created or linked dirs, repairs a 3.2.2 data dir, creates a new one', { skip: process.platform !== 'win32' }, () => {
     const pick = (name) => {
         const m = src.match(new RegExp(String.raw`^function ${name}[\s\S]*?^\}`, 'm'));
         assert.ok(m, `${name} not found`);
         return m[0];
     };
     const base = fs.mkdtempSync(path.join(require('os').tmpdir(), 'protect-'));
-    try {
+    const q = (p) => `'${p.replace(/'/g, "''")}'`;
+    const run = (lines) => {
         const ps = [
             "$ErrorActionPreference = 'Stop'",
-            'function Fail($msg) { "FAIL $msg"; exit 3 }',
+            'function Fail($msg) { "FAIL"; exit 3 }',
             '$userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
             pick('Test-AdminOnly'),
+            pick('Find-ReparsePoint'),
             pick('Protect-Dir'),
-            `$d = Join-Path '${base.replace(/'/g, "''")}' 'data'`,
-            'New-Item -ItemType Directory $d | Out-Null',
-            "icacls $d /grant '*S-1-1-0:(OI)(CI)M' | Out-Null",
-            "Set-Content (Join-Path $d 'secrets.json') '{}'",
-            "'before=' + (Test-AdminOnly $d $userSid)",
-            'Protect-Dir $d',
-            // The file keeps a usable ACL (3.2.2 left it empty) and stays readable.
-            "'after=' + (Test-AdminOnly $d $userSid) + ' file=' + (Test-AdminOnly (Join-Path $d 'secrets.json') $userSid) + ' read=' + (Get-Content -Raw (Join-Path $d 'secrets.json')).Trim() + ' aces=' + @((Get-Acl (Join-Path $d 'secrets.json')).Access).Count",
-            "$j = Join-Path '" + base.replace(/'/g, "''") + "' 'link'; New-Item -ItemType Junction -Path $j -Target $d | Out-Null",
-            'Protect-Dir $j',
+            // A dir hardened like install.ps1 leaves it (Administrators, SYSTEM, the user).
+            'function New-Hardened($d) { New-Item -ItemType Directory $d | Out-Null; icacls $d /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*${userSid}:(OI)(CI)F" | Out-Null }',
+            ...lines,
         ].join('\n');
         const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: winPsEnv() });
-        assert.equal(r.status, 3, r.stdout + r.stderr);
-        const out = r.stdout.trim().split(/\r?\n/);
-        assert.equal(out[0], 'before=False');
-        assert.equal(out[1], 'after=True file=True read={} aces=3');
-        assert.match(out[2], /^FAIL .*junction/);
+        // stdout only: without elevation icacls /setowner reports errors on stderr.
+        return { status: r.status, out: r.stdout.trim(), err: r.stderr };
+    };
+    try {
+        // Someone created it first and opened it to Everyone: refused, contents untouched.
+        const squat = path.join(base, 'squat');
+        let r = run([`$d = ${q(squat)}`, 'New-Item -ItemType Directory $d | Out-Null', "icacls $d /grant '*S-1-1-0:(OI)(CI)M' | Out-Null", "Set-Content (Join-Path $d 'config.json') '{}'", 'Protect-Dir $d', "'done'"]);
+        assert.deepEqual([r.status, r.out], [3, 'FAIL'], r.out);
+        // A 3.2.2 data dir: admin-only, but its files were left with an empty ACL; repaired.
+        const old = path.join(base, 'old');
+        r = run([
+            `$d = ${q(old)}`,
+            'New-Hardened $d',
+            "$f = Join-Path $d 'secrets.json'; Set-Content $f '{}'",
+            'icacls $d /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*${userSid}:(OI)(CI)F" /T /C /Q | Out-Null',
+            "'broken=' + @((Get-Acl $f).Access).Count",
+            'Protect-Dir $d',
+            "'fixed=' + @((Get-Acl $f).Access).Count + ' read=' + (Get-Content -Raw $f).Trim() + ' safe=' + (Test-AdminOnly $d $userSid)",
+        ]);
+        assert.equal(r.status, 0, r.out + r.err);
+        assert.deepEqual(r.out.split(/\r?\n/), ['broken=0', 'fixed=3 read={} safe=True']);
+        // A new dir is created and secured.
+        r = run([`$d = ${q(path.join(base, 'fresh'))}`, 'Protect-Dir $d', "'safe=' + (Test-AdminOnly $d $userSid)"]);
+        assert.deepEqual([r.status, r.out], [0, 'safe=True'], r.out);
+        // A junction inside an admin-only dir, or the dir itself a junction: refused.
+        r = run([`$d = ${q(path.join(base, 'linked'))}`, 'New-Hardened $d', `New-Item -ItemType Junction -Path (Join-Path $d 'plugins') -Target ${q(squat)} | Out-Null`, 'Protect-Dir $d', "'done'"]);
+        assert.deepEqual([r.status, r.out], [3, 'FAIL'], r.out);
+        r = run([`$j = ${q(path.join(base, 'link'))}`, `New-Item -ItemType Junction -Path $j -Target ${q(old)} | Out-Null`, 'Protect-Dir $j', "'done'"]);
+        assert.deepEqual([r.status, r.out], [3, 'FAIL'], r.out);
     } finally {
         fs.rmSync(base, { recursive: true, force: true });
     }

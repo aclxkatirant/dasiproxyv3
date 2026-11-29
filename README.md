@@ -72,7 +72,7 @@ Windows (PM2): run `install.ps1` from an elevated PowerShell. Code goes to
 install in `C:\dasiiproxy` is migrated on the next run.
 
 Windows (single exe, no git, npm or PM2): `dasiiproxy-setup.exe`. It holds
-the project files, checks for Node.js 22+ (offers winget), puts the code in
+the project files, needs Node.js 22+ from the nodejs.org installer (.msi), puts the code in
 `C:\Program Files\dasiiproxy` and the data in `C:\ProgramData\dasiiproxy`
 (kept on uninstall and backed up before an update), runs the setup wizard
 and registers a SYSTEM task that starts at boot. `dasiiproxy-setup.exe

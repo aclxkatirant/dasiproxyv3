@@ -142,14 +142,49 @@ class Installer
         return true;
     }
 
-    // Creates dir or takes it over: owner Administrators, explicit entries
-    // removed, then only Administrators and SYSTEM (inherited by everything
-    // inside). Fails closed when the result is not admin-only.
+    // True when a junction or symlink sits anywhere below dir (not followed).
+    static bool HasReparsePoint(string dir)
+    {
+        var stack = new Stack<string>();
+        stack.Push(dir);
+        while (stack.Count > 0)
+            foreach (var e in Directory.GetFileSystemEntries(stack.Pop()))
+            {
+                var a = File.GetAttributes(e);
+                if ((a & FileAttributes.ReparsePoint) != 0) return true;
+                if ((a & FileAttributes.Directory) != 0) stack.Push(e);
+            }
+        return false;
+    }
+
+    // An existing data or backup dir is used only when it is already
+    // admin-only with no junction or symlink inside (see SecureDir).
+    static void RequireSafeExisting(string dir, string me)
+    {
+        if (!Directory.Exists(dir) && !File.Exists(dir)) return;
+        if (!AdminOnly(dir, me) || HasReparsePoint(dir))
+            throw new InstallError(dir + " onceden olusturulmus ve yalnizca yoneticilerin yazabildigi bir klasor degil (ya da icinde baglanti var); icerigine guvenilmedi, kurulum durduruldu. Klasoru inceleyip silin ya da tasiyin, sonra tekrar deneyin.");
+    }
+
+    // Creates dir, or accepts an existing one only when it is already
+    // admin-only with no junction or symlink inside: any user may create a
+    // folder in ProgramData first and fill it (plugins/, config.json), and
+    // taking it over would keep those files for the SYSTEM service. A dir
+    // this run creates must be ours and empty (nobody slipped in between).
+    // Then: owner Administrators, explicit entries removed, only
+    // Administrators and SYSTEM, inherited by everything inside (which also
+    // repairs files an older install left with an empty ACL). Fails closed.
     static void SecureDir(string dir)
     {
-        if (Directory.Exists(dir) && (File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-            throw new InstallError(dir + " bir baglanti (junction/symlink); kurulum durduruldu. Klasoru silip tekrar deneyin.");
-        Directory.CreateDirectory(dir);
+        string me = WindowsIdentity.GetCurrent().User.Value;
+        if (Directory.Exists(dir) || File.Exists(dir)) RequireSafeExisting(dir, me);
+        else
+        {
+            Directory.CreateDirectory(dir);
+            string owner = Directory.GetAccessControl(dir).GetOwner(typeof(SecurityIdentifier)).Value;
+            if ((owner != me && Array.IndexOf(AdminSids, owner) < 0) || Directory.GetFileSystemEntries(dir).Length > 0)
+                throw new InstallError(dir + " olusturulurken baska biri tarafindan degistirildi; kurulum durduruldu.");
+        }
         string q = "\"" + dir + "\"";
         Icacls(q + " /setowner *S-1-5-32-544 /T /C /Q");
         Icacls(q + " /reset /C /Q");
@@ -167,7 +202,7 @@ class Installer
 
     // node.exe runs as SYSTEM, so only a copy in a folder that only
     // administrators can write is used (the Program Files install of the
-    // official MSI or winget). A node found on PATH (nvm, volta) may sit in a
+    // official MSI). A node found on PATH (nvm, volta) may sit in a
     // user-writable folder and is not taken.
     static string FindNode()
     {
@@ -187,19 +222,14 @@ class Installer
         return int.TryParse(v, out m) ? m : 0;
     }
 
+    // Node.js is not installed from here: winget lives in the user's profile
+    // (user-writable) and must not run elevated.
     static string EnsureNode()
     {
         string node = FindNode();
         if (node != null && NodeMajor(node) >= MinNode) return node;
-        Warn(node == null ? "Node.js bulunamadi (Program Files\\nodejs)." : "Node.js surumu eski (en az v" + MinNode + " gerekli).");
-        string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WindowsApps\winget.exe");
-        if (!File.Exists(winget) || !Confirm("Node.js LTS winget ile kurulsun mu?"))
-            throw new InstallError("Node.js " + MinNode + "+ gerekli. https://nodejs.org adresinden kurup tekrar deneyin.");
-        int code = Run(winget, "install --id OpenJS.NodeJS.LTS -e --silent --scope machine --accept-package-agreements --accept-source-agreements");
-        node = FindNode();
-        if (node == null || NodeMajor(node) < MinNode)
-            throw new InstallError("Node.js kurulamadi (winget cikis kodu " + code + "). https://nodejs.org adresinden elle kurun.");
-        return node;
+        throw new InstallError((node == null ? "Node.js bulunamadi (Program Files\\nodejs). " : "Node.js surumu eski. ") +
+            "Node.js " + MinNode + "+ LTS'i https://nodejs.org adresindeki Windows kurulum dosyasiyla (.msi) kurup tekrar deneyin.");
     }
 
     // ---- Files ---------------------------------------------------------
@@ -365,6 +395,9 @@ class Installer
         if (Directory.Exists(Path.Combine(CodeDir, ".git")))
             throw new InstallError(CodeDir + " install.ps1 (git + PM2) ile kurulmus. Guncellemek icin install.ps1 kullanin; exe'ye gecmek icin once 'pm2 delete dasiiproxy' calistirip bu klasoru silin (veriler " + DataDir + " altinda kalir).");
         string me = WindowsIdentity.GetCurrent().User.Value;
+        // Checked before anything is stopped or unpacked.
+        RequireSafeExisting(DataDir, me);
+        RequireSafeExisting(BackupDir, me);
         bool oldTrusted = AdminOnly(OldCodeDir, me);
         if (Directory.Exists(OldCodeDir) && !oldTrusted)
             Warn("Uyari: " + OldCodeDir + " yalnizca yoneticilerin yazabildigi bir klasor degil; icindeki dosyalar tasinmayacak.");
