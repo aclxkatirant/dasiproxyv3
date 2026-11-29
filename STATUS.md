@@ -17,7 +17,15 @@ Previous release report: docs/v3.2.1-report.md.
   Guarded by test/install-ps1.test.js, which runs Get-Pm2App in Windows
   PowerShell against a stub pm2.
 
+- Tagged v3.2.2 at 4f80ab5, GitHub release published; CI green there.
+  Also fixed: Windows PowerShell started from pwsh (PSModulePath), and a
+  flaky token leak assert (secret split on "_").
+
 ## Next
+
+- CodeQL on main is red for one known finding only:
+  js/remote-property-injection at src/proxy/forward.js:250 (upstream
+  response header names, by design). PR #14 brings an accept-list gate.
 
 - Run `install.ps1` once on a real Windows Server: fresh install, a second
   run (update, safe.directory), migration from a `C:\dasiiproxy` install,
