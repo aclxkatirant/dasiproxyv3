@@ -356,9 +356,19 @@
         return data.config;
     }
 
-    function pageHead(titleNode, subtitle, extra) {
+    // Page header: title block left, actions (search, buttons) in one row
+    // on the right. actions: a node, a list of nodes, or an element that
+    // already is the actions row (a form with class page-head__actions).
+    function pageHead(titleNode, subtitle, actions) {
         const left = h('div', {}, [h('h1', {}, [].concat(titleNode)), subtitle ? h('p', { text: subtitle }) : null]);
-        return h('header', { class: 'page-head' }, [left, extra || null]);
+        let right = null;
+        if (actions) right = actions.classList && actions.classList.contains('page-head__actions') ? actions : h('div', { class: 'page-head__actions' }, [].concat(actions));
+        return h('header', { class: 'page-head' }, [left, right]);
+    }
+    // A card that takes the full row of a card grid (lists, tables, wide forms).
+    function wide(node) {
+        node.classList.add('span-all');
+        return node;
     }
     function sectionHead(title, count, extra) {
         return h('div', { class: 'section-head' }, [
@@ -1261,7 +1271,7 @@
     function renderRoutes(root) {
         const search = h('input', { attrs: { type: 'search', placeholder: t('ui.routes.search'), 'aria-label': t('ui.routes.search') } });
         const add = h('button', { class: 'btn btn--primary', data: { role: 'platform' }, attrs: { type: 'button' } }, [icon('plus'), t('ui.routes.add')]);
-        root.append(pageHead(t('ui.titles.routes'), t('ui.routes.subtitle'), h('div', { class: 'form-actions' }, [h('label', { class: 'search' }, [icon('search'), search]), add])));
+        root.append(pageHead(t('ui.titles.routes'), t('ui.routes.subtitle'), [h('label', { class: 'search' }, [icon('search'), search]), add]));
         const rows = h('div', { class: 'rows' });
         const head = h('div');
         root.append(head, rows);
@@ -1360,7 +1370,7 @@
         const waf = segmented('waf', [['block', t('ui.security.wafBlock')], ['monitor', t('ui.security.wafMonitor')], ['off', t('ui.security.wafOff')]], c.wafMode, (v) => saveConfig({ wafMode: v }).catch(fail), 'ui.security.wafTitle');
 
         const policy = { ...(c.botPolicy || {}) };
-        const botRows = h('div', { class: 'form-grid' });
+        const botRows = h('div', { class: 'form-grid form-grid--2' });
         for (const cat of ['ai-training', 'ai-search', 'seo-tools', 'search-engines']) {
             const def = (cat === 'ai-training' || cat === 'ai-search') && c.blockAIBots ? 'block' : 'allow';
             const s = select([['allow', t('ui.security.botAllow')], ['block', t('ui.security.botBlock')]], policy[cat] || def);
@@ -1380,23 +1390,19 @@
 
         root.append(
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [
-                    panel('ui.security.rateTitle', 'ui.security.rateDesc', [rlForm]),
-                    panel('ui.security.wafTitle', 'ui.security.wafDesc', [waf]),
-                    panel('ui.security.protectionTitle', null, [
-                        toggle({ labelKey: 'ui.security.requireCloudflare', hintKey: 'ui.security.requireCloudflareHint', checked: c.requireCloudflare !== false, onChange: (v) => saveConfig({ requireCloudflare: v }) }),
-                        toggle({ labelKey: 'ui.security.maintenance', hintKey: 'ui.security.maintenanceHint', checked: c.maintenanceMode, onChange: (v) => saveConfig({ maintenanceMode: v }) }),
-                    ]),
+                panel('ui.security.rateTitle', 'ui.security.rateDesc', [rlForm]),
+                panel('ui.security.botsTitle', 'ui.security.botsDesc', [
+                    botRows,
+                    toggle({ labelKey: 'ui.security.verifyBots', hintKey: 'ui.security.verifyBotsHint', checked: c.verifySearchBots !== false, onChange: (v) => saveConfig({ verifySearchBots: v }) }),
                 ]),
-                h('div', {}, [
-                    panel('ui.security.botsTitle', 'ui.security.botsDesc', [
-                        botRows,
-                        toggle({ labelKey: 'ui.security.verifyBots', hintKey: 'ui.security.verifyBotsHint', checked: c.verifySearchBots !== false, onChange: (v) => saveConfig({ verifySearchBots: v }) }),
-                    ]),
-                    panel('ui.security.honeypotTitle', 'ui.security.honeypotDesc', [
-                        toggle({ labelKey: 'ui.security.honeypotOn', checked: c.honeypotEnabled !== false, onChange: (v) => saveConfig({ honeypotEnabled: v }) }),
-                        hpForm,
-                    ]),
+                panel('ui.security.wafTitle', 'ui.security.wafDesc', [waf]),
+                panel('ui.security.honeypotTitle', 'ui.security.honeypotDesc', [
+                    toggle({ labelKey: 'ui.security.honeypotOn', checked: c.honeypotEnabled !== false, onChange: (v) => saveConfig({ honeypotEnabled: v }) }),
+                    hpForm,
+                ]),
+                panel('ui.security.protectionTitle', null, [
+                    toggle({ labelKey: 'ui.security.requireCloudflare', hintKey: 'ui.security.requireCloudflareHint', checked: c.requireCloudflare !== false, onChange: (v) => saveConfig({ requireCloudflare: v }) }),
+                    toggle({ labelKey: 'ui.security.maintenance', hintKey: 'ui.security.maintenanceHint', checked: c.maintenanceMode, onChange: (v) => saveConfig({ maintenanceMode: v }) }),
                 ]),
             ])
         );
@@ -1647,7 +1653,7 @@
     // -------------------------------------------------------------- logs
     function renderLogs(root) {
         const idInput = input({ placeholder: t('ui.logs.lookupPlaceholder'), spellcheck: 'false', autocomplete: 'off' });
-        const lookup = h('form', { class: 'form-actions', attrs: { novalidate: true } }, [h('label', { class: 'search' }, [icon('search'), idInput]), h('button', { class: 'btn btn--primary', text: t('ui.logs.lookup'), attrs: { type: 'submit' } })]);
+        const lookup = h('form', { class: 'page-head__actions', attrs: { novalidate: true } }, [h('label', { class: 'search' }, [icon('search'), idInput]), h('button', { class: 'btn btn--primary', text: t('ui.logs.lookup'), attrs: { type: 'submit' } })]);
         lookup.addEventListener('submit', (e) => {
             e.preventDefault();
             const id = idInput.value.trim();
@@ -1793,8 +1799,10 @@
             sectionHead(t('ui.certs.listTitle')),
             h('div', { class: 'panel' }, [listBox]),
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [panel('ui.certs.importTitle', 'ui.certs.importHint', [importForm()]), panel('ui.certs.httpsTitle', 'ui.certs.httpsHint', [httpsBox])]),
-                h('div', {}, [panel('ui.certs.acmeTitle', 'ui.certs.acmeHint', [acmeBox]), panel('ui.certs.originPullTitle', 'ui.certs.originPullHint', [originPullForm()])]),
+                panel('ui.certs.importTitle', 'ui.certs.importHint', [importForm()]),
+                panel('ui.certs.acmeTitle', 'ui.certs.acmeHint', [acmeBox]),
+                panel('ui.certs.httpsTitle', 'ui.certs.httpsHint', [httpsBox]),
+                panel('ui.certs.originPullTitle', 'ui.certs.originPullHint', [originPullForm()]),
             ])
         );
         let status = null;
@@ -1958,34 +1966,29 @@
 
         root.append(
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [
-                    panel('ui.integrations.cfTitle', 'ui.integrations.cfDesc', [
-                        toggle({ labelKey: 'ui.integrations.cfEnable', hintKey: 'ui.integrations.cfEnableHint', checked: c.enableCloudflare, onChange: (v) => saveConfig({ enableCloudflare: v }) }),
-                        cfForm,
-                        secretForm('cfApiToken', 'ui.integrations.cfToken', 'ui.integrations.cfTokenPlaceholder'),
-                    ]),
-                    panel('ui.integrations.discordTitle', 'ui.integrations.discordDesc', [secretForm('discordWebhook', 'ui.integrations.discordUrl', 'ui.integrations.discordPlaceholder')]),
+                panel('ui.integrations.cfTitle', 'ui.integrations.cfDesc', [
+                    toggle({ labelKey: 'ui.integrations.cfEnable', hintKey: 'ui.integrations.cfEnableHint', checked: c.enableCloudflare, onChange: (v) => saveConfig({ enableCloudflare: v }) }),
+                    cfForm,
+                    secretForm('cfApiToken', 'ui.integrations.cfToken', 'ui.integrations.cfTokenPlaceholder'),
                 ]),
-                h('div', {}, [
-                    panel('ui.integrations.dpTitle', 'ui.integrations.dpDesc', [
-                        toggle({ labelKey: 'ui.integrations.dpEnable', hintKey: 'ui.integrations.dpEnableHint', checked: c.enableDpSessionApi, onChange: (v) => saveConfig({ enableDpSessionApi: v }) }),
-                        dpForm,
-                        dpStatus,
-                        h('div', { class: 'form-actions' }, [rotate]),
-                    ]),
-                    panel('ui.integrations.metricsTitle', 'ui.integrations.metricsDesc', [metricsStatus, h('div', { class: 'form-actions' }, [genMetrics])]),
+                panel('ui.integrations.dpTitle', 'ui.integrations.dpDesc', [
+                    toggle({ labelKey: 'ui.integrations.dpEnable', hintKey: 'ui.integrations.dpEnableHint', checked: c.enableDpSessionApi, onChange: (v) => saveConfig({ enableDpSessionApi: v }) }),
+                    dpForm,
+                    dpStatus,
+                    h('div', { class: 'form-actions' }, [rotate]),
                 ]),
+                panel('ui.integrations.discordTitle', 'ui.integrations.discordDesc', [secretForm('discordWebhook', 'ui.integrations.discordUrl', 'ui.integrations.discordPlaceholder')]),
+                panel('ui.integrations.metricsTitle', 'ui.integrations.metricsDesc', [metricsStatus, h('div', { class: 'form-actions' }, [genMetrics])]),
             ]),
             sectionHead(t('ui.notify.title')),
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [panel('ui.notify.channelsTitle', 'ui.notify.channelsHint', [notifyChannels()]), panel('ui.notify.rulesTitle', null, [notifyRules()])]),
-                h('div', {}, [
-                    panel('ui.notify.telegramTitle', 'ui.notify.telegramHint', [secretForm('telegramBotToken', 'ui.notify.telegramToken', 'ui.notify.telegramPlaceholder')]),
-                    panel('ui.notify.webhookTitle', 'ui.notify.webhookHint', [secretForm('notifyWebhookSecret', 'ui.notify.webhookSecret', 'ui.notify.webhookPlaceholder')]),
-                ]),
+                panel('ui.notify.channelsTitle', 'ui.notify.channelsHint', [notifyChannels()]),
+                panel('ui.notify.rulesTitle', null, [notifyRules()]),
+                panel('ui.notify.telegramTitle', 'ui.notify.telegramHint', [secretForm('telegramBotToken', 'ui.notify.telegramToken', 'ui.notify.telegramPlaceholder')]),
+                panel('ui.notify.webhookTitle', 'ui.notify.webhookHint', [secretForm('notifyWebhookSecret', 'ui.notify.webhookSecret', 'ui.notify.webhookPlaceholder')]),
             ]),
             sectionHead(t('ui.cfsync.title')),
-            h('div', { class: 'grid-2' }, [h('div', {}, [panel('ui.cfsync.bansTitle', 'ui.cfsync.bansHint', [banSyncBox()])]), h('div', {}, [panel('ui.cfsync.dnsTitle', 'ui.cfsync.dnsHint', [dnsBox()])])])
+            h('div', { class: 'grid-2' }, [panel('ui.cfsync.bansTitle', 'ui.cfsync.bansHint', [banSyncBox()]), panel('ui.cfsync.dnsTitle', 'ui.cfsync.dnsHint', [dnsBox()])])
         );
         return {};
     }
@@ -2231,33 +2234,34 @@
         if (inWorkspace()) tz.disabled = true;
         root.append(
             h('div', { class: 'grid-2' }, [
-                h('div', {}, [panel('ui.password.title', 'ui.password.desc', [pwForm]), panel('ui.totp.title', 'ui.totp.desc', [totpBox]), isPlatformAdmin() && !inWorkspace() ? multiUserCard() : null, inWorkspace() ? workspaceSettingsCard() : null]),
-                h('div', {}, [
-                    panel('ui.settings.appearance', null, [field('ui.settings.theme', theme), field('ui.settings.timezone', tz)]),
-                    panel('ui.cache.globalTitle', null, [
-                        toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
-                    ]),
-                    panel('ui.atr.globalTitle', null, [atrSettings(c)]),
-                    panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
-                    panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()]),
-                    panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()]),
-                    panel('ui.ascode.title', 'ui.ascode.hint', [ascodeBox()]),
-                    panel('ui.automation.title', 'ui.automation.hint', [automationBox()]),
-                    panel('ui.settings.logsTitle', null, [
-                        toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
-                        toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),
-                        toggle({ labelKey: 'ui.settings.staticPages', hintKey: 'ui.settings.staticPagesHint', checked: c.preferDefaultStaticPages !== false, onChange: (v) => saveConfig({ preferDefaultStaticPages: v }) }),
-                        retForm,
-                        h('div', { class: 'form-actions' }, [reload]),
-                    ]),
-                    panel('ui.settings.about', null, [
-                        card(t('ui.settings.aboutCard'), [
-                            [t('ui.settings.version'), state.summary.version],
-                            [t('ui.settings.uptime'), duration(state.summary.uptime)],
-                            [t('ui.settings.dashboard'), `${c.dashboardHost}:${c.dashboardPort}`],
-                        ]),
+                panel('ui.password.title', 'ui.password.desc', [pwForm]),
+                panel('ui.totp.title', 'ui.totp.desc', [totpBox]),
+                panel('ui.settings.appearance', null, [h('div', { class: 'form-grid' }, [field('ui.settings.theme', theme), field('ui.settings.timezone', tz)])]),
+                isPlatformAdmin() && !inWorkspace() ? multiUserCard() : null,
+                inWorkspace() ? workspaceSettingsCard() : null,
+                panel('ui.cache.globalTitle', null, [
+                    toggle({ labelKey: 'ui.cache.globalEnable', hintKey: 'ui.cache.globalHint', checked: Boolean(c.compression && c.compression.enabled), onChange: (v) => saveConfig({ compression: { ...(state.config.compression || {}), enabled: v } }) }),
+                ]),
+                panel('ui.atr.globalTitle', null, [atrSettings(c)]),
+                panel('ui.workers.title', 'ui.workers.hint', [workersBox()]),
+                panel('ui.settings.logsTitle', null, [
+                    toggle({ labelKey: 'ui.settings.accessLogs', hintKey: 'ui.settings.accessLogsHint', checked: c.enableAccessLogs, onChange: (v) => saveConfig({ enableAccessLogs: v }) }),
+                    toggle({ labelKey: 'ui.settings.hotReload', hintKey: 'ui.settings.hotReloadHint', checked: c.hotDomainDetect, onChange: (v) => saveConfig({ hotDomainDetect: v }) }),
+                    toggle({ labelKey: 'ui.settings.staticPages', hintKey: 'ui.settings.staticPagesHint', checked: c.preferDefaultStaticPages !== false, onChange: (v) => saveConfig({ preferDefaultStaticPages: v }) }),
+                    retForm,
+                    h('div', { class: 'form-actions' }, [reload]),
+                ]),
+                panel('ui.ascode.title', 'ui.ascode.hint', [ascodeBox()]),
+                panel('ui.automation.title', 'ui.automation.hint', [automationBox()]),
+                panel('ui.settings.about', null, [
+                    card(t('ui.settings.aboutCard'), [
+                        [t('ui.settings.version'), state.summary.version],
+                        [t('ui.settings.uptime'), duration(state.summary.uptime)],
+                        [t('ui.settings.dashboard'), `${c.dashboardHost}:${c.dashboardPort}`],
                     ]),
                 ]),
+                wide(panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()])),
+                wide(panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()])),
             ])
         );
         return {};
@@ -2296,7 +2300,7 @@
         let view = null;
         const addBtn = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.rules.add')]);
         const historyBtn = h('button', { class: 'btn btn--secondary', attrs: { type: 'button' } }, [icon('clock'), t('ui.rules.history')]);
-        root.append(pageHead(t('ui.titles.rules'), t('ui.rules.subtitle'), h('div', { class: 'form-actions' }, [historyBtn, addBtn])));
+        root.append(pageHead(t('ui.titles.rules'), t('ui.rules.subtitle'), [historyBtn, addBtn]));
         const head = h('div');
         const listBox = h('div', {}, [skeleton(6)]);
         root.append(head, h('p', { class: 'small muted', text: t('ui.rules.orderHelp') }), listBox);
@@ -3223,7 +3227,7 @@
     // Users page: accounts, their workspaces, reset, disable, delete.
     function renderUsers(root) {
         const add = h('button', { class: 'btn btn--primary', attrs: { type: 'button' } }, [icon('plus'), t('ui.users.add')]);
-        root.append(pageHead(t('ui.titles.users'), t('ui.users.subtitle'), h('div', { class: 'form-actions' }, [add])));
+        root.append(pageHead(t('ui.titles.users'), t('ui.users.subtitle'), [add]));
         const box = h('div', {}, [skeleton(4)]);
         root.append(box);
         async function load() {
