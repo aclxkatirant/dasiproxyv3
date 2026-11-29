@@ -57,6 +57,9 @@ const OPTION_RULES = {
     // Maintenance page for the route while it keeps its target (the
     // workspace member's switch; port "maintenance" replaces the target).
     maintenance: (v) => typeof v === 'boolean',
+    // Catch-all (v3.3): subdomains without a route of their own are served
+    // by this route (see catchAllParent).
+    catchAll: (v) => typeof v === 'boolean',
 };
 
 // Returns cleaned options or null if any key/value is invalid.
@@ -93,6 +96,21 @@ function parseEntry(value) {
     }
     const port = parsePort(value);
     return port === null ? null : { port, options: {} };
+}
+
+// The route key for a host that has no route of its own: its nearest parent
+// domain with a route, if that route has catchAll on. Like a DNS wildcard, a
+// closer existing name stops the search, and a bare TLD never matches.
+// getRoute(host) returns a route or undefined.
+function catchAllParent(host, getRoute) {
+    if (typeof host !== 'string') return null;
+    for (let i = host.indexOf('.'); i !== -1; i = host.indexOf('.', i + 1)) {
+        const parent = host.slice(i + 1);
+        if (!parent.includes('.')) return null;
+        const r = getRoute(parent);
+        if (r) return r.options && r.options.catchAll === true ? parent : null;
+    }
+    return null;
 }
 
 function createVhostStore({ file, log }) {
@@ -200,4 +218,4 @@ function createVhostStore({ file, log }) {
     };
 }
 
-module.exports = { normalizeHost, parsePort, parseOptions, parseEntry, createVhostStore, MAINTENANCE };
+module.exports = { normalizeHost, parsePort, parseOptions, parseEntry, createVhostStore, catchAllParent, MAINTENANCE };

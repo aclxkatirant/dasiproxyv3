@@ -247,7 +247,7 @@ function createApp(options = {}) {
             metrics.upstreamError();
             ctx.upstreamFailed = true;
             log.error('[UPSTREAM ERROR]', ctx.host, status, err.code || err.message, ctx.requestId);
-            health.markFailure(ctx.host, err.code);
+            health.markFailure(ctx.routeHost || ctx.matchHost || ctx.host, err.code);
         },
     });
 
@@ -519,7 +519,7 @@ function createApp(options = {}) {
     // extra members in multi-user mode: the platform numbers above also count
     // every other workspace. Kept in the same stats document.
     const defaultMetrics = createMetrics({ isKnownHost: (h) => Boolean(vhosts.get(h)) });
-    const ownedByDefault = (ctx) => Boolean(ctx && !ctx.ws && ctx.host && vhosts.get(ctx.host));
+    const ownedByDefault = (ctx) => Boolean(ctx && !ctx.ws && ctx.host && vhosts.get(ctx.matchHost || ctx.host));
     {
         const stored = storage.read('stats').value || null;
         metrics.restore(stored);
@@ -679,6 +679,8 @@ function createApp(options = {}) {
         vhosts,
         rateLimiter,
         workspaces,
+        // Status page hosts are not routes; a catch-all must not take them.
+        reservedHost: (host) => statusPage.matches(host) || Boolean(workspaces.statusFor(host)),
         globalLimiter: { isLimited: (ip) => globalLimiter.hit(ip).limited },
         getConfig: cfg,
         dashboardPort: () => dashboardPort,
@@ -763,7 +765,7 @@ function createApp(options = {}) {
         });
 
         const decision = pipeline.evaluate(req);
-        finishedHost = decision.ctx.host;
+        finishedHost = decision.ctx.matchHost || decision.ctx.host;
         attackWindow.requests++;
         if (decision.action !== 'proxy') attackWindow.blocked++;
         if (decision.ctx.ip && attackWindow.ips.size < 100000) attackWindow.ips.add(decision.ctx.ip);
@@ -802,7 +804,7 @@ function createApp(options = {}) {
             return res.end();
         }
         const target = ctx.routeOverride || route;
-        const targetHost = ctx.routeOverrideHost || host;
+        const targetHost = ctx.routeOverrideHost || ctx.matchHost || host;
 
         const maxBody = route.options.maxBodyBytes ?? cfg().maxBodyBytes;
         const declared = Number(req.headers['content-length'] || 0);
@@ -915,7 +917,7 @@ function createApp(options = {}) {
             if (n <= 0) wsPerIp.delete(ip);
             else wsPerIp.set(ip, n);
         });
-        decision.ctx.routeHost = decision.ctx.routeOverrideHost || decision.ctx.host;
+        decision.ctx.routeHost = decision.ctx.routeOverrideHost || decision.ctx.matchHost || decision.ctx.host;
         if (health.isDown(decision.ctx.routeHost) || balancer.routeDown(decision.ctx.routeOverride || decision.ctx.route)) return reject(502);
         forwarder.ws(req, socket, head, decision.ctx.routeOverride || decision.ctx.route, decision.ctx);
     }

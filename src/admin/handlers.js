@@ -23,7 +23,9 @@ const ascode = require('../config/ascode');
 const { HttpError, readBody } = require('./http');
 
 // Route options that decide where traffic goes: the platform owner's.
-const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'priority', 'maxConcurrent'];
+// catchAll decides which host names reach the route, so it is the
+// platform owner's like the target (v3.3).
+const UPSTREAM_KEYS = ['upstreams', 'balance', 'canary', 'maxSocketsPerUpstream', 'priority', 'maxConcurrent', 'catchAll'];
 // Route options a workspace editor may change.
 const MEMBER_OPTION_KEYS = ['methods', 'minUserAgentLength', 'errorPages', 'frameOptions', 'timeoutMs', 'wsIdleMs', 'maxBodyBytes', 'honeypot', 'microcache', 'compress', 'maintenance'];
 
@@ -41,8 +43,12 @@ function createHandlers(b, shared) {
     // machine, no platform settings, the built-in packs locked.
     const memberOfDefault = (role) => Boolean(b.isDefault) && MEMBER_ROLES.has(role);
     const platformView = (role) => Boolean(b.platform) && !memberOfDefault(role);
-    // Platform numbers count every workspace; the members get the default workspace's own.
-    const metricsFor = (role) => (memberOfDefault(role) && b.defaultMetrics) || b.metrics;
+    // Platform numbers count every workspace; the members get the default
+    // workspace's own. The platform owner gets them too with ?scope=workspace
+    // (v3.3), so blocked IPs and per-host numbers of other workspaces can be
+    // left out of the owner's own view.
+    const wantsWorkspace = (url) => Boolean(url) && url.searchParams.get('scope') === 'workspace';
+    const metricsFor = (role, url) => ((memberOfDefault(role) || wantsWorkspace(url)) && b.defaultMetrics) || b.metrics;
     function configView(role) {
         const all = b.settings.publicView();
         if (!memberOfDefault(role)) return all;
@@ -112,7 +118,7 @@ function createHandlers(b, shared) {
             whitelistCount: cfg().ipWhitelist.length,
             };
         },
-        'GET /api/metrics': ({ role }) => metricsFor(role).snapshot(),
+        'GET /api/metrics': ({ role, url }) => metricsFor(role, url).snapshot(),
         // "Why was this blocked?": recent decisions and one trace by request ID.
         'GET /api/decisions': ({ url }) =>
             b.decisions.recent({
@@ -147,7 +153,7 @@ function createHandlers(b, shared) {
             return { action: d.action, status: d.status || null, reason: d.reason || null, rule: d.rule || null, trace: d.ctx.trace };
         },
         'GET /api/metrics/history': ({ url, role }) => {
-            const h = metricsFor(role).history(url.searchParams.get('range') || '1h');
+            const h = metricsFor(role, url).history(url.searchParams.get('range') || '1h');
             if (!h) throw new HttpError(400, 'range.invalid', t('errors.badRequest'));
             return h;
         },
@@ -316,7 +322,7 @@ function createHandlers(b, shared) {
         'GET /api/audit': ({ url }) => b.audit.recent(Math.min(500, Math.max(1, parseInt(url.searchParams.get('limit'), 10) || 100))),
         'GET /api/posture': ({ role }) => posture(role),
         // Everything the overview needs in one call (P23).
-        'GET /api/summary': ({ role }) => summary(role),
+        'GET /api/summary': ({ role, url }) => summary(role, url),
         // Server-sent events: a summary every few seconds instead of polling.
         'GET /api/events': (ctx) => {
             const { req, res } = ctx;
@@ -340,7 +346,7 @@ function createHandlers(b, shared) {
                     stop();
                     return res.end();
                 }
-                res.write(`event: summary\ndata: ${JSON.stringify(live(ctx.role))}\n\n`);
+                res.write(`event: summary\ndata: ${JSON.stringify(live(ctx.role, ctx.url))}\n\n`);
             };
             push();
             timer = setInterval(push, SSE_INTERVAL_MS);
@@ -366,6 +372,8 @@ function createHandlers(b, shared) {
             // Where traffic goes is the platform owner's decision; members
             // may only change what is inside the route (cache, compression).
             if (!canEditUpstreams && UPSTREAM_KEYS.some((k) => body[k] !== undefined)) throw new HttpError(403, 'vhost.upstreams.forbidden', t('errors.upstreamsForbidden'));
+            // A catch-all needs a domain under a TLD (never "localhost" or "com").
+            if (body.catchAll === true && !String(body.domain).includes('.')) throw new HttpError(400, 'vhost.upstreams', t('errors.upstreamsInvalid'));
             const options = { ...current.options };
             for (const k of [...UPSTREAM_KEYS, 'microcache', 'compress']) {
                 // null removes a key; that is how a switch returns to its default.
@@ -698,8 +706,8 @@ function createHandlers(b, shared) {
     const sseClients = new Set();
 
     // Small, frequently refreshed part of the overview (sent over SSE).
-    function live(role) {
-        const m = metricsFor(role).snapshot();
+    function live(role, url) {
+        const m = metricsFor(role, url).snapshot();
         const pv = platformView(role);
         return {
             time: Date.now(),
@@ -725,7 +733,7 @@ function createHandlers(b, shared) {
         };
     }
 
-    function summary(role) {
+    function summary(role, url) {
         return {
             version: b.version,
             ...(platformView(role) ? { uptime: Math.floor(process.uptime()), cpus: os.cpus().length } : {}),
@@ -733,7 +741,7 @@ function createHandlers(b, shared) {
             vhosts: b.vhosts.toJSON(),
             whitelist: cfg().ipWhitelist,
             posture: posture(role),
-            live: live(role),
+            live: live(role, url),
         };
     }
 

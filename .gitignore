@@ -158,3 +158,6 @@ vite.config.ts.timestamp-*
 /.claude/
 /stats.json
 /audit.log
+
+# Windows installer build output
+/installer/windows/dist/

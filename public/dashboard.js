@@ -465,15 +465,21 @@
         if (hs && hs.status === 'up') return chip(t('ui.routes.active'), 'ok');
         return chip(t('ui.routes.healthUnknown'), 'idle');
     }
-    function routeRow(route, onChanged) {
+    // opts.parent: the row is a subdomain of that domain (the name shows the
+    // prefix strong and the parent faint); opts.base: the domain's own route.
+    function routeRow(route, onChanged, opts = {}) {
         const st = hostStats(route.domain);
-        const row = h('article', { class: 'row', data: { open: 'false' } });
+        const row = h('article', { class: `row${opts.parent ? ' row--sub' : ''}`, data: { open: 'false' } });
         const bodyId = `route-${route.domain.replace(/[^a-z0-9]/gi, '-')}`;
-        const name = h('button', { class: 'row__name', attrs: { type: 'button', 'aria-expanded': 'false', 'aria-controls': bodyId } }, [
-            h('span', { class: 'data', text: route.domain }),
+        const label = opts.parent
+            ? [h('span', { class: 'data row__host' }, [h('span', { class: 'row__prefix', text: route.domain.slice(0, -opts.parent.length - 1) }), h('span', { class: 'row__suffix', text: `.${opts.parent}` })])]
+            : [h('span', { class: 'data', text: route.domain })];
+        const name = h('button', { class: 'row__name', attrs: { type: 'button', 'aria-expanded': 'false', 'aria-controls': bodyId, 'aria-label': route.domain } }, [
+            ...label,
             icon('chevron', 'icon icon--14 chev'),
         ]);
         const facts = h('div', { class: 'row__facts' }, [
+            opts.base ? chip(t('ui.domains.base'), 'plain') : null,
             healthChip(route),
             route.maintenance ? null : h('span', { class: 'data', text: route.options.upstreams ? t('ui.upstreams.count', { n: route.options.upstreams.length }) : `127.0.0.1:${route.port}` }),
             route.options.canary ? chip(t('ui.upstreams.canaryTag', { p: route.options.canary.percent }), 'warn') : null,
@@ -486,7 +492,7 @@
         const ups = route.maintenance ? null : h('button', { class: 'icon-btn icon-btn--lg', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.upstreams.editLabel', { domain: route.domain }) } }, [icon('integrations')]);
         if (ups) ups.addEventListener('click', () => upstreamDialog(route, onChanged));
         const head = h('div', { class: 'row__head' }, [
-            h('span', { class: 'tile' }, [icon('routes', 'icon icon--20')]),
+            h('span', { class: 'tile' }, [icon(opts.parent ? 'subdomain' : 'routes', 'icon icon--20')]),
             h('div', { class: 'row__main' }, [name, facts]),
             h('div', { class: 'row__actions' }, [ups, edit, del]),
         ]);
@@ -526,11 +532,11 @@
                 );
             }
         });
-        edit.addEventListener('click', () => routeDialog(route, onChanged));
+        edit.addEventListener('click', () => (opts.base ? domainDialog(route, onChanged) : routeDialog(route, onChanged, opts.parent)));
         del.addEventListener('click', async () => {
             const ok = await confirmDialog({
                 title: t('ui.routes.deleteTitle', { domain: route.domain }),
-                body: t('ui.routes.deleteBody', { domain: route.domain }),
+                body: opts.subCount ? `${t('ui.routes.deleteBody', { domain: route.domain })} ${t('ui.domains.deleteWithSubs', { domain: route.domain, n: opts.subCount })}` : t('ui.routes.deleteBody', { domain: route.domain }),
                 confirm: t('ui.routes.deleteConfirm'),
             });
             if (!ok) return;
@@ -912,29 +918,70 @@
         for (const [k, v] of facts) dl.append(h('dt', { text: k }), h('dd', { class: 'data', text: v }));
         return h('div', { class: 'card' }, [h('div', { class: 'card__title', text: title }), dl]);
     }
-    function routeDialog(route, onChanged) {
+    // Maintenance switch shared by the route dialogs.
+    function maintenanceToggle(checked) {
+        const box = h('input', { attrs: { type: 'checkbox', checked: Boolean(checked) } });
+        const node = h('label', { class: 'toggle' }, [h('span', { class: 'toggle__text' }, [h('strong', { text: t('ui.routes.maintenanceToggle') }), h('small', { text: t('ui.routes.maintenanceHint') })]), box, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })]);
+        return { box, node };
+    }
+    function routeForm(titleText, fields, extra, onSave) {
         const titleId = 'route-dlg';
-        const domain = input({ value: route ? route.domain : '', required: true, autocomplete: 'off', spellcheck: 'false', disabled: Boolean(route), placeholder: 'ornek.com' });
-        const port = input({ value: route && !route.maintenance ? route.port : '', inputmode: 'numeric', placeholder: '3000' });
-        const maint = h('input', { attrs: { type: 'checkbox', checked: Boolean(route && route.maintenance) } });
-        const form = h('form', { attrs: { novalidate: true } }, [
-            h('div', { class: 'form-grid' }, [field('ui.routes.domain', domain), field('ui.routes.port', port, 'ui.routes.portHint')]),
-            h('label', { class: 'toggle' }, [h('span', { class: 'toggle__text' }, [h('strong', { text: t('ui.routes.maintenanceToggle') }), h('small', { text: t('ui.routes.maintenanceHint') })]), maint, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })]),
-        ]);
+        const form = h('form', { attrs: { novalidate: true } }, [h('div', { class: 'form-grid' }, fields), ...extra]);
         const cancel = h('button', { class: 'btn btn--secondary', text: t('ui.common.cancel'), attrs: { type: 'button' } });
         const save = h('button', { class: 'btn btn--primary', text: t('ui.common.save'), attrs: { type: 'submit' } });
         form.append(h('div', { class: 'dialog__actions' }, [cancel, save]));
-        const dialog = h('div', { class: 'dialog', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [
-            h('h2', { text: route ? t('ui.routes.editTitle', { domain: route.domain }) : t('ui.routes.addTitle'), attrs: { id: titleId } }),
-            form,
-        ]);
+        const dialog = h('div', { class: 'dialog', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [h('h2', { text: titleText, attrs: { id: titleId } }), form]);
         const close = openLayer(dialog);
         cancel.addEventListener('click', close);
         onSubmit(form, async () => {
-            const body = { domain: route ? route.domain : domain.value.trim(), port: maint.checked ? 'maintenance' : port.value.trim() };
-            const data = await api('POST', '/api/vhosts/add', body);
-            toast(t('ui.routes.saved', { domain: body.domain }));
+            await onSave();
             close();
+        });
+    }
+    // A route under a domain (parent) or a stand-alone one. For a new
+    // subdomain only the prefix is typed; the parent is fixed.
+    function routeDialog(route, onChanged, parent) {
+        const domain = input({ value: route ? (parent ? route.domain.slice(0, -parent.length - 1) : route.domain) : '', required: true, autocomplete: 'off', spellcheck: 'false', disabled: Boolean(route), placeholder: parent ? 'api' : 'ornek.com' });
+        const port = input({ value: route && !route.maintenance ? route.port : '', inputmode: 'numeric', placeholder: '3000' });
+        const maint = maintenanceToggle(route && route.maintenance);
+        const nameField = parent
+            ? h('label', { class: 'field' }, [h('span', { text: t('ui.domains.sub') }), h('span', { class: 'input-affix' }, [domain, h('span', { class: 'input-affix__text data', text: `.${parent}` })]), h('small', { text: t('ui.domains.subHint') })])
+            : field('ui.routes.domain', domain);
+        const title = route ? t('ui.routes.editTitle', { domain: route.domain }) : parent ? t('ui.domains.addSubTitle', { domain: parent }) : t('ui.routes.addTitle');
+        routeForm(title, [nameField, field('ui.routes.port', port, 'ui.routes.portHint')], [maint.node], async () => {
+            let host = route ? route.domain : domain.value.trim().toLowerCase();
+            if (!route && parent) {
+                if (!/^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(host)) throw new Error(t('ui.domains.subInvalid'));
+                host = `${host}.${parent}`;
+            }
+            const data = await api('POST', '/api/vhosts/add', { domain: host, port: maint.box.checked ? 'maintenance' : port.value.trim() });
+            toast(t('ui.routes.saved', { domain: host }));
+            onChanged(data.vhosts);
+        });
+    }
+    // A domain and its base route, with the catch-all switch (v3.3).
+    function domainDialog(route, onChanged) {
+        const domain = input({ value: route ? route.domain : '', required: true, autocomplete: 'off', spellcheck: 'false', disabled: Boolean(route), placeholder: 'ornek.com' });
+        const port = input({ value: route && !route.maintenance ? route.port : '', inputmode: 'numeric', placeholder: '3000' });
+        const maint = maintenanceToggle(route && route.maintenance);
+        const catchAll = h('input', { attrs: { type: 'checkbox', checked: Boolean(route && route.options.catchAll) } });
+        const catchHint = h('small');
+        const catchNode = h('label', { class: 'toggle' }, [h('span', { class: 'toggle__text' }, [h('strong', { text: t('ui.domains.catchAll') }), catchHint]), catchAll, h('span', { class: 'toggle__track', attrs: { 'aria-hidden': 'true' } })]);
+        const sync = () => {
+            catchHint.textContent = t('ui.domains.catchAllHint', { domain: domain.value.trim() || 'ornek.com' });
+            // A maintenance route has no target for subdomains to share.
+            catchAll.disabled = maint.box.checked;
+            if (maint.box.checked) catchAll.checked = false;
+        };
+        domain.addEventListener('input', sync);
+        maint.box.addEventListener('change', sync);
+        sync();
+        routeForm(route ? t('ui.routes.editTitle', { domain: route.domain }) : t('ui.domains.addTitle'), [field('ui.routes.domain', domain, 'ui.domains.domainHint'), field('ui.domains.baseRoute', port, 'ui.routes.portHint')], [maint.node, catchNode], async () => {
+            const host = route ? route.domain : domain.value.trim().toLowerCase();
+            let data = await api('POST', '/api/vhosts/add', { domain: host, port: maint.box.checked ? 'maintenance' : port.value.trim() });
+            const was = Boolean(route && route.options.catchAll);
+            if (!maint.box.checked && catchAll.checked !== was) data = await api('POST', '/api/v1/routes/upstreams', { domain: host, catchAll: catchAll.checked ? true : null });
+            toast(t('ui.routes.saved', { domain: host }));
             onChanged(data.vhosts);
         });
     }
@@ -1271,30 +1318,60 @@
     }
 
     // ------------------------------------------------------------ routes
+    // Groups routes into domains: a host is a domain unless a shorter host
+    // in the list is its parent; then it is listed under that domain.
+    function groupDomains(vh) {
+        const hosts = Object.keys(vh).sort((a, b) => a.split('.').length - b.split('.').length || a.localeCompare(b));
+        const groups = new Map();
+        for (const host of hosts) {
+            const parent = [...groups.keys()].find((d) => host.endsWith(`.${d}`));
+            if (parent) groups.get(parent).subs.push(routeInfo(host, vh[host]));
+            else groups.set(host, { base: routeInfo(host, vh[host]), subs: [] });
+        }
+        return [...groups.values()].sort((a, b) => a.base.domain.localeCompare(b.base.domain)).map((g) => ({ ...g, subs: g.subs.sort((a, b) => a.domain.localeCompare(b.domain)) }));
+    }
+    function domainGroup(g, onChanged) {
+        const d = g.base.domain;
+        const catchAll = Boolean(g.base.options.catchAll);
+        const addSub = h('button', { class: 'btn btn--secondary btn--compact', data: { role: 'platform' }, attrs: { type: 'button', 'aria-label': t('ui.domains.addSubLabel', { domain: d }) } }, [icon('plus'), t('ui.domains.addSub')]);
+        addSub.addEventListener('click', () => routeDialog(null, onChanged, d));
+        const head = h('header', { class: 'domain__head' }, [
+            h('span', { class: 'domain__mark', attrs: { 'aria-hidden': 'true' } }, [icon('globe', 'icon icon--20')]),
+            h('div', { class: 'domain__title' }, [
+                h('h3', { class: 'data', text: d }),
+                h('div', { class: 'chips' }, [
+                    chip(t('ui.domains.subCount', { n: g.subs.length }), 'plain'),
+                    catchAll ? chip(t('ui.domains.catchAllOn', { domain: d }), 'ok') : chip(t('ui.domains.catchAllOff'), 'idle'),
+                ]),
+            ]),
+            h('div', { class: 'domain__actions' }, [addSub]),
+        ]);
+        const rows = h('div', { class: 'rows domain__rows' }, [routeRow(g.base, onChanged, { base: true, subCount: g.subs.length }), ...g.subs.map((r) => routeRow(r, onChanged, { parent: d }))]);
+        return h('section', { class: 'domain', attrs: { 'aria-label': d } }, [head, rows]);
+    }
     function renderRoutes(root) {
         const search = h('input', { attrs: { type: 'search', placeholder: t('ui.routes.search'), 'aria-label': t('ui.routes.search') } });
-        const add = h('button', { class: 'btn btn--primary', data: { role: 'platform' }, attrs: { type: 'button' } }, [icon('plus'), t('ui.routes.add')]);
+        const add = h('button', { class: 'btn btn--primary', data: { role: 'platform' }, attrs: { type: 'button' } }, [icon('plus'), t('ui.domains.add')]);
         root.append(pageHead(t('ui.titles.routes'), t('ui.routes.subtitle'), [h('label', { class: 'search' }, [icon('search'), search]), add]));
-        const rows = h('div', { class: 'rows' });
+        const list = h('div', { class: 'domains' });
         const head = h('div');
-        root.append(head, rows);
+        root.append(head, list);
         function draw() {
             const vh = state.summary.vhosts || {};
             const q = search.value.trim().toLowerCase();
-            const list = Object.entries(vh)
-                .map(([d, v]) => routeInfo(d, v))
-                .filter((r) => !q || r.domain.includes(q));
-            clear(head).append(sectionHead(t('ui.titles.routes'), t('ui.overview.routeCount', { n: Object.keys(vh).length })));
-            clear(rows);
-            if (!Object.keys(vh).length) rows.append(emptyState(t('ui.routes.empty')));
-            else if (!list.length) rows.append(emptyState(t('ui.common.noMatch', { q: search.value.trim() })));
-            for (const r of list) rows.append(routeRow(r, onChanged));
+            const all = groupDomains(vh);
+            const groups = all.filter((g) => !q || g.base.domain.includes(q) || g.subs.some((r) => r.domain.includes(q)));
+            clear(head).append(sectionHead(t('ui.domains.title'), t('ui.domains.count', { n: all.length, routes: Object.keys(vh).length })));
+            clear(list);
+            if (!Object.keys(vh).length) list.append(emptyState(t('ui.domains.empty')));
+            else if (!groups.length) list.append(emptyState(t('ui.common.noMatch', { q: search.value.trim() })));
+            for (const g of groups) list.append(domainGroup(g, onChanged));
         }
         function onChanged(v) {
             state.summary.vhosts = v;
             draw();
         }
-        add.addEventListener('click', () => routeDialog(null, onChanged));
+        add.addEventListener('click', () => domainDialog(null, onChanged));
         search.addEventListener('input', draw);
         const initial = sessionStorageGet('routeSearch');
         if (initial) search.value = initial;
@@ -3438,16 +3515,40 @@
         if (!bottom) a.setAttribute('title', t(`ui.titles.${p.id}`));
         return a;
     }
+    // Phones: the bottom bar holds the first pages and a "more" button that
+    // opens every page in a sheet, instead of a bar that scrolls sideways.
+    const BOTTOM_SLOTS = 4;
+    function openMoreSheet() {
+        const titleId = 'more-dlg';
+        const grid = h('nav', { class: 'sheet-nav', attrs: { 'aria-labelledby': titleId } });
+        const dialog = h('div', { class: 'drawer', attrs: { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId } }, [h('div', { class: 'drawer__head' }, [h('h2', { text: t('ui.nav.moreTitle'), attrs: { id: titleId } })]), grid]);
+        const close = openLayer(dialog, { drawer: true });
+        for (const p of visiblePages()) {
+            if (p.sep) continue;
+            const a = navButton(p, true);
+            if (p.id === state.page) a.setAttribute('aria-current', 'page');
+            a.addEventListener('click', close);
+            grid.append(a);
+        }
+    }
     function buildNav() {
         const nav = clear($('nav'));
         const bottom = clear($('bottom-nav'));
-        for (const p of visiblePages()) {
+        const pages = visiblePages();
+        for (const p of pages) {
             if (p.sep) {
                 nav.append(h('div', { class: 'nav-sep', attrs: { role: 'separator' } }));
                 continue;
             }
             nav.append(navButton(p));
-            bottom.append(navButton(p, true));
+        }
+        const real = pages.filter((p) => !p.sep);
+        const slots = real.length > BOTTOM_SLOTS + 1 ? real.slice(0, BOTTOM_SLOTS) : real;
+        for (const p of slots) bottom.append(navButton(p, true));
+        if (slots.length < real.length) {
+            const more = h('button', { class: 'nav-item', attrs: { type: 'button', 'aria-haspopup': 'dialog' } }, [icon('menu'), h('span', { class: 'nav-item__label', text: t('ui.nav.more') })]);
+            more.addEventListener('click', openMoreSheet);
+            bottom.append(more);
         }
     }
     function markNav(id) {
@@ -3785,28 +3886,50 @@
         const domain = input({ spellcheck: 'false', placeholder: 'ornek.com', 'aria-label': t('ui.wizard.domain') });
         const port = input({ type: 'number', min: 1, max: 65535, placeholder: '3000', 'aria-label': t('ui.wizard.port') });
         const err = h('p', { class: 'login__error', attrs: { role: 'alert' } });
-        const step1 = h('div', {}, [h('p', { class: 'muted small', text: t('ui.wizard.codeHint', { file: info.codeFile || 'setup-token' }) }), field('ui.wizard.code', code), field('ui.wizard.password', pw, 'ui.wizard.passwordHint'), field('ui.wizard.passwordAgain', pw2)]);
-        const step2 = h('div', { attrs: { hidden: true } }, [field('ui.wizard.timezone', tz), h('p', { class: 'muted small', text: t('ui.wizard.routeHint') }), field('ui.wizard.domain', domain), field('ui.wizard.port', port)]);
+        const step1 = h('div', { class: 'wizard__step' }, [h('p', { class: 'muted small', text: t('ui.wizard.codeHint', { file: info.codeFile || 'setup-token' }) }), field('ui.wizard.code', code), field('ui.wizard.password', pw, 'ui.wizard.passwordHint'), field('ui.wizard.passwordAgain', pw2)]);
+        const step2 = h('div', { class: 'wizard__step', attrs: { hidden: true } }, [field('ui.wizard.timezone', tz), h('p', { class: 'muted small', text: t('ui.wizard.routeHint') }), h('div', { class: 'form-grid' }, [field('ui.wizard.domain', domain), field('ui.wizard.port', port)])]);
         const next = h('button', { class: 'btn btn--primary', text: t('ui.wizard.next'), attrs: { type: 'button' } });
         const back = h('button', { class: 'btn btn--secondary', text: t('ui.wizard.back'), attrs: { type: 'button', hidden: true } });
         const finish = h('button', { class: 'btn btn--primary', text: t('ui.wizard.finish'), attrs: { type: 'submit', hidden: true } });
-        const wizard = h('form', { attrs: { novalidate: true, id: 'setup-form' } }, [h('h2', { text: t('ui.wizard.title') }), step1, step2, err, h('div', { class: 'form-actions' }, [back, next, finish])]);
+        // Two steps; the stepper shows where the user is (aria-current on the step).
+        const s1 = h('li', { text: t('ui.wizard.step1') });
+        const s2 = h('li', { text: t('ui.wizard.step2') });
+        const stepLabel = h('span', { class: 'sr-only' });
+        const showStep = (n) => {
+            step1.hidden = n !== 1;
+            step2.hidden = n !== 2;
+            next.hidden = n !== 1;
+            back.hidden = n !== 2;
+            finish.hidden = n !== 2;
+            s1.dataset.state = n === 1 ? 'current' : 'done';
+            s2.dataset.state = n === 2 ? 'current' : 'todo';
+            for (const [li, i] of [[s1, 1], [s2, 2]]) {
+                if (i === n) li.setAttribute('aria-current', 'step');
+                else li.removeAttribute('aria-current');
+            }
+            stepLabel.textContent = t('ui.wizard.stepOf', { n });
+        };
+        const wizard = h('form', { class: 'wizard', attrs: { novalidate: true, id: 'setup-form' } }, [
+            h('h2', { text: t('ui.wizard.title') }),
+            h('p', { class: 'wizard__lead', text: t('ui.wizard.subtitle') }),
+            h('ol', { class: 'stepper', attrs: { 'aria-label': t('ui.wizard.title') } }, [s1, s2]),
+            stepLabel,
+            step1,
+            step2,
+            err,
+            h('div', { class: 'form-actions' }, [back, next, finish]),
+        ]);
+        showStep(1);
         next.addEventListener('click', () => {
             err.textContent = '';
             if (!code.value.trim()) return (err.textContent = t('ui.wizard.codeMissing'));
             if (pw.value !== pw2.value) return (err.textContent = t('ui.wizard.mismatch'));
-            step1.hidden = true;
-            step2.hidden = false;
-            next.hidden = true;
-            back.hidden = false;
-            finish.hidden = false;
+            showStep(2);
+            tz.focus();
         });
         back.addEventListener('click', () => {
-            step1.hidden = false;
-            step2.hidden = true;
-            next.hidden = false;
-            back.hidden = true;
-            finish.hidden = true;
+            showStep(1);
+            code.focus();
         });
         wizard.addEventListener('submit', async (e) => {
             e.preventDefault();
@@ -3819,6 +3942,7 @@
                 state.csrf = r.csrfToken;
                 state.session = await api('GET', '/api/session');
                 wizard.remove();
+                delete card.dataset.mode;
                 form.hidden = false;
                 await showApp();
             } catch (x) {
@@ -3828,6 +3952,7 @@
                 finish.disabled = false;
             }
         });
+        card.dataset.mode = 'setup';
         card.append(wizard);
         code.focus();
     }

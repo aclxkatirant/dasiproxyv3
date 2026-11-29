@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 // Dashboard smoke test in a real headless browser. Zero dependencies: it
-// talks to the DevTools protocol through Node's built-in WebSocket.
+// talks to Chromium through the DevTools protocol and to Firefox through
+// WebDriver BiDi, both over Node's built-in WebSocket.
 //
-//   node scripts/ui-smoke.mjs [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only]
+//   node scripts/ui-smoke.mjs [--browser chromium|firefox] [--shots DIR] [--widths 360,768] [--pages rules,certs] [--layout-only] [--volume]
+//
+// --volume seeds production-sized data on top: 40 domains with 3 subdomains
+// each (160 routes) and 120 rules, so long lists are checked as well.
 //
 // It starts a throwaway dasiiproxy on random ports with seeded data (routes,
 // rules, bans, tokens, a status page; several values are XSS probe strings),
@@ -18,8 +22,10 @@
 // It also walks the first-run wizard, opens the public status page, and
 // goes through multi-user mode, including an extra editor of the default
 // workspace (--pages multiuser runs only that part).
-// BROWSER=<path> picks the browser. Without a Chromium-based browser the
-// script prints a message and exits 0 (skipped).
+// --browser picks the engine (default chromium: Edge, Chrome or Chromium);
+// BROWSER=<path> picks the executable, and a path whose file name contains
+// "firefox" selects Firefox without the flag. Without the requested browser
+// the script prints a message and exits 0 (skipped).
 
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
@@ -38,32 +44,94 @@ const SHOTS = argOf('--shots');
 const WIDTHS = (argOf('--widths') || '360,768,1280,1440,1920,2560').split(',').map(Number);
 // --layout-only: skip pressing every button (faster layout iterations).
 const LAYOUT_ONLY = args.includes('--layout-only');
+const VOLUME = args.includes('--volume');
 const ONLY = argOf('--pages') ? argOf('--pages').split(',') : null;
 const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit'];
 const INTERACT_WIDTHS = new Set(LAYOUT_ONLY ? [] : [360, 1280]);
 const PROBE = '<img src=x onerror="window.__xss=1">\'"><script>window.__xss=1</script>';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function findBrowser() {
+// --browser chromium|firefox, else guessed from BROWSER's file name.
+function browserKind() {
+    const flag = argOf('--browser');
+    if (flag && !['chromium', 'firefox'].includes(flag)) throw new Error(`--browser must be chromium or firefox, not ${flag}`);
+    if (flag) return flag;
+    return /firefox/i.test(path.basename(process.env.BROWSER || '')) ? 'firefox' : 'chromium';
+}
+
+function findBrowser(kind) {
+    // BROWSER is used when it is the requested kind (a Chrome path is not
+    // taken for --browser firefox, nor the other way round).
     const env = process.env.BROWSER;
-    if (env && fs.existsSync(env)) return env;
+    if (env && fs.existsSync(env) && (kind === 'firefox') === /firefox/i.test(path.basename(env))) return env;
     const pf = [process.env['PROGRAMFILES(X86)'], process.env.PROGRAMFILES, process.env.LOCALAPPDATA].filter(Boolean);
-    const candidates = [
-        ...pf.flatMap((d) => [path.join(d, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.join(d, 'Google', 'Chrome', 'Application', 'chrome.exe')]),
-        '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-        '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-        '/usr/bin/google-chrome',
-        '/usr/bin/google-chrome-stable',
-        '/usr/bin/chromium',
-        '/usr/bin/chromium-browser',
-        '/usr/bin/microsoft-edge',
-        '/snap/bin/chromium',
-    ];
+    const candidates =
+        kind === 'firefox'
+            ? [
+                  ...pf.flatMap((d) => ['Mozilla Firefox', 'Firefox Developer Edition', 'Firefox Nightly'].map((n) => path.join(d, n, 'firefox.exe'))),
+                  '/Applications/Firefox.app/Contents/MacOS/firefox',
+                  '/Applications/Firefox Developer Edition.app/Contents/MacOS/firefox',
+                  '/Applications/Firefox Nightly.app/Contents/MacOS/firefox',
+                  '/usr/lib/firefox/firefox',
+                  '/usr/bin/firefox',
+                  '/usr/bin/firefox-esr',
+                  '/usr/local/bin/firefox',
+                  '/opt/firefox/firefox',
+                  '/snap/bin/firefox',
+              ]
+            : [
+                  ...pf.flatMap((d) => [path.join(d, 'Microsoft', 'Edge', 'Application', 'msedge.exe'), path.join(d, 'Google', 'Chrome', 'Application', 'chrome.exe')]),
+                  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+                  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+                  '/usr/bin/google-chrome',
+                  '/usr/bin/google-chrome-stable',
+                  '/usr/bin/chromium',
+                  '/usr/bin/chromium-browser',
+                  '/usr/bin/microsoft-edge',
+                  '/snap/bin/chromium',
+              ];
     return candidates.find((c) => fs.existsSync(c)) || null;
 }
 
+// --------------------------------------------------------------- driver
+// Both browser drivers return the same shape:
+//   browser: { kind, newPage({ isolated, extraHeaders }), close() }
+//   page:    { errors, headersApplied, evaluate(expr), callFunction(fn, args),
+//              key('Tab' | 'Escape'), setViewport(w, h), navigate(url), screenshot() }
+// errors collects console errors, uncaught exceptions and failed loads as
+// strings. CSP violations are recorded in the page by CSP_HOOK (both
+// browsers) and drained by openTab; Chromium also reports them as log entries.
+
+// Runs before any page script. Records CSP violations into window.__dasiiCsp.
+const CSP_HOOK = `() => {
+    document.addEventListener('securitypolicyviolation', (e) => {
+        (window.__dasiiCsp = window.__dasiiCsp || []).push(e.effectiveDirective + ' blocked ' + (e.blockedURI || 'inline') + (e.sourceFile ? ' (' + e.sourceFile + ':' + e.lineNumber + ')' : '') + (e.disposition === 'report' ? ' [report-only]' : ''));
+    }, true);
+}`;
+const CSP_DRAIN = `(() => { const v = window.__dasiiCsp || []; window.__dasiiCsp = []; return v; })()`;
+
+async function removeProfile(profile) {
+    for (let i = 0; i < 20; i++) {
+        try {
+            fs.rmSync(profile, { recursive: true, force: true });
+            break;
+        } catch {
+            await sleep(150); // the browser releases its profile slowly on Windows
+        }
+    }
+}
+
+async function connect(url, what) {
+    const ws = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+        ws.addEventListener('open', resolve, { once: true });
+        ws.addEventListener('error', () => reject(new Error(`${what} connection failed`)), { once: true });
+    });
+    return ws;
+}
+
 // ------------------------------------------------------------------ CDP
-async function launch(exe) {
+async function launchChromium(exe) {
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'dasii-ui-smoke-'));
     const child = spawn(exe, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--disable-extensions', '--host-resolver-rules=MAP *.test 127.0.0.1', 'about:blank'], { stdio: 'ignore' });
     const portFile = path.join(profile, 'DevToolsActivePort');
@@ -81,11 +149,7 @@ async function launch(exe) {
         child.kill();
         throw new Error('browser did not open a DevTools port');
     }
-    const ws = new WebSocket(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`);
-    await new Promise((resolve, reject) => {
-        ws.addEventListener('open', resolve, { once: true });
-        ws.addEventListener('error', () => reject(new Error('DevTools connection failed')), { once: true });
-    });
+    const ws = await connect(`ws://127.0.0.1:${lines[0].trim()}${lines[1].trim()}`, 'DevTools');
     let nextId = 1;
     const pending = new Map();
     const listeners = new Set();
@@ -98,69 +162,331 @@ async function launch(exe) {
             else resolve(msg.result);
         } else if (msg.method) for (const fn of listeners) fn(msg);
     });
-    const send = (method, params = {}, sessionId) =>
+    const browserSend = (method, params = {}, sessionId) =>
         new Promise((resolve, reject) => {
             const id = nextId++;
             pending.set(id, { resolve, reject });
             ws.send(JSON.stringify(sessionId ? { id, method, params, sessionId } : { id, method, params }));
         });
+
+    // isolated: a tab with its own cookies (another signed-in user).
+    async function newPage({ isolated = false, extraHeaders = null } = {}) {
+        const context = isolated ? (await browserSend('Target.createBrowserContext')).browserContextId : undefined;
+        const { targetId } = await browserSend('Target.createTarget', { url: 'about:blank', ...(context ? { browserContextId: context } : {}) });
+        const { sessionId } = await browserSend('Target.attachToTarget', { targetId, flatten: true });
+        const send = (method, params) => browserSend(method, params, sessionId);
+        const errors = [];
+        listeners.add((msg) => {
+            if (msg.sessionId !== sessionId) return;
+            const p = msg.params;
+            // A 4xx from the admin API is an answer (the walk presses buttons with
+            // empty forms), not a defect; everything else logged as an error is.
+            if (msg.method === 'Runtime.exceptionThrown') errors.push(`exception: ${(p.exceptionDetails.exception && p.exceptionDetails.exception.description) || p.exceptionDetails.text}`);
+            else if (msg.method === 'Runtime.consoleAPICalled' && p.type === 'error') errors.push(`console.error: ${p.args.map((a) => a.value || a.description || '').join(' ')}`);
+            else if (msg.method === 'Log.entryAdded' && p.entry.level === 'error' && !(p.entry.source === 'network' && /status of 4\d\d/.test(p.entry.text) && (p.entry.url || '').includes('/api/'))) errors.push(`${p.entry.source}: ${p.entry.text}${p.entry.url ? ` (${p.entry.url})` : ''}`);
+        });
+        await send('Page.enable');
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${CSP_HOOK})()` });
+        await send('Runtime.enable');
+        await send('Log.enable');
+        if (extraHeaders) {
+            await send('Network.enable');
+            await send('Network.setExtraHTTPHeaders', { headers: extraHeaders });
+        }
+        const KEYS = { Tab: ['Tab', 9], Escape: ['Escape', 27] };
+        return {
+            errors,
+            headersApplied: true,
+            async evaluate(expression) {
+                const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+                if (r.exceptionDetails) throw new Error(`evaluate failed: ${(r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text}`);
+                return r.result.value;
+            },
+            // Arguments travel as protocol values, never as part of evaluated code.
+            async callFunction(functionDeclaration, args) {
+                const { result } = await send('Runtime.evaluate', { expression: 'document' });
+                const r = await send('Runtime.callFunctionOn', { objectId: result.objectId, functionDeclaration, arguments: args.map((value) => ({ value })), returnByValue: true, awaitPromise: true });
+                if (r.exceptionDetails) throw new Error(`callFunction failed: ${(r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text}`);
+                return r.result.value;
+            },
+            async key(name) {
+                const [code, keyCode] = KEYS[name];
+                const base = { key: name, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
+                await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
+                await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+            },
+            setViewport: (width, height) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }),
+            navigate: (url) => send('Page.navigate', { url }),
+            screenshot: async () => (await send('Page.captureScreenshot', { format: 'png' })).data,
+        };
+    }
+
     async function close() {
         try {
-            await send('Browser.close');
+            await browserSend('Browser.close');
         } catch {
             // already gone
         }
         ws.close();
         child.kill();
-        for (let i = 0; i < 20; i++) {
-            try {
-                fs.rmSync(profile, { recursive: true, force: true });
-                break;
-            } catch {
-                await sleep(150); // the browser releases its profile slowly on Windows
-            }
-        }
+        await removeProfile(profile);
     }
-    return { send, listeners, close };
+    return { kind: 'chromium', newPage, close };
 }
 
+// ------------------------------------------------------- WebDriver BiDi
+// Firefox: https://w3c.github.io/webdriver-bidi/. Commands are
+// { id, method, params }; replies { type: 'success', id, result } or
+// { type: 'error', id, error, message }; events { type: 'event', method, params }.
+
+// Profile preferences: *.test resolves to 127.0.0.1 (the counterpart of
+// Chromium's --host-resolver-rules), plain http is not upgraded, and Tab
+// moves through every focusable element on every OS.
+const FIREFOX_PREFS = {
+    'remote.active-protocols': 1, // WebDriver BiDi only
+    'network.dns.forceResolve': '127.0.0.1',
+    'network.dns.localDomains': 'status.test,shop.test,api.test,default.test,ws.test',
+    'network.dns.disablePrefetch': true,
+    'network.trr.mode': 5,
+    'network.proxy.type': 0,
+    'dom.security.https_first': false,
+    'dom.security.https_first_schemeless': false,
+    'dom.security.https_only_mode': false,
+    'accessibility.tabfocus': 7,
+    'browser.shell.checkDefaultBrowser': false,
+    'browser.startup.page': 0,
+    'browser.startup.homepage_override.mstone': 'ignore',
+    'browser.aboutwelcome.enabled': false,
+    'browser.tabs.warnOnClose': false,
+    'datareporting.policy.dataSubmissionEnabled': false,
+    'toolkit.telemetry.reportingpolicy.firstRun': false,
+    'app.update.disabledForTesting': true,
+    'app.update.auto': false,
+};
+const BIDI_KEYS = { Tab: '', Escape: '' };
+
+// script.RemoteValue to a plain value (what CDP's returnByValue gives).
+function fromRemote(v) {
+    if (!v) return undefined;
+    switch (v.type) {
+        case 'undefined':
+            return undefined;
+        case 'null':
+            return null;
+        case 'string':
+        case 'boolean':
+        case 'date':
+            return v.value;
+        case 'number':
+            return typeof v.value === 'number' ? v.value : { NaN, '-0': -0, Infinity, '-Infinity': -Infinity }[v.value];
+        case 'bigint':
+            return BigInt(v.value);
+        case 'array':
+        case 'set':
+            return (v.value || []).map(fromRemote);
+        case 'object':
+        case 'map':
+            return Object.fromEntries((v.value || []).map(([k, val]) => [typeof k === 'string' ? k : fromRemote(k), fromRemote(val)]));
+        default:
+            return {}; // nodes, functions, windows: like returnByValue
+    }
+}
+// A plain value to a script.LocalValue.
+function toLocal(v) {
+    if (v === undefined) return { type: 'undefined' };
+    if (v === null) return { type: 'null' };
+    if (typeof v === 'string') return { type: 'string', value: v };
+    if (typeof v === 'boolean') return { type: 'boolean', value: v };
+    if (typeof v === 'number') return { type: 'number', value: Object.is(v, -0) ? '-0' : Number.isFinite(v) ? v : String(v) };
+    if (Array.isArray(v)) return { type: 'array', value: v.map(toLocal) };
+    return { type: 'object', value: Object.entries(v).map(([k, val]) => [k, toLocal(val)]) };
+}
+
+async function launchFirefox(exe) {
+    // A snap-packaged Firefox can only read profiles under the home directory.
+    const tmpRoot = exe.includes('/snap/') ? os.homedir() : os.tmpdir();
+    const profile = fs.mkdtempSync(path.join(tmpRoot, 'dasii-ui-smoke-'));
+    fs.writeFileSync(path.join(profile, 'user.js'), Object.entries(FIREFOX_PREFS).map(([k, v]) => `user_pref(${JSON.stringify(k)}, ${JSON.stringify(v)});\n`).join(''));
+    const child = spawn(exe, ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port=0', ...(process.platform === 'darwin' ? ['--foreground'] : []), 'about:blank'], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        env: { ...process.env, MOZ_CRASHREPORTER_DISABLE: '1' },
+    });
+    const endpoint = await new Promise((resolve, reject) => {
+        let seen = '';
+        let settled = false;
+        const timer = setTimeout(() => done(new Error('Firefox did not open a WebDriver BiDi port')), 30000);
+        function done(err, url) {
+            settled = true;
+            clearTimeout(timer);
+            child.off('exit', onExit);
+            if (err) reject(err);
+            else resolve(url);
+        }
+        function onExit(code) {
+            done(new Error(`Firefox exited (${code}) before WebDriver BiDi was ready: ${seen.slice(-300)}`));
+        }
+        child.on('exit', onExit);
+        // Keep reading stderr for the whole run, or a full pipe stalls Firefox.
+        child.stderr.on('data', (chunk) => {
+            if (settled) return;
+            seen += chunk;
+            const m = /WebDriver BiDi listening on (ws:\/\/\S+)/.exec(seen);
+            if (m) done(null, m[1]);
+        });
+    }).catch(async (e) => {
+        child.kill();
+        await removeProfile(profile);
+        throw e;
+    });
+    const ws = await connect(`${endpoint.replace(/\/$/, '')}/session`, 'WebDriver BiDi');
+    let nextId = 1;
+    const pending = new Map();
+    const listeners = new Set();
+    ws.addEventListener('message', (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'event') {
+            for (const fn of listeners) fn(msg);
+        } else if (msg.id != null && pending.has(msg.id)) {
+            const { resolve, reject, method } = pending.get(msg.id);
+            pending.delete(msg.id);
+            if (msg.type === 'error') reject(Object.assign(new Error(`${method}: ${msg.error}: ${msg.message}`), { code: msg.error }));
+            else resolve(msg.result);
+        }
+    });
+    const send = (method, params = {}) =>
+        new Promise((resolve, reject) => {
+            const id = nextId++;
+            pending.set(id, { resolve, reject, method });
+            ws.send(JSON.stringify({ id, method, params }));
+        });
+
+    await send('session.new', { capabilities: { alwaysMatch: { acceptInsecureCerts: true } } });
+    await send('session.subscribe', { events: ['log.entryAdded', 'network.responseCompleted', 'network.fetchError'] });
+    await send('script.addPreloadScript', { functionDeclaration: CSP_HOOK });
+
+    // Background tabs get throttled timers and no keyboard focus: the page
+    // being driven is made the active tab first.
+    let active = null;
+    const activate = async (context) => {
+        if (active === context) return;
+        active = context;
+        await send('browsingContext.activate', { context }).catch(() => {});
+    };
+    let interceptSubscribed = false;
+
+    async function newPage({ isolated = false, extraHeaders = null } = {}) {
+        const userContext = isolated ? (await send('browser.createUserContext', {})).userContext : undefined;
+        const { context } = await send('browsingContext.create', { type: 'tab', ...(userContext ? { userContext } : {}) });
+        const errors = [];
+        listeners.add((msg) => {
+            const p = msg.params;
+            if (msg.method === 'log.entryAdded') {
+                if (!p.source || p.source.context !== context || p.level !== 'error') return;
+                if (p.type === 'javascript') errors.push(`exception: ${p.text}`);
+                else if (p.type === 'console') errors.push(`console.error: ${p.text}`);
+                else errors.push(`${p.type}: ${p.text}`);
+            } else if (msg.method === 'network.responseCompleted') {
+                // Same rule as the Chromium log: a 4xx from the admin API is an answer.
+                if (p.context !== context) return;
+                const status = p.response.status;
+                const url = p.request.url;
+                if (status >= 400 && !(status < 500 && url.includes('/api/')) && !/\/favicon\.ico(\?|$)/.test(url)) errors.push(`network: status ${status} (${url})`);
+            } else if (msg.method === 'network.fetchError') {
+                if (p.context !== context || /ABORT/i.test(p.errorText)) return; // navigation cancels in-flight requests
+                errors.push(`network: ${p.errorText} (${p.request.url})`);
+            }
+        });
+        let headersApplied = true;
+        if (extraHeaders) {
+            const headers = Object.entries(extraHeaders).map(([name, value]) => ({ name, value: { type: 'string', value } }));
+            try {
+                await send('network.setExtraHeaders', { headers, contexts: [context] });
+            } catch (e) {
+                // Older Firefox: add the headers to each request through an intercept.
+                process.stdout.write(`ui-smoke: network.setExtraHeaders unavailable (${e.code || e.message}); adding headers through a network intercept\n`);
+                try {
+                    if (!interceptSubscribed) await send('session.subscribe', { events: ['network.beforeRequestSent'] });
+                    interceptSubscribed = true;
+                    const names = new Set(headers.map((h) => h.name.toLowerCase()));
+                    listeners.add((msg) => {
+                        if (msg.method !== 'network.beforeRequestSent' || msg.params.context !== context || !msg.params.isBlocked) return;
+                        const merged = [...msg.params.request.headers.filter((h) => !names.has(h.name.toLowerCase())), ...headers];
+                        send('network.continueRequest', { request: msg.params.request.request, headers: merged }).catch(() => {});
+                    });
+                    await send('network.addIntercept', { phases: ['beforeRequestSent'], contexts: [context] });
+                } catch (e2) {
+                    process.stdout.write(`ui-smoke: cannot add request headers in this Firefox (${e2.code || e2.message})\n`);
+                    headersApplied = false;
+                }
+            }
+        }
+        const unwrap = (r, what) => {
+            if (r.type === 'exception') throw new Error(`${what} failed: ${(r.exceptionDetails && r.exceptionDetails.text) || 'exception'}`);
+            return fromRemote(r.result);
+        };
+        return {
+            errors,
+            headersApplied,
+            async evaluate(expression) {
+                await activate(context);
+                return unwrap(await send('script.evaluate', { expression, target: { context }, awaitPromise: true, resultOwnership: 'none' }), 'evaluate');
+            },
+            async callFunction(functionDeclaration, args) {
+                await activate(context);
+                return unwrap(await send('script.callFunction', { functionDeclaration, target: { context }, arguments: args.map(toLocal), awaitPromise: true, resultOwnership: 'none' }), 'callFunction');
+            },
+            async key(name) {
+                await activate(context);
+                const value = BIDI_KEYS[name];
+                await send('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value }, { type: 'keyUp', value }] }] });
+            },
+            async setViewport(width, height) {
+                await activate(context);
+                await send('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: 1 });
+            },
+            async navigate(url) {
+                await activate(context);
+                await send('browsingContext.navigate', { context, url, wait: 'interactive' });
+            },
+            async screenshot() {
+                await activate(context);
+                return (await send('browsingContext.captureScreenshot', { context, origin: 'viewport' })).data;
+            },
+        };
+    }
+
+    async function close() {
+        try {
+            await send('browser.close', {});
+        } catch {
+            // already gone
+        }
+        ws.close();
+        const exited = child.exitCode !== null ? Promise.resolve() : new Promise((r) => child.once('exit', r));
+        await Promise.race([exited, sleep(5000)]);
+        child.kill();
+        await removeProfile(profile);
+    }
+    return { kind: 'firefox', newPage, close };
+}
+
+// ------------------------------------------------------------------ tab
+// The helpers the scenario uses, on top of either driver.
 // isolated: a tab with its own cookies (another signed-in user).
 async function openTab(browser, extraHeaders, { isolated = false } = {}) {
-    const context = isolated ? (await browser.send('Target.createBrowserContext')).browserContextId : undefined;
-    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', ...(context ? { browserContextId: context } : {}) });
-    const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
-    const send = (method, params) => browser.send(method, params, sessionId);
-    const errors = [];
-    browser.listeners.add((msg) => {
-        if (msg.sessionId !== sessionId) return;
-        const p = msg.params;
-        // A 4xx from the admin API is an answer (the walk presses buttons with
-        // empty forms), not a defect; everything else logged as an error is.
-        if (msg.method === 'Runtime.exceptionThrown') errors.push(`exception: ${(p.exceptionDetails.exception && p.exceptionDetails.exception.description) || p.exceptionDetails.text}`);
-        else if (msg.method === 'Runtime.consoleAPICalled' && p.type === 'error') errors.push(`console.error: ${p.args.map((a) => a.value || a.description || '').join(' ')}`);
-        else if (msg.method === 'Log.entryAdded' && p.entry.level === 'error' && !(p.entry.source === 'network' && /status of 4\d\d/.test(p.entry.text) && (p.entry.url || '').includes('/api/'))) errors.push(`${p.entry.source}: ${p.entry.text}${p.entry.url ? ` (${p.entry.url})` : ''}`);
-    });
-    await send('Page.enable');
-    await send('Runtime.enable');
-    await send('Log.enable');
-    if (extraHeaders) {
-        await send('Network.enable');
-        await send('Network.setExtraHTTPHeaders', { headers: extraHeaders });
-    }
-    async function evaluate(expression) {
-        const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-        if (r.exceptionDetails) throw new Error(`evaluate failed: ${(r.exceptionDetails.exception && r.exceptionDetails.exception.description) || r.exceptionDetails.text}`);
-        return r.result.value;
+    const page = await browser.newPage({ isolated, extraHeaders });
+    const errors = page.errors;
+    const evaluate = (expression) => page.evaluate(expression);
+    // Moves CSP violations recorded in the page into errors. Called before
+    // every check and before leaving a document.
+    async function drainCsp() {
+        const found = await evaluate(CSP_DRAIN).catch(() => []);
+        for (const v of found || []) errors.push(`csp: ${v}`);
     }
     // Sets the value of the element matched by a fixed selector. The value
     // travels as a protocol argument, never as part of evaluated code.
     async function setValue(selector, index, value) {
-        const { result } = await send('Runtime.evaluate', { expression: 'document' });
-        await send('Runtime.callFunctionOn', {
-            objectId: result.objectId,
-            functionDeclaration: 'function (selector, index, value) { this.querySelectorAll(selector)[index].value = value; }',
-            arguments: [{ value: selector }, { value: index }, { value }],
-        });
+        await page.callFunction('function (selector, index, value) { document.querySelectorAll(selector)[index].value = value; }', [selector, index, value]);
     }
     async function waitFor(expression, what, ms = 8000) {
         const end = Date.now() + ms;
@@ -172,26 +498,24 @@ async function openTab(browser, extraHeaders, { isolated = false } = {}) {
         const where = await evaluate(`(() => { const sk = document.querySelector('#page .skeleton'); const err = document.querySelector('#page .state-error, #login-error'); return location.hash + ' | skeleton in: ' + (sk ? (sk.parentElement.className || sk.parentElement.id || sk.parentElement.tagName) : 'none') + ' | message: ' + (err ? err.textContent.slice(0, 120) : 'none') + ' | login: ' + !document.getElementById('login-view').hidden; })()`).catch(() => 'unknown');
         throw new Error(`timed out waiting for ${what} (${where}; last errors: ${errors.slice(-3).join(' ; ') || 'none'})`);
     }
-    const key = async (name, code, keyCode) => {
-        const base = { key: name, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-        await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base });
-        await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
-    };
     return {
-        send,
         evaluate,
         setValue,
         waitFor,
+        drainCsp,
         errors,
-        tab: () => key('Tab', 'Tab', 9),
-        escape: () => key('Escape', 'Escape', 27),
-        size: (width) => send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false }),
-        goto: (url) => send('Page.navigate', { url }),
+        headersApplied: page.headersApplied,
+        tab: () => page.key('Tab'),
+        escape: () => page.key('Escape'),
+        size: (width) => page.setViewport(width, 900),
+        async goto(url) {
+            await drainCsp();
+            await page.navigate(url);
+        },
         async shot(name) {
             if (!SHOTS) return;
             fs.mkdirSync(SHOTS, { recursive: true });
-            const { data } = await send('Page.captureScreenshot', { format: 'png' });
-            fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(data, 'base64'));
+            fs.writeFileSync(path.join(SHOTS, `${name}.png`), Buffer.from(await page.screenshot(), 'base64'));
         },
     };
 }
@@ -336,10 +660,29 @@ async function seed(ctx, upstreamPort) {
         await request(ctx.ports.proxy, { path: p, headers: cfHeaders('shop.test', { 'user-agent': `Mozilla/5.0 ${PROBE}` }) });
     }
     await request(ctx.ports.proxy, { path: '/', headers: cfHeaders('api.test') });
+    if (VOLUME) {
+        for (let i = 0; i < 120; i++) {
+            await must('POST', '/api/v1/rules', { id: `volume-${i}`, name: `Volume rule ${i} ${'x'.repeat(i % 40)}`, mode: i % 3 ? 'enforce' : 'monitor', when: { all: [{ field: 'path', op: 'startsWith', value: `/volume/${i}` }] }, action: { type: 'block', status: 403 } });
+        }
+    }
     void upstreamPort;
 }
 
+// --volume: 40 domains, each with three subdomains (one in maintenance).
+function volumeRoutes(port) {
+    const out = {};
+    for (let i = 0; i < 40; i++) {
+        const d = `site-${String(i).padStart(2, '0')}.test`;
+        out[d] = i % 4 ? port : { port, catchAll: true };
+        out[`www.${d}`] = port;
+        out[`api.${d}`] = port;
+        out[`old.${d}`] = 'maintenance';
+    }
+    return out;
+}
+
 async function checkPage(tab, label, defects, { expectProbe = false } = {}) {
+    await tab.drainCsp();
     for (const d of await tab.evaluate(OVERFLOW)) defects.push(`${label}: overflow: ${d}`);
     for (const d of await tab.evaluate(XSS)) defects.push(`${label}: xss: ${d}`);
     for (const d of await tab.evaluate(POINTER)) defects.push(`${label}: keyboard: ${d}`);
@@ -577,6 +920,7 @@ async function multiUserRun(browser, mu, defects, counts) {
         const live = await extra.evaluate(`[...document.querySelectorAll('#page button[type="submit"], #page .btn--danger, #page .icon-btn--danger, #page .toggle input')].filter((n) => !n.disabled && n.offsetParent !== null && !n.closest('[data-read]')).length`);
         if (live) defects.push(`mu default editor ${page}: ${live} write control(s) are enabled on a global store`);
     }
+    for (const t of [admin, user, viewer, extra]) await t.drainCsp();
     return [...admin.errors.map((e) => `mu owner: ${e}`), ...user.errors.map((e) => `mu member: ${e}`), ...viewer.errors.map((e) => `mu viewer: ${e}`), ...extra.errors.map((e) => `mu default editor: ${e}`)];
 }
 
@@ -601,16 +945,25 @@ async function wizardRun(tab, base, dataDir, defects) {
 }
 
 async function main() {
-    const exe = findBrowser();
+    const kind = browserKind();
+    const exe = findBrowser(kind);
     if (!exe) {
-        process.stdout.write('ui-smoke: skipped (no Chromium-based browser found; set BROWSER=<path>)\n');
+        process.stdout.write(`ui-smoke: skipped (no ${kind === 'firefox' ? 'Firefox' : 'Chromium-based browser'} found; set BROWSER=<path>)\n`);
         return 0;
     }
+    process.stdout.write(`ui-smoke: ${kind} (${exe})\n`);
     const defects = [];
     const counts = { pages: 0, dialogs: 0 };
     const upstream = await helpers.startUpstream();
     const ctx = await helpers.startApp({
-        vhosts: () => ({ 'shop.test': upstream.port, 'api.test': { port: upstream.port, upstreams: [`127.0.0.1:${upstream.port}`] }, 'averyveryverylongsubdomainname.averyveryverylongdomainname.test': upstream.port }),
+        vhosts: () => ({
+            'shop.test': { port: upstream.port, catchAll: true },
+            'www.shop.test': upstream.port,
+            'eu.api.shop.test': 'maintenance',
+            'api.test': { port: upstream.port, upstreams: [`127.0.0.1:${upstream.port}`] },
+            'averyveryverylongsubdomainname.averyveryverylongdomainname.test': upstream.port,
+            ...(VOLUME ? volumeRoutes(upstream.port) : {}),
+        }),
         config: { enableAccessLogs: true, statusPage: { enabled: true, host: 'status.test', title: PROBE.slice(0, 80), routes: [{ domain: 'shop.test', label: PROBE.slice(0, 60) }, 'api.test'] } },
     });
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
@@ -634,13 +987,14 @@ async function main() {
         await helpers.request(muCtx.ports.proxy, { path: '/hello', headers: helpers.cfHeaders('ws.test') });
         await must('GET', `${b}/access-logs`);
     }
-    const browser = await launch(exe);
+    const browser = kind === 'firefox' ? await launchFirefox(exe) : await launchChromium(exe);
     let errors = [];
     try {
         await seed(ctx, upstream.port);
         const tab = await openTab(browser);
         if (!ONLY || ONLY.some((p) => PAGES.includes(p))) {
             await dashboardRun(tab, `http://127.0.0.1:${ctx.ports.dashboard}`, defects, counts);
+            await tab.drainCsp();
             errors = errors.concat(tab.errors.map((e) => `dashboard: ${e}`));
         }
 
@@ -649,16 +1003,20 @@ async function main() {
         if (!ONLY) {
             const wizard = await openTab(browser);
             await wizardRun(wizard, `http://127.0.0.1:${fresh.ports.dashboard}`, fresh.dataDir, defects);
+            await wizard.drainCsp();
             errors = errors.concat(wizard.errors.map((e) => `wizard: ${e}`));
 
+            // The status page is served by the proxy, which wants the Cloudflare headers.
             const status = await openTab(browser, { 'cf-connecting-ip': '198.51.100.20', 'cf-ray': 'smoke' });
-            for (const width of WIDTHS) {
+            if (!status.headersApplied) process.stdout.write(`ui-smoke: status page checks skipped in ${kind}: the browser cannot add request headers\n`);
+            else for (const width of WIDTHS) {
                 await status.size(width);
                 await status.goto(`http://status.test:${ctx.ports.proxy}/`);
                 await status.waitFor(`document.readyState === 'complete' && document.body && document.body.innerText.length > 0`, 'status page');
                 await checkPage(status, `status page@${width}`, defects, { expectProbe: true });
                 await status.shot(`status-${width}`);
             }
+            await status.drainCsp();
             errors = errors.concat(status.errors.map((e) => `status page: ${e}`));
         }
     } finally {

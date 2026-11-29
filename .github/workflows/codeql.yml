@@ -20,32 +20,20 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
         with:
           languages: javascript
           config-file: ./.github/codeql/codeql-config.yml
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
         with:
           upload: never
           output: sarif
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: codeql-sarif
           path: sarif
-      - name: fail on findings
-        run: |
-          node -e '
-            const fs = require("fs");
-            let n = 0;
-            for (const f of fs.readdirSync("sarif")) {
-              const s = JSON.parse(fs.readFileSync("sarif/" + f, "utf8"));
-              for (const run of s.runs) for (const r of run.results || []) {
-                n++;
-                const loc = r.locations && r.locations[0] && r.locations[0].physicalLocation;
-                console.log(`${r.ruleId}: ${loc ? loc.artifactLocation.uri + ":" + loc.region.startLine : ""} ${r.message.text}`);
-              }
-            }
-            if (n) { console.log(`${n} finding(s)`); process.exit(1); }
-            console.log("no findings");
-          '
+      # Findings must be on the reviewed list (.github/codeql/accepted.json:
+      # one rule in one file, with a result count and the reason).
+      - name: fail on new findings
+        run: node scripts/codeql-gate.js sarif

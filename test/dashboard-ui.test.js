@@ -87,3 +87,33 @@ test('status page: a long title without spaces wraps instead of widening the pag
     p.handle({ method: 'GET', url: '/' }, { writeHead() {}, end: (b) => (body = String(b)) });
     assert.match(body, /h1\{[^}]*overflow-wrap:anywhere/);
 });
+
+// v3.3 domains page: the grouping of routes into domains and subdomains.
+test('domains page: routes are grouped under their nearest listed parent domain', () => {
+    const vm = require('node:vm');
+    const slice = (from, to) => js.slice(js.indexOf(from), js.indexOf(to));
+    const src = slice('    function routeInfo(', '    function hostStats(') + slice('    function groupDomains(', '    function domainGroup(');
+    const groupDomains = vm.runInNewContext(`${src}; groupDomains`);
+    const groups = groupDomains({
+        'shop.test': { port: 3000, catchAll: true },
+        'www.shop.test': '3001',
+        'eu.api.shop.test': 'maintenance',
+        'api.other.test': '4000',
+        'x.api.other.test': '4001',
+        'notshop.test': '5000',
+    });
+    const view = JSON.parse(JSON.stringify(groups.map((g) => [g.base.domain, g.subs.map((r) => r.domain)])));
+    assert.deepEqual(view, [
+        ['api.other.test', ['x.api.other.test']],
+        ['notshop.test', []],
+        ['shop.test', ['eu.api.shop.test', 'www.shop.test']],
+    ]);
+    assert.equal(groups[2].base.options.catchAll, true);
+    assert.equal(groups[2].subs[0].maintenance, true);
+});
+
+test('domains page: adding a subdomain types only the prefix; catch-all goes through the upstreams endpoint', () => {
+    const dialog = js.slice(js.indexOf('    function routeDialog('), js.indexOf('    // --------------------------------------------------- decision drawer'));
+    assert.match(dialog, /host = `\$\{host\}\.\$\{parent\}`/);
+    assert.match(dialog, /\/api\/v1\/routes\/upstreams', \{ domain: host, catchAll: catchAll\.checked \? true : null \}/);
+});

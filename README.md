@@ -71,6 +71,16 @@ Windows (PM2): run `install.ps1` from an elevated PowerShell. Code goes to
 `C:\Program Files\dasiiproxy`, data to `C:\ProgramData\dasiiproxy`; an older
 install in `C:\dasiiproxy` is migrated on the next run.
 
+Windows (single exe, no git, npm or PM2): `dasiiproxy-setup.exe`. It holds
+the project files, checks for Node.js 22+ (offers winget), puts the code in
+`C:\Program Files\dasiiproxy` and the data in `C:\ProgramData\dasiiproxy`
+(kept on uninstall and backed up before an update), runs the setup wizard
+and registers a SYSTEM task that starts at boot. `dasiiproxy-setup.exe
+/uninstall` removes code and task. CI builds the exe on every change (the
+`dasiiproxy-setup` artifact); to build it yourself on Windows:
+`powershell -ExecutionPolicy Bypass -File installer\windowsuild.ps1`
+(source in `installer/windows/`).
+
 Manual: `node setup.js` (wizard), then `node server.js`. Node.js 22 or newer.
 
 ## First steps

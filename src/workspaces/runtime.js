@@ -16,7 +16,7 @@
 
 const fs = require('fs');
 const { buildBlockList, contains, subnetKey } = require('../security/ip');
-const { createVhostStore, normalizeHost } = require('../config/vhosts');
+const { createVhostStore, normalizeHost, catchAllParent } = require('../config/vhosts');
 const { createBanStore } = require('../security/bans');
 const { createRateLimiter } = require('../security/ratelimit');
 const { createRuleStore } = require('../rules/store');
@@ -449,6 +449,15 @@ function createWorkspaces({
         return null;
     }
 
+    // The route key serving a host (v3.3): the host itself when any
+    // workspace has a route for it, else a catch-all parent domain. Exact
+    // routes always win, so a catch-all never takes another workspace's host.
+    function matchHost(host) {
+        if (!host) return null;
+        if (defaultVhosts.get(host) || index.has(host)) return host;
+        return catchAllParent(host, (h) => allRoutes.get(h));
+    }
+
     // Routes of every workspace, the default one included (health checks,
     // upstream agents and the balancer work on all of them).
     const allRoutes = {
@@ -522,6 +531,7 @@ function createWorkspaces({
         sync,
         reindex,
         ownerOf,
+        matchHost,
         allRoutes,
         setRoute,
         removeRoute,

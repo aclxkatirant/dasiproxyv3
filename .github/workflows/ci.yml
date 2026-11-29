@@ -16,8 +16,8 @@ jobs:
         node: [22, 24]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci --ignore-scripts
@@ -28,7 +28,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: docker build -t dasiiproxy:ci .
       - name: image runs as non-root
         run: test "$(docker run --rm --entrypoint id dasiiproxy:ci -u)" != "0"
@@ -36,29 +36,56 @@ jobs:
   installer:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: bash -n install.sh
       - run: shellcheck -S warning install.sh
+
+  # Windows installer: build dasiiproxy-setup.exe from this commit, unpack its
+  # payload (runners are elevated) and keep the exe as a build artifact.
+  installer-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: build
+        shell: pwsh
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File installer/windows/build.ps1
+      - name: unpack the payload
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'payload'
+          $p = Start-Process -FilePath installer/windows/dist/dasiiproxy-setup.exe -ArgumentList '/extract', $dir -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "extract exit code $($p.ExitCode)" }
+          foreach ($f in 'server.js', 'setup.js', 'config.example.json', 'locales/tr.json') { if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" } }
+          foreach ($f in 'secrets.json', 'config.json', 'test') { if (Test-Path (Join-Path $dir $f)) { throw "unexpected $f" } }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dasiiproxy-setup
+          path: installer/windows/dist/dasiiproxy-setup.exe
 
   installer-e2e:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: install.sh in a clean ubuntu:24.04 container (install, then update)
         run: bash scripts/test-install.sh
 
-  # The dashboard in headless Chrome (preinstalled on ubuntu-latest): console
-  # and CSP errors, focus, and the layout table (docs/ui-layout.md). Optional:
-  # it does not block a merge, and the script skips when no browser is found.
+  # The dashboard in headless Chrome (DevTools protocol) and Firefox (WebDriver
+  # BiDi), both preinstalled on ubuntu-latest: console and CSP errors, focus,
+  # and the layout table (docs/ui-layout.md). Optional: it does not block a
+  # merge, and the script skips when the browser is not found.
   ui-smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - run: npm run ui-smoke
+      - run: npm run ui-smoke -- --browser ${{ matrix.browser }}
