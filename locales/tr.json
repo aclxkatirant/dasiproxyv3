@@ -1791,7 +1791,7 @@
                 "manual": "Elle çalıştırılıyor"
             },
             "noAgent": {
-                "docker": "Docker imajı kodu içinde taşır; panel yalnızca yeni sürümü haber verir. Güncellemek için: git pull, ardından docker compose -f installers/docker/docker-compose.yml up -d --build.",
+                "docker": "Docker imajı kodu içinde taşır; panel yalnızca yeni sürümü haber verir. Güncellemek için: git pull, ardından docker compose up -d --build.",
                 "manual": "Güncelleme aracısı bulunamadı. Panelden güncellemek için yükleyiciyi bir kez yeniden çalıştırın: Linux installers/linux/install.sh, Windows installers/windows/install.ps1 ya da kurulum programı."
             },
             "autoTitle": "Otomatik güncelleme",

@@ -70,11 +70,19 @@ the buttons.
 - Only the platform owner (or an API token with the `admin` scope) can
   queue an install; every request is in the audit log (`update.requested`).
 - Only tags that are in the GitHub release list, match the pattern and are
-  v3.5.0 or newer are accepted. The agents check the pattern again.
+  v3.5.0 or newer are accepted. The agents check the pattern and the
+  v3.5.0 floor again (the request file is written by the unprivileged
+  service), and remove the request only after status.json says what
+  happened to it.
 - The code comes from the public repository, like a manual install. Pushes
   to `main` need a reviewed pull request, and only tagged releases are
-  offered. Pin `DASIIPROXY_UPDATE_REPO` (dashboard) and `DASIIPROXY_REPO`
-  (installer, agent) to a fork if you publish your own releases.
+  offered. Where the agents fetch the tag from: Linux, the upstream
+  repository (the systemd unit passes no `DASIIPROXY_REPO`); Windows
+  script, the checkout's `origin`; exe, `DASIIPROXY_UPDATE_REPO` of the
+  task's environment, else upstream. `DASIIPROXY_UPDATE_REPO` on the
+  service only changes the list the dashboard shows; the agents may still
+  install the same tag name from upstream, so a fork with its own releases
+  is updated by running its installer by hand.
 - Turn the agent off by removing it: Linux
   `systemctl disable --now dasiiproxy-update.path`; Windows
   `Unregister-ScheduledTask dasiiproxy-update`. Delete `update/agent.json`

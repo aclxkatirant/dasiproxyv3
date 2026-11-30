@@ -70,8 +70,8 @@ it on, installs new stable releases on its own. See
 Docker (from the repository root):
 
 ```sh
-docker compose -f installers/docker/docker-compose.yml up -d
-docker compose -f installers/docker/docker-compose.yml run --rm dasiiproxy node bin/dasiiproxy.js set-password
+docker compose up -d
+docker compose run --rm dasiiproxy node bin/dasiiproxy.js set-password
 ```
 
 The container listens on 8080 (mapped to 80) as a non-root user; the

@@ -35,10 +35,40 @@ Upgrade notes: [docs/upgrading.md](docs/upgrading.md).
 - Installers are grouped per platform under `installers/`: `linux/`
   (`install.sh`, systemd units, update agent), `windows/` (`install.ps1`,
   update agent, `exe/` with the single-file installer) and `docker/`
-  (`Dockerfile`, `docker-compose.yml`; build from the repository root with
+  (`Dockerfile`; build from the repository root with
   `-f installers/docker/Dockerfile`). `install.sh` and `install.ps1` stay in
   the root as stubs that run the new ones (or print their new URL).
+  `docker-compose.yml` stays in the root (Compose names the data volume
+  after its folder) and `deploy/dasiiproxy.service` is kept for 3.4.x
+  installers, which install it after checking out the new tag.
 - The exe installer no longer opens a browser when run with `/yes`.
+
+### Security and fixes (review of the update feature)
+
+- The Windows agent builds and runs the setup exe only in an admin-only
+  work dir: `C:ProgramDatadasiiproxy-backups` must be admin-only (it is
+  created so when missing), each run gets its own protected folder.
+  Before, a local user could pre-create the folder and swap the exe the
+  SYSTEM task runs.
+- Both agents enforce the v3.5.0 floor themselves (the request file is
+  written by the unprivileged service), write `running` before removing
+  the request (the page no longer loses a starting run, and a second
+  request cannot slip in), and the Linux agent reports a run stopped by
+  its systemd timeout as failed.
+- Linux agent: the lock is not inherited by the restarted service, which
+  made every later agent run exit at once outside systemd.
+- Windows: `install.ps1` exits 3 after a rollback and the agent reports it
+  as rolled back.
+- Automatic updates do not queue the same release again after a run that
+  finished without changing the version.
+- The release cache with long notes is read back after a restart; the
+  update files are read through one descriptor (no symlink or FIFO swap).
+- Dashboard: polling stops on an expired session (the login form was reset
+  every 3 s), the menu dot survives a workspace switch, the Ayarlar link
+  only shows where the page exists.
+- The exe build no longer packs its own output dir.
+- CodeQL gate: pull requests are analysed diff-informed, so accepted
+  entries that match nothing there are only noted (pushes still fail).
 
 ## [3.4.2] - 2026-11-29
 

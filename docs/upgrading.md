@@ -12,7 +12,11 @@ dashboard can do it (Güncellemeler, [updates.md](updates.md)).
   registers the `dasiiproxy-update` task as your account.
 - **Windows (exe):** run the 3.5.0 `dasiiproxy-setup.exe`; it registers the
   `dasiiproxy-update` task as SYSTEM.
-- **Docker:** build with `docker compose -f installers/docker/docker-compose.yml up -d --build`
+- **Linux, old installer:** running the 3.4.x `install.sh` with
+  `DASIIPROXY_REF=v3.5.0` also works (it installs `deploy/dasiiproxy.service`,
+  kept for that), but sets up no update agent; run the new one once more.
+- **Docker:** `docker-compose.yml` stays in the repository root, so the
+  data volume keeps its name: `git pull`, then `docker compose up -d --build`
   (or `docker build -f installers/docker/Dockerfile .`). The page only
   reports new releases; the image is updated as before.
 - The dashboard now asks `api.github.com` for the release list every 6
