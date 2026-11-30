@@ -52,13 +52,29 @@ class UpdateError extends Error {
     }
 }
 
-function readJson(file) {
+// The file is opened once (O_NOFOLLOW where the platform has it, and
+// O_NONBLOCK so a FIFO cannot hang the event loop) and the checks run on
+// that descriptor, so it cannot be swapped for a symlink or a huge file
+// between the check and the read.
+const MAX_JSON = 256 * 1024;
+// 30 releases with up to 20 kB of notes each, JSON-escaped.
+const MAX_RELEASES_JSON = 2 * 1024 * 1024;
+const NOFOLLOW = fs.constants.O_NOFOLLOW || 0;
+const NONBLOCK = fs.constants.O_NONBLOCK || 0;
+function readJson(file, max = MAX_JSON) {
+    let fd;
     try {
-        const st = fs.lstatSync(file);
-        if (!st.isFile() || st.size > 256 * 1024) return null;
-        return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+        if (!NOFOLLOW && fs.lstatSync(file).isSymbolicLink()) return null;
+        fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW | NONBLOCK);
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || st.size > max) return null;
+        const buf = Buffer.alloc(st.size);
+        const n = fs.readSync(fd, buf, 0, st.size, 0);
+        return JSON.parse(buf.toString('utf8', 0, n).replace(/^﻿/, ''));
     } catch {
         return null;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
     }
 }
 
@@ -69,7 +85,7 @@ function createUpdater({ dataDir, version, env = process.env, log, fetchImpl, no
     const dir = path.join(dataDir, 'update');
     const file = (name) => path.join(dir, name);
     const source = repo || env.DASIIPROXY_UPDATE_REPO || releases.DEFAULT_REPO;
-    let cache = readJson(file('releases.json')) || {};
+    let cache = readJson(file('releases.json'), MAX_RELEASES_JSON) || {};
     let lastCheckStarted = 0;
     let checking = null;
     let timer = null;
@@ -226,8 +242,9 @@ function createUpdater({ dataDir, version, env = process.env, log, fetchImpl, no
     }
 
     // One round of the background loop: refresh the list, then install the
-    // newest stable release when automatic updates are on. A tag whose last
-    // run failed is not retried on its own.
+    // newest stable release when automatic updates are on. A tag the agent
+    // already ran is not queued again on its own: not after a failure, and
+    // not after a run that finished without changing the running version.
     async function tick() {
         const p = prefs();
         if (!p.check) return status();
@@ -237,7 +254,7 @@ function createUpdater({ dataDir, version, env = process.env, log, fetchImpl, no
         if (!target || releases.compare(target.tag, MIN_TARGET) < 0) return status();
         const j = job();
         if (busy(j)) return status();
-        if (j && j.tag === target.tag && (j.state === 'failed' || j.state === 'rolledBack' || j.state === 'stalled')) return status();
+        if (j && j.tag === target.tag) return status();
         try {
             return request(target.tag, { by: 'auto', reason: 'auto' });
         } catch (e) {

@@ -155,6 +155,9 @@ test('automatic: newest stable release queued; prereleases and a failed tag are 
     fs.writeFileSync(path.join(dir, 'update', 'status.json'), JSON.stringify({ id: 'b', tag: 'v3.6.0', state: 'rolledBack', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() }));
     await u.tick();
     assert.equal(fs.existsSync(path.join(dir, 'update', 'request.json')), false, 'a rolled back tag is not retried on its own');
+    fs.writeFileSync(path.join(dir, 'update', 'status.json'), JSON.stringify({ id: 'c', tag: 'v3.6.0', state: 'done', startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() }));
+    await u.tick();
+    assert.equal(fs.existsSync(path.join(dir, 'update', 'request.json')), false, 'a run that left the version unchanged is not repeated every tick');
     u.setPrefs({ check: false, auto: false });
     const before = f.calls.length;
     await u.tick();
@@ -205,4 +208,48 @@ test('API: an offline check is reported, not thrown', async () => {
     } finally {
         await ctx.close();
     }
+});
+
+test('job: a symlinked or oversized status file is ignored', async () => {
+    const dir = tmp();
+    withAgent(dir);
+    const u = createUpdater({ dataDir: dir, version: '3.5.0', fetchImpl: okFetch(), env: {} });
+    const status = path.join(dir, 'update', 'status.json');
+    const good = JSON.stringify({ id: 'a', tag: 'v3.6.0', from: 'v3.5.0', state: 'done', startedAt: '2026-11-30T12:00:00Z' });
+    fs.writeFileSync(status, good);
+    assert.equal(u.status().job.state, 'done');
+    fs.writeFileSync(status, good.slice(0, -1) + `,"pad":"${'x'.repeat(256 * 1024)}"}`);
+    assert.equal(u.status().job, null, 'oversized');
+    fs.rmSync(status);
+    const target = path.join(dir, 'elsewhere.json');
+    fs.writeFileSync(target, good);
+    let linked = true;
+    try {
+        fs.symlinkSync(target, status);
+    } catch {
+        linked = false; // Windows without the symlink privilege
+    }
+    if (linked) assert.equal(u.status().job, null, 'symlink');
+});
+
+test('releases cache: a full list with long notes survives a restart', async () => {
+    const dir = tmp();
+    withAgent(dir);
+    const many = Array.from({ length: 30 }, (_, i) => gh(`v3.${5 + i}.0`, { body: 'ü"\n'.repeat(7000) }));
+    await createUpdater({ dataDir: dir, version: '3.5.0', fetchImpl: okFetch(many), env: {} }).check({ force: true });
+    assert.ok(fs.statSync(path.join(dir, 'update', 'releases.json')).size > 256 * 1024);
+    const again = createUpdater({ dataDir: dir, version: '3.5.0', fetchImpl: okFetch([]), env: {} });
+    assert.equal(again.status().releases.length, 30);
+});
+
+test('dashboard: update polling stops on a 4xx; the nav dot survives a rebuilt nav', () => {
+    const js = fs.readFileSync(path.join(__dirname, '..', 'public', 'dashboard.js'), 'utf8');
+    const poll = js.slice(js.indexOf('async function poll()'), js.indexOf("check.addEventListener('click'"));
+    // An expired session shows the login form; polling on would reset it.
+    assert.match(poll, /offline = !e\.status \|\| e\.status >= 500;/);
+    assert.match(poll, /if \(alive && offline\) timer = setTimeout\(poll/);
+    const nav = js.slice(js.indexOf('function buildNav()'), js.indexOf('function markNav('));
+    assert.match(nav, /paintUpdateDot\(\);/);
+    // The Ayarlar link only where the page exists (platform scope).
+    assert.match(js, /platformScope\(\) && isPlatformAdmin\(\) \? h\('div', \{ class: 'form-actions' \}, \[h\('a', \{ class: 'btn btn--secondary btn--compact', attrs: \{ href: '#\/updates' \}/);
 });

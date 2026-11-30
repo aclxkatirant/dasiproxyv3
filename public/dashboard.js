@@ -2352,7 +2352,7 @@
                         [t('ui.settings.uptime'), duration(state.summary.uptime)],
                         [t('ui.settings.dashboard'), `${c.dashboardHost}:${c.dashboardPort}`],
                     ]),
-                    isPlatformAdmin() ? h('div', { class: 'form-actions' }, [h('a', { class: 'btn btn--secondary btn--compact', attrs: { href: '#/updates' } }, [icon('update'), t('ui.updates.openPage')])]) : null,
+                    platformScope() && isPlatformAdmin() ? h('div', { class: 'form-actions' }, [h('a', { class: 'btn btn--secondary btn--compact', attrs: { href: '#/updates' } }, [icon('update'), t('ui.updates.openPage')])]) : null,
                 ]),
                 wide(panel('ui.statusPage.title', 'ui.statusPage.hint', [statusPageForm()])),
                 wide(panel('ui.tokens.title', 'ui.tokens.hint', [tokensBox()])),
@@ -3793,11 +3793,16 @@
             try {
                 const st = await api('GET', '/api/v1/updates');
                 offline = false;
+                state.updateAvailable = Boolean(st.updateAvailable);
+                paintUpdateDot();
                 draw(st);
-            } catch {
-                // The service restarts during an update: keep asking.
-                offline = true;
-                if (alive) timer = setTimeout(poll, UPDATE_POLL_MS);
+            } catch (e) {
+                // The service restarts during an update (no answer, or a
+                // 5xx from a proxy in front): keep asking. Anything else,
+                // above all an expired session (the login form is shown),
+                // ends the polling; it would reset the form every time.
+                offline = !e.status || e.status >= 500;
+                if (alive && offline) timer = setTimeout(poll, UPDATE_POLL_MS);
             }
         }
 
@@ -3839,12 +3844,17 @@
         if (!y[4]) return -1;
         return x[4] < y[4] ? -1 : 1;
     }
-    // A dot on the Updates nav item when a newer release is known.
+    // A dot on the Updates nav item when a newer release is known. The
+    // answer is kept, so a rebuilt nav (workspace switch) shows it again.
+    function paintUpdateDot() {
+        for (const a of document.querySelectorAll('.nav-item[data-page="updates"]')) a.classList.toggle('nav-item--dot', Boolean(state.updateAvailable));
+    }
     function markUpdateNav() {
         if (!(platformScope() && isPlatformAdmin())) return;
         api('GET', '/api/v1/updates').then(
             (st) => {
-                for (const a of document.querySelectorAll('.nav-item[data-page="updates"]')) a.classList.toggle('nav-item--dot', Boolean(st.updateAvailable));
+                state.updateAvailable = Boolean(st.updateAvailable);
+                paintUpdateDot();
             },
             () => {}
         );
@@ -3961,6 +3971,7 @@
             more.addEventListener('click', openMoreSheet);
             bottom.append(more);
         }
+        paintUpdateDot();
     }
     function markNav(id) {
         for (const a of document.querySelectorAll('.nav-item[data-page]')) {
