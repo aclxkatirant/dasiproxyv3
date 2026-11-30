@@ -147,5 +147,11 @@ run_agent || true
 check "a malformed tag is refused" grep -q '"state":"failed"' /var/lib/dasiiproxy/update/status.json
 check "nothing from the tag ran" test ! -e /tmp/pwned
 check "the refused request is gone" test ! -e /var/lib/dasiiproxy/update/request.json
+request '{"id":"ef56","tag":"v3.4.2"}'
+run_agent || true
+check "a tag older than the agent is refused" grep -q '"state":"failed"' /var/lib/dasiiproxy/update/status.json
+check "the refusal names the tag" grep -q '"tag":"v3.4.2"' /var/lib/dasiiproxy/update/status.json
+check "the code stayed at the requested tag" bash -c 'git -C /opt/dasiiproxy tag --points-at HEAD | grep -qx v99.0.0'
+check "the old-tag request is gone" test ! -e /var/lib/dasiiproxy/update/request.json
 
 printf '\nALL INSTALLER CHECKS PASSED\n'

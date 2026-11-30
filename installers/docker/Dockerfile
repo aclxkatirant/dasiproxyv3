@@ -2,7 +2,7 @@
 # Multi-stage build; the runtime image runs as the unprivileged "node" user.
 # Build from the repository root (the context must hold the whole project):
 #   docker build -f installers/docker/Dockerfile -t dasiiproxy .
-# or: docker compose -f installers/docker/docker-compose.yml up -d
+# or: docker compose up -d
 
 FROM node:22-alpine AS deps
 WORKDIR /app

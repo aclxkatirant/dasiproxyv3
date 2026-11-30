@@ -273,6 +273,9 @@ if (-not $app -or $app.pm2_env.status -ne 'online') {
         Push-Location $CodeDir
         try { Invoke-Checked npm @('ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund') } finally { Pop-Location }
         pm2 restart dasiiproxy --update-env | Out-Null
+        # Exit code 3: rolled back (the update agent reports it as such).
+        Write-Host "Hata: yeni sürüm başlamadı, önceki sürüme geri alındı; ayrıntı: pm2 logs dasiiproxy" -ForegroundColor Red
+        exit 3
     }
     Fail 'servis başlatılamadı; ayrıntı: pm2 logs dasiiproxy'
 }

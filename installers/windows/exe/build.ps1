@@ -41,6 +41,9 @@ try {
         $rel = $_.FullName.Substring($Project.Length).TrimStart('\')
         $top = $rel.Split('\')[0]
         if ($skipDirs -contains $top) { return }
+        # The output dir may sit inside the project (the default -Out): never
+        # pack the zip being written or older builds.
+        if ($_.FullName.StartsWith($Out + '\', [StringComparison]::OrdinalIgnoreCase)) { return }
         if ($skipFiles -contains $_.Name -and $rel -eq $_.Name) { return }
         if ($_.Extension -in '.log', '.sqlite', '.db', '.exe') { return }
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel.Replace('\', '/'), 'Optimal') | Out-Null

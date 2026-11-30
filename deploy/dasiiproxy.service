@@ -1,0 +1,47 @@
+# Kept for installers from 3.4.x and older: they check out the new tag and
+# then install this file. The unit installers/linux/install.sh uses is
+# installers/linux/dasiiproxy.service; keep both the same.
+# systemd unit for dasiiproxy. Installed by installers/linux/install.sh to
+# /etc/systemd/system/dasiiproxy.service.
+#
+# Runs as the unprivileged "dasiiproxy" user. Binding port 80 is allowed by
+# CAP_NET_BIND_SERVICE only; the code directory is read-only at runtime and
+# only the data directory is writable.
+
+[Unit]
+Description=dasiiproxy reverse proxy
+Documentation=https://github.com/mcnkc/dasiproxyv3
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dasiiproxy
+Group=dasiiproxy
+WorkingDirectory=/opt/dasiiproxy
+Environment=NODE_ENV=production
+Environment=DASIIPROXY_DATA_DIR=/var/lib/dasiiproxy
+ExecStart=/usr/bin/env node /opt/dasiiproxy/server.js
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=20
+UMask=0077
+
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadWritePaths=/var/lib/dasiiproxy
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

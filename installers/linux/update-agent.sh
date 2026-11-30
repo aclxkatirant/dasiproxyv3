@@ -24,6 +24,10 @@ SVC_USER=dasiiproxy
 LOCK=/run/dasiiproxy-update.lock
 # Same pattern as src/update/releases.js (TAG_RE).
 TAG_RE='^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[0-9A-Za-z.]{1,32})?$'
+# Oldest release that ships this agent (MIN_TARGET in src/update/manager.js).
+# Checked here too: the request file is written by the unprivileged service
+# user, so the dashboard's checks alone do not bind root.
+MIN_MAJOR=3 MIN_MINOR=5
 
 run_as_svc() { runuser -u "$SVC_USER" -- "$@"; }
 
@@ -32,8 +36,10 @@ flock -n 9 || exit 0
 
 [ -d "$UPD_DIR" ] || exit 0
 REQ="$(run_as_svc sh -c 'test -f "$1" && ! test -L "$1" && head -c 4096 -- "$1"' sh "$UPD_DIR/request.json" || true)"
-run_as_svc rm -f -- "$UPD_DIR/request.json"
-[ -n "$REQ" ] || exit 0
+# The request is removed only after status.json says what happened to it
+# (below), so the dashboard never sees neither a request nor a running job.
+take_request() { run_as_svc rm -f -- "$UPD_DIR/request.json"; }
+[ -n "$REQ" ] || { take_request; exit 0; }
 
 # One field out of a small JSON object, without trusting it to be valid.
 field() { printf '%s' "$REQ" | tr -d '\n' | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -c 64; }
@@ -62,10 +68,21 @@ write_status() { # state message
 if ! [[ "$TAG" =~ $TAG_RE ]]; then
     TAG="v0.0.0"
     write_status failed "Geçersiz sürüm etiketi; istek yok sayıldı."
+    take_request
+    exit 1
+fi
+IFS=. read -r MAJ MIN _ <<<"${TAG#v}"
+if (( 10#$MAJ < MIN_MAJOR || (10#$MAJ == MIN_MAJOR && 10#$MIN < MIN_MINOR) )); then
+    write_status failed "$TAG güncelleme aracısını içermiyor; en az v$MIN_MAJOR.$MIN_MINOR.0 kurulabilir."
+    take_request
     exit 1
 fi
 
 write_status running "Kuruluyor: $TAG"
+take_request
+# systemd stops the run at TimeoutStartSec (SIGTERM to the whole unit): the
+# dashboard is told instead of showing a run that never ends.
+trap 'write_status failed "Güncelleme zaman aşımına uğradı ya da durduruldu; ayrıntı: journalctl -u dasiiproxy-update"; exit 1' TERM INT
 
 # The installer is copied out of the code dir first: it checks out another
 # commit of that same dir while it runs.
@@ -74,13 +91,16 @@ SRC="$CODE_DIR/installers/linux/install.sh"
 [ -f "$SRC" ] || SRC="$CODE_DIR/install.sh"
 install -m 0700 -o root -g root "$SRC" "$INSTALLER"
 
+# fd 9 (the lock) is closed for the installer: anything it starts in the
+# background (a restarted service, git) would otherwise hold the lock and
+# make every later agent run exit at the flock above.
 set +e
-DASIIPROXY_REF="$TAG" DASIIPROXY_YES=1 bash "$INSTALLER" </dev/null >"$LOG" 2>&1
+DASIIPROXY_REF="$TAG" DASIIPROXY_YES=1 bash "$INSTALLER" </dev/null >"$LOG" 2>&1 9>&-
 CODE=$?
 set -e
 
 if [ "$CODE" -eq 0 ]; then
-    write_status done "$FROM -> $TAG kuruldu."
+    write_status "done" "$FROM -> $TAG kuruldu."
 elif grep -q "geri alındı" "$LOG"; then
     write_status rolledBack "$TAG başlamadı; $FROM sürümüne geri dönüldü."
 else

@@ -28,6 +28,8 @@ Set-StrictMode -Version Latest
 
 # Same pattern as src/update/releases.js (TAG_RE).
 $TagPattern = '^v[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(-[0-9A-Za-z.]{1,32})?$'
+$MinMajor   = 3
+$MinMinor   = 5
 $Repo       = if ($env:DASIIPROXY_UPDATE_REPO) { $env:DASIIPROXY_UPDATE_REPO } else { 'mcnkc/dasiproxyv3' }
 $CodeDir    = Join-Path $env:ProgramFiles 'dasiiproxy'
 $DataDir    = Join-Path $env:ProgramData 'dasiiproxy'
@@ -36,6 +38,8 @@ $WorkRoot   = Join-Path (Join-Path $env:ProgramData 'dasiiproxy-backups') 'updat
 $RequestFile = Join-Path $UpdDir 'request.json'
 $StatusFile  = Join-Path $UpdDir 'status.json'
 $Utf8 = New-Object System.Text.UTF8Encoding $false
+
+function Remove-Request { Remove-Item -LiteralPath $RequestFile -Force -ErrorAction SilentlyContinue }
 
 if (-not (Test-Path -LiteralPath $RequestFile)) { exit 0 }
 
@@ -92,15 +96,47 @@ function Invoke-Logged([string]$File, [string[]]$Arguments) {
 
 $PowerShellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
+# The work dir holds the installer copy, the downloaded source and the
+# built setup exe that this (elevated) agent runs, so it must sit in a tree
+# only administrators can write. Users may create folders in ProgramData:
+# the backup dir must already exist (both installers create it admin-only),
+# be no link, be owned by Administrators or SYSTEM and grant write access to
+# no one else; the update dir below it is created the same way.
+$TrustedSids = @('S-1-5-32-544', 'S-1-5-18', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
+$WriteRights = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSubdirectoriesAndFiles, ChangePermissions, TakeOwnership'
+function Test-AdminOnlyDir([string]$Dir) {
+    $item = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
+    if (-not $item -or -not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+    $acl = Get-Acl -LiteralPath $Dir
+    if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $TrustedSids) { return $false }
+    foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $TrustedSids) { continue }
+        if ($ace.FileSystemRights -band $WriteRights) { return $false }
+    }
+    return $true
+}
+function New-AdminOnlyDir([string]$Dir) {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($sid in ($TrustedSids | Select-Object -Unique)) {
+        $rule = New-Object System.Security.AccessControl.FileSystemAccessRule((New-Object Security.Principal.SecurityIdentifier $sid), 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow')
+        $acl.AddAccessRule($rule)
+    }
+    # Created with its ACL in one step (Windows PowerShell 5.1 / .NET
+    # Framework; FileSystemAclExtensions on PowerShell 7).
+    if ($PSVersionTable.PSEdition -eq 'Core') { $null = [IO.FileSystemAclExtensions]::Create([IO.DirectoryInfo]::new($Dir), $acl) }
+    else { $null = [IO.Directory]::CreateDirectory($Dir, $acl) }
+}
+
 try {
-    # The request is read once and removed before anything else happens,
-    # so a broken request is not retried every minute.
+    # The request is read once and removed as soon as status.json says what
+    # happens to it (a broken request is not retried every minute, and the
+    # dashboard never sees neither a request nor a running job).
     $item = Get-Item -LiteralPath $RequestFile -Force
     $raw = $null
     if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $item.Length -le 4096) {
         $raw = [IO.File]::ReadAllText($RequestFile)
     }
-    Remove-Item -LiteralPath $RequestFile -Force
     $script:From = Get-CodeVersion
     $req = $null
     if ($raw) { try { $req = $raw | ConvertFrom-Json } catch { $req = $null } }
@@ -109,14 +145,31 @@ try {
     if ($id -match '^[a-f0-9]{1,32}$') { $script:Id = $id }
     if ($tag -cnotmatch $TagPattern) {
         Write-Status 'failed' 'Geçersiz sürüm etiketi; istek yok sayıldı.'
+        Remove-Request
         exit 1
     }
     $script:Tag = $tag
+    # Oldest release that ships this agent (MIN_TARGET in
+    # src/update/manager.js), checked here too: the request file is written
+    # by the service, so the dashboard's checks alone do not bind this agent.
+    $parts = $tag.Substring(1).Split('-')[0].Split('.') | ForEach-Object { [int]$_ }
+    if ($parts[0] -lt $MinMajor -or ($parts[0] -eq $MinMajor -and $parts[1] -lt $MinMinor)) {
+        Write-Status 'failed' "$tag güncelleme aracısını içermiyor; en az v$MinMajor.$MinMinor.0 kurulabilir."
+        Remove-Request
+        exit 1
+    }
     Write-Status 'running' "Kuruluyor: $tag"
+    Remove-Request
 
-    New-Item -ItemType Directory -Force -Path $WorkRoot | Out-Null
-    $work = Join-Path $WorkRoot ((Get-Date).ToString('yyyyMMdd-HHmmss'))
-    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    $backupRoot = Split-Path -Parent $WorkRoot
+    # A fresh install may not have made it yet; created admin-only here, and
+    # an existing one (perhaps planted by a user) must already be admin-only.
+    if (-not (Test-Path -LiteralPath $backupRoot)) { New-AdminOnlyDir $backupRoot }
+    if (-not (Test-AdminOnlyDir $backupRoot)) { throw "$backupRoot yalnızca yöneticilerin yazabildiği bir klasör değil; kurulum programını yeniden çalıştırın." }
+    if (-not (Test-Path -LiteralPath $WorkRoot)) { New-AdminOnlyDir $WorkRoot }
+    if (-not (Test-AdminOnlyDir $WorkRoot)) { throw "$WorkRoot yalnızca yöneticilerin yazabildiği bir klasör değil." }
+    $work = Join-Path $WorkRoot ((Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-AdminOnlyDir $work
 
     if ($Kind -eq 'ps1') {
         # A copy of the installer: it checks out another commit of the code
@@ -130,6 +183,9 @@ try {
         $code = Invoke-Logged $PowerShellExe @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', $copy)
         if ($code -eq 0) {
             Write-Status 'done' "$($script:From) -> $tag kuruldu."
+        } elseif ($code -eq 3) {
+            # install.ps1 (3.5.0+) exits 3 after it rolled back on its own.
+            Write-Status 'rolledBack' "$tag başlamadı; $(Get-CodeVersion) sürümüne geri dönüldü."
         } else {
             # install.ps1 rolls back on its own when the new version does not
             # start; its output is in the console code page, so the code dir
@@ -174,6 +230,7 @@ try {
 } catch {
     Add-Log $_.Exception.Message
     try { Write-Status 'failed' $_.Exception.Message } catch { }
+    Remove-Request
     exit 1
 } finally {
     $mutex.ReleaseMutex()
