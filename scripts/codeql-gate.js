@@ -8,7 +8,10 @@
 // flow of the same rule in that file is not taken for the reviewed one.
 // The gate fails closed: no SARIF file, a file without runs, or an accepted
 // entry that no longer matches anything (prune it) fail the job too.
-//   node scripts/codeql-gate.js <sarif-dir> [accepted.json]
+// On pull requests CodeQL runs diff-informed (results only in changed
+// lines), so an untouched accepted flow looks stale there; --pr reports
+// stale entries without failing. Pushes to main still fail on them.
+//   node scripts/codeql-gate.js [--pr] <sarif-dir> [accepted.json]
 
 const fs = require('fs');
 const path = require('path');
@@ -62,14 +65,17 @@ function gate(findings, acceptedList) {
 }
 
 function main(argv) {
-    const dir = argv[0] || 'sarif';
-    const acceptedFile = argv[1] || path.join(__dirname, '..', '.github', 'codeql', 'accepted.json');
+    const pr = argv.includes('--pr');
+    const args = argv.filter((a) => a !== '--pr');
+    const dir = args[0] || 'sarif';
+    const acceptedFile = args[1] || path.join(__dirname, '..', '.github', 'codeql', 'accepted.json');
     const { accepted, rejected, stale } = gate(readFindings(dir), JSON.parse(fs.readFileSync(acceptedFile, 'utf8')));
     for (const f of accepted) console.log(`accepted ${f.ruleId}: ${f.file}:${f.line}`);
     for (const f of rejected) console.log(`FINDING ${f.ruleId}: ${f.file}:${f.line} ${f.message}`);
-    for (const a of stale) console.log(`STALE accepted entry ${a.ruleId}: ${a.file} matches nothing; remove it from accepted.json`);
-    if (rejected.length || stale.length) {
-        console.log(`${rejected.length} finding(s), ${stale.length} stale entr${stale.length === 1 ? 'y' : 'ies'}`);
+    for (const a of stale) console.log(`${pr ? 'note: unmatched' : 'STALE'} accepted entry ${a.ruleId}: ${a.file} matches nothing${pr ? ' in this diff' : '; remove it from accepted.json'}`);
+    const staleFails = pr ? 0 : stale.length;
+    if (rejected.length || staleFails) {
+        console.log(`${rejected.length} finding(s), ${staleFails} stale entr${staleFails === 1 ? 'y' : 'ies'}`);
         return 1;
     }
     console.log('no new findings');

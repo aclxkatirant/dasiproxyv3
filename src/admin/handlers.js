@@ -22,6 +22,7 @@ const { scopesForDoc, ADMIN_SETTINGS } = require('./tokens');
 const { redactUrl } = require('../integrations/webhooks');
 const ascode = require('../config/ascode');
 const { HttpError, readBody } = require('./http');
+const { UpdateError } = require('../update/manager');
 
 // Route options that decide where traffic goes: the platform owner's.
 // catchAll decides which host names reach the route, so it is the
@@ -40,6 +41,19 @@ const DNS_STATUS_TTL_MS = 30000;
 
 function createHandlers(b, shared) {
     const { log } = shared;
+    const updater = () => {
+        if (!b.updater) throw new HttpError(409, 'update.unavailable', t('errors.update.unavailable'));
+        return b.updater;
+    };
+    // UpdateError codes ('update.busy') -> a Turkish API error.
+    async function updateCall(fn) {
+        try {
+            return await fn();
+        } catch (e) {
+            if (e instanceof UpdateError) throw new HttpError(e.status, e.code, t(`errors.${e.code}`));
+            throw e;
+        }
+    }
     // The shared DNS status lookup: { at, promise } or null.
     let dnsLook = null;
     const cfg = () => b.settings.get();
@@ -560,6 +574,19 @@ function createHandlers(b, shared) {
             if (!b.workers) throw new HttpError(409, 'workers.single', t('errors.workersSingle'));
             b.workers.rollingRestart();
             return { success: true };
+        },
+        // Version updates (src/update/manager.js). The agent does the
+        // install; these only read the state and queue a request.
+        'GET /api/v1/updates': () => updater().status(),
+        'POST /api/v1/updates/check': () => updateCall(() => updater().check()),
+        'POST /api/v1/updates/install': async ({ req, ip }) => {
+            const body = await readBody(req);
+            return updateCall(() => updater().request(typeof body.tag === 'string' ? body.tag : '', { by: `admin@${ip}` }));
+        },
+        'POST /api/v1/updates/cancel': () => updateCall(() => updater().cancel()),
+        'POST /api/v1/updates/settings': async ({ req }) => {
+            const body = await readBody(req);
+            return updateCall(() => updater().setPrefs({ check: body.check, auto: body.auto }));
         },
         'POST /api/v1/cache/purge': async ({ req }) => {
             const body = await readBody(req);

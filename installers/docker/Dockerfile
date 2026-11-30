@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1
 # Multi-stage build; the runtime image runs as the unprivileged "node" user.
+# Build from the repository root (the context must hold the whole project):
+#   docker build -f installers/docker/Dockerfile -t dasiiproxy .
+# or: docker compose up -d
 
 FROM node:22-alpine AS deps
 WORKDIR /app
@@ -9,6 +12,7 @@ RUN npm ci --omit=dev --ignore-scripts && mkdir -p node_modules
 
 FROM node:22-alpine
 ENV NODE_ENV=production \
+    DASIIPROXY_INSTALL_KIND=docker \
     DASIIPROXY_DATA_DIR=/data \
     DASIIPROXY_PROXY_PORT=8080 \
     DASIIPROXY_DASHBOARD_HOST=0.0.0.0 \

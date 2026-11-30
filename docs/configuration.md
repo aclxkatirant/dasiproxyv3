@@ -127,7 +127,9 @@ wins and cannot be changed from the dashboard:
 | `DASIIPROXY_WORKERS` | config `workers` | Number of worker processes (1-64). |
 | `DASIIPROXY_LOG_FORMAT` | `text` | `json` for one JSON object per line. |
 | `DASIIPROXY_LOG_LEVEL` | `info` | `warn` or `error` to print less. |
-| `DASIIPROXY_REPO`, `DASIIPROXY_REF` | this repo, `main` | `install.sh`: source and tag/branch/commit to install. |
+| `DASIIPROXY_REPO`, `DASIIPROXY_REF` | this repo, `main` | `installers/linux/install.sh`, `installers/windows/install.ps1`: source and tag/branch/commit to install. |
+| `DASIIPROXY_UPDATE_REPO` | `mcnkc/dasiproxyv3` | GitHub repository whose releases the Güncellemeler page lists ([updates.md](updates.md)). |
+| `DASIIPROXY_INSTALL_KIND` | unset | `docker` in the image: the Güncellemeler page only reports new releases. |
 
 ## Routes (`vhosts.json`)
 

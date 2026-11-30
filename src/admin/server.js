@@ -40,7 +40,7 @@ const PASSWORD_CHANGE_ROUTES = new Set(['POST /api/logout', 'POST /api/password'
 const LOOPBACK = new Set(['127.0.0.1', '::1']);
 
 // Only these body fields reach the audit log; passwords, codes and tokens never do.
-const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix', 'username', 'role', 'status', 'name', 'workspaceId'];
+const AUDIT_FIELDS = ['ip', 'domain', 'port', 'target', 'reason', 'durationMinutes', 'id', 'version', 'enabled', 'mode', 'action', 'balance', 'prefix', 'username', 'role', 'status', 'name', 'workspaceId', 'tag', 'check', 'auto'];
 function auditDetail(key, body) {
     if (!body || typeof body !== 'object') return null;
     if (key === 'POST /api/config') return { keys: Object.keys(body) };

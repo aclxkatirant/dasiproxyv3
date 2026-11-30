@@ -1,12 +1,28 @@
 # STATUS
 
-3.4.2 on `main` (Kullanıcılar page, Domainler blocks, workspace pill). 3.4.1: profile pictures. 3.4.0: green dashboard palette again, paged audit log, and the
+3.5.0 on `main` via PR #15 (efecrtgl) plus review fixes: Güncellemeler page
+and update agents (docs/updates.md), installers grouped under `installers/`. 3.4.2 on `main` (Kullanıcılar page, Domainler blocks, workspace pill). 3.4.1: profile pictures. 3.4.0: green dashboard palette again, paged audit log, and the
 security items left open after 3.3.0. 3.3.0: PR #14 (efecrtgl) with review
 fixes and the Cloudflare security fixes made after v3.2.2.
 Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 ## Done
 
+- 3.5.0 review fixes: Windows agent work dir admin-only (was a SYSTEM
+  LPE via ProgramData), v3.5.0 floor enforced by both agents, request
+  removed only after status.json, Linux TERM trap and lock fd closed for
+  the installer, install.ps1 exit 3 = rolledBack, auto loop does not
+  repeat a tag, fd-based status reads, poll stops on 401, root
+  docker-compose.yml and deploy/dasiiproxy.service kept for upgrades,
+  CodeQL gate --pr (diff-informed PR analysis).
+- 3.5.0 (PR #15): src/update/ (releases from the GitHub
+  API, request/status files shared with the agent, auto loop every 6 h on
+  the leader), /api/v1/updates* (platform), Güncellemeler page + nav dot,
+  installers/linux/update-agent.sh + dasiiproxy-update.path/.service,
+  installers/windows/update-agent.ps1 (ps1: S4U task as the installer's
+  user; exe: SYSTEM task, builds the tag's exe and restores the old code
+  on failure), installers/ per platform with root stubs; e2e runs the
+  Linux agent (scripts/test-install.sh).
 - 3.2.2 (tagged): Windows installer fixes from PR #13.
 - 3.3.0 (tagged): CI and CodeQL green on main (3532079).
 - 3.4.2: one Kullanıcılar page (members + accounts, #/members alias),
@@ -39,6 +55,18 @@ Reports: docs/v3.3-report.md (PR author), docs/v3.2.1-report.md.
 
 ## Next
 
+- Windows agent: Globaldasiiproxy-update mutex can be held by any local
+  user (blocks updates, DoS only); a lock file in the admin-only work
+  root would fix it. Installer.cs could SecureDir(BackupDir) always (the
+  agent now creates it admin-only when missing).
+- Repo pinning: agents fetch upstream (Linux) / origin (ps1); a fork with
+  its own releases is updated by hand (docs/updates.md).
+- Update agents on real machines: Windows install.ps1 (S4U task, PM2 as
+  that user, profile loaded?) and exe (SYSTEM task, build from the source
+  zip, rollback) are only parse/compile-checked; the Linux agent runs in
+  the e2e container with the systemctl shim, not under real systemd.
+- Releases: the agent only installs tags; publish a GitHub release for
+  each tag so the page lists it (prereleases are offered by hand only).
 - Run on a real Windows Server: install.ps1 (fresh, update from 3.2.2 with
   broken file ACLs, migration from C:\dasiiproxy, domain account) and the
   exe (fresh, update, /uninstall, next to a PM2 install). CI only builds and

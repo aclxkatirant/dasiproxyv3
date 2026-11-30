@@ -15,7 +15,7 @@ const { spawnSync } = require('child_process');
 // rebuilds its default path.
 const winPsEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'psmodulepath'));
 
-const file = path.join(__dirname, '..', 'install.ps1');
+const file = path.join(__dirname, '..', 'installers', 'windows', 'install.ps1');
 const src = fs.readFileSync(file, 'utf8');
 // Code lines only: the header comments mention the old paths on purpose.
 const code = src
@@ -277,7 +277,7 @@ test('Protect-Dir: refuses pre-created or linked dirs, repairs a 3.2.2 data dir,
 // icacls /inheritance:r with /T empties the ACL of every existing file (an
 // (OI)(CI) grant does not apply to a file); 3.2.2 shipped that.
 test('no icacls call combines /inheritance:r with /T', () => {
-    const cs = fs.readFileSync(path.join(__dirname, '..', 'installer', 'windows', 'Installer.cs'), 'utf8');
+    const cs = fs.readFileSync(path.join(__dirname, '..', 'installers', 'windows', 'exe', 'Installer.cs'), 'utf8');
     for (const line of [...code.split('\n'), ...cs.split('\n')].filter((l) => /icacls/i.test(l) && /\/inheritance:r/.test(l))) {
         assert.doesNotMatch(line, /\/T\b/, line.trim());
     }

@@ -46,7 +46,20 @@ const WIDTHS = (argOf('--widths') || '360,768,1280,1440,1920,2560').split(',').m
 const LAYOUT_ONLY = args.includes('--layout-only');
 const VOLUME = args.includes('--volume');
 const ONLY = argOf('--pages') ? argOf('--pages').split(',') : null;
-const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit'];
+function updateFixture() {
+    const rel = (tag, extra = {}) => ({ tag, name: `dasiiproxy ${tag}`, prerelease: false, publishedAt: '2026-11-20T10:00:00Z', notes: `### Added
+
+- ${PROBE}
+- ${'long-line-'.repeat(30)}`, url: `https://github.com/mcnkc/dasiproxyv3/releases/tag/${tag}`, ...extra });
+    const now = new Date().toISOString();
+    return {
+        'update/agent.json': { kind: 'linux-systemd', installedAt: now },
+        'update/releases.json': { checkedAt: now, error: null, releases: [rel('v3.7.0-beta.1', { prerelease: true }), rel('v3.6.0'), rel('v3.5.0'), rel('v3.4.2')] },
+        'update/status.json': { id: 'abc', tag: 'v3.6.0', from: 'v3.5.0', state: 'failed', startedAt: now, finishedAt: now, message: PROBE.slice(0, 120), log: ['Hata: commit uyuşmuyor', 'x'.repeat(400)] },
+    };
+}
+
+const PAGES = ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'integrations', 'certs', 'settings', 'audit', 'updates'];
 const INTERACT_WIDTHS = new Set(LAYOUT_ONLY ? [] : [360, 1280]);
 const PROBE = '<img src=x onerror="window.__xss=1">\'"><script>window.__xss=1</script>';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -871,7 +884,7 @@ async function multiUserRun(browser, mu, defects, counts) {
     const seen = await user.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.textContent), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`);
     const view = JSON.parse(seen);
     if (view.options.length !== 1) defects.push(`mu: a member sees ${view.options.length} workspaces in the switcher`);
-    for (const p of ['workspaces', 'platformaudit']) if (view.nav.includes(p)) defects.push(`mu: a member sees the platform page ${p}`);
+    for (const p of ['workspaces', 'platformaudit', 'updates']) if (view.nav.includes(p)) defects.push(`mu: a member sees the platform page ${p}`);
     for (const leak of ['default.test', 'Other Space']) if (view.text.includes(leak)) defects.push(`mu: a member sees "${leak}"`);
     await walkPages(user, ['overview', 'routes', 'security', 'rules', 'bans', 'logs', 'integrations', 'settings', 'users', 'access'], 'mu member ', defects, counts, { probePages: ['bans'] });
     // A workspace owner's Kullanıcılar page holds the members only, never every account.
@@ -932,7 +945,7 @@ async function multiUserRun(browser, mu, defects, counts) {
     await extra.waitFor(READY, 'dashboard (default editor)');
     const dv = JSON.parse(await extra.evaluate(`JSON.stringify({ options: [...document.getElementById('ws-select').options].map((o) => o.value), nav: [...document.querySelectorAll('#nav .nav-item')].map((a) => a.dataset.page), text: document.body.innerText })`));
     if (dv.options.join(',') !== 'default') defects.push(`mu: the default editor sees workspaces ${dv.options.join(',')}`);
-    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'access', 'integrations', 'certs']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
+    for (const p of ['workspaces', 'users', 'platformaudit', 'audit', 'access', 'integrations', 'certs', 'updates']) if (dv.nav.includes(p)) defects.push(`mu: the default editor sees the page ${p}`);
     for (const leak of ['ws.test', 'Other Space', 'A space with']) if (dv.text.includes(leak)) defects.push(`mu: the default editor sees "${leak}"`);
     await walkPages(extra, ['overview', 'routes', 'security', 'rules', 'sessions', 'bans', 'logs', 'settings'], 'mu default editor ', defects, counts);
     await extra.size(1280);
@@ -994,6 +1007,9 @@ async function main() {
             ...(VOLUME ? volumeRoutes(upstream.port) : {}),
         }),
         config: { enableAccessLogs: true, statusPage: { enabled: true, host: 'status.test', title: PROBE.slice(0, 80), routes: [{ domain: 'shop.test', label: PROBE.slice(0, 60) }, 'api.test'] } },
+        // Updates page: an agent, a known release list and a failed run, so
+        // every part of the page is drawn (the app never reaches GitHub).
+        files: updateFixture(),
     });
     const fresh = await helpers.startApp({ config: { dashboardPassword: undefined } });
     // Multi-user instance: one extra workspace with a route, an owner and a viewer.

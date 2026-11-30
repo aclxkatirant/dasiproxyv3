@@ -4,6 +4,72 @@ All notable changes. Versions follow [Semantic Versioning](https://semver.org/).
 
 ## Unreleased
 
+## [3.5.0] - 2026-11-30
+
+Upgrade notes: [docs/upgrading.md](docs/upgrading.md).
+
+### Added
+
+- Güncellemeler page (platform owner): the GitHub releases of the project
+  with their notes, the running version and install kind, one-click
+  install of another release (upgrade, or downgrade to v3.5.0 or newer)
+  with progress, the agent's log and a cancel for a queued request. A dot
+  on the menu item when a newer release exists. Switches: check for
+  releases every 6 hours (on by default), install new stable releases on
+  their own (off by default; a release whose run failed is not retried on
+  its own). API: `GET /api/v1/updates`, `POST /api/v1/updates/check`,
+  `/install`, `/cancel`, `/settings`; audit events `update.requested`,
+  `update.cancelled`, `update.settings`. See [docs/updates.md](docs/updates.md).
+- Update agents, set up by the installers, that do the install with the
+  rights the service does not have: on Linux a root systemd path unit
+  (`dasiiproxy-update.path` / `.service`) that runs `install.sh` with the
+  requested tag; on Windows a scheduled task (`dasiiproxy-update`) that runs
+  `install.ps1` with the tag, or for the exe install downloads the tag's
+  source, builds its installer and runs it, restoring the old code if the
+  new version does not start. The service and the agent only share files
+  in `<data>/update/`; the tag is checked against the same strict pattern
+  on both sides.
+
+### Changed
+
+- Installers are grouped per platform under `installers/`: `linux/`
+  (`install.sh`, systemd units, update agent), `windows/` (`install.ps1`,
+  update agent, `exe/` with the single-file installer) and `docker/`
+  (`Dockerfile`; build from the repository root with
+  `-f installers/docker/Dockerfile`). `install.sh` and `install.ps1` stay in
+  the root as stubs that run the new ones (or print their new URL).
+  `docker-compose.yml` stays in the root (Compose names the data volume
+  after its folder) and `deploy/dasiiproxy.service` is kept for 3.4.x
+  installers, which install it after checking out the new tag.
+- The exe installer no longer opens a browser when run with `/yes`.
+
+### Security and fixes (review of the update feature)
+
+- The Windows agent builds and runs the setup exe only in an admin-only
+  work dir: `C:ProgramDatadasiiproxy-backups` must be admin-only (it is
+  created so when missing), each run gets its own protected folder.
+  Before, a local user could pre-create the folder and swap the exe the
+  SYSTEM task runs.
+- Both agents enforce the v3.5.0 floor themselves (the request file is
+  written by the unprivileged service), write `running` before removing
+  the request (the page no longer loses a starting run, and a second
+  request cannot slip in), and the Linux agent reports a run stopped by
+  its systemd timeout as failed.
+- Linux agent: the lock is not inherited by the restarted service, which
+  made every later agent run exit at once outside systemd.
+- Windows: `install.ps1` exits 3 after a rollback and the agent reports it
+  as rolled back.
+- Automatic updates do not queue the same release again after a run that
+  finished without changing the version.
+- The release cache with long notes is read back after a restart; the
+  update files are read through one descriptor (no symlink or FIFO swap).
+- Dashboard: polling stops on an expired session (the login form was reset
+  every 3 s), the menu dot survives a workspace switch, the Ayarlar link
+  only shows where the page exists.
+- The exe build no longer packs its own output dir.
+- CodeQL gate: pull requests are analysed diff-informed, so accepted
+  entries that match nothing there are only noted (pushes still fail).
+
 ## [3.4.2] - 2026-11-29
 
 Upgrade notes: [docs/upgrading.md](docs/upgrading.md).

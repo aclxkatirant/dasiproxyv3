@@ -1,3 +1,28 @@
+# Upgrading from 3.4.2 to 3.5.0
+
+No file format changes. Update once more by hand; from then on the
+dashboard can do it (Güncellemeler, [updates.md](updates.md)).
+
+- **Linux:** the installer moved. Run the new one, it also sets up the
+  update agent:
+  `curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/installers/linux/install.sh && sudo DASIIPROXY_REF=v3.5.0 bash install.sh`.
+  The systemd unit is now installed from `installers/linux/`.
+- **Windows (install.ps1):** run `installers\windows\install.ps1` (new
+  location) from an elevated PowerShell with `DASIIPROXY_REF=v3.5.0`. It
+  registers the `dasiiproxy-update` task as your account.
+- **Windows (exe):** run the 3.5.0 `dasiiproxy-setup.exe`; it registers the
+  `dasiiproxy-update` task as SYSTEM.
+- **Linux, old installer:** running the 3.4.x `install.sh` with
+  `DASIIPROXY_REF=v3.5.0` also works (it installs `deploy/dasiiproxy.service`,
+  kept for that), but sets up no update agent; run the new one once more.
+- **Docker:** `docker-compose.yml` stays in the repository root, so the
+  data volume keeps its name: `git pull`, then `docker compose up -d --build`
+  (or `docker build -f installers/docker/Dockerfile .`). The page only
+  reports new releases; the image is updated as before.
+- The dashboard now asks `api.github.com` for the release list every 6
+  hours. Turn it off on the Güncellemeler page if the server must not make
+  that request.
+
 # Upgrading from 3.4.1 to 3.4.2
 
 Dashboard only; no file format or API changes. Update the code and restart.

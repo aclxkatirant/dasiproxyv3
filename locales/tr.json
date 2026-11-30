@@ -99,7 +99,19 @@
         "setup_done": "Kurulum zaten tamamlanmış.",
         "setup_code": "Kurulum kodu yanlış.",
         "setup_timezone": "Saat dilimi geçersiz.",
-        "setup_route": "Rota geçersiz (alan adı ya da port)."
+        "setup_route": "Rota geçersiz (alan adı ya da port).",
+        "update": {
+            "unavailable": "Güncelleme servisi bu süreçte çalışmıyor.",
+            "badTag": "Geçersiz sürüm etiketi.",
+            "noAgent": "Bu kurulumda güncelleme aracısı yok; panelden kurulum yapılamaz. Yükleyiciyi installers/ klasöründen yeniden çalıştırın.",
+            "unknownTag": "Bu sürüm GitHub listesinde bulunamadı; önce sürümleri yeniden kontrol edin.",
+            "tooOld": "Panelden en az v3.5.0 sürümüne geçilebilir; daha eski sürümlerde güncelleme sayfası yok.",
+            "same": "Bu sürüm zaten çalışıyor.",
+            "busy": "Bir güncelleme zaten sırada ya da sürüyor.",
+            "nothingQueued": "Sırada bekleyen bir güncelleme yok.",
+            "badPrefs": "Geçersiz güncelleme ayarı.",
+            "badRepo": "Geçersiz depo adı."
+        }
     },
     "auth": {
         "invalidCredentials": "Kullanıcı adı ya da şifre hatalı.",
@@ -321,7 +333,8 @@
             "access": "Yönetici Erişimleri",
             "workspaces": "Çalışma Alanları",
             "users": "Kullanıcılar",
-            "platformaudit": "Platform Denetimi"
+            "platformaudit": "Platform Denetimi",
+            "updates": "Güncellemeler"
         },
         "nav": {
             "label": "Ana menü",
@@ -540,7 +553,7 @@
             },
             "nonRoot": {
                 "title": "Süreç root olarak çalışmıyor",
-                "fix": "install.sh ile kurun: hizmet ayrıcalıksız dasiiproxy kullanıcısıyla çalışır."
+                "fix": "installers/linux/install.sh ile kurun: hizmet ayrıcalıksız dasiiproxy kullanıcısıyla çalışır."
             },
             "nodeSupported": {
                 "title": "Desteklenen Node.js sürümü",
@@ -1048,7 +1061,10 @@
             "user_deleted": "Kullanıcı silindi",
             "secret_updated": "Gizli değer güncellendi",
             "errorPage_updated": "Hata sayfası güncellendi",
-            "vhost_options": "Rota ayarları değişti"
+            "vhost_options": "Rota ayarları değişti",
+            "update_requested": "Sürüm güncellemesi istendi",
+            "update_cancelled": "Sıradaki güncelleme iptal edildi",
+            "update_settings": "Güncelleme ayarları değişti"
         },
         "palette": {
             "title": "Komut paleti",
@@ -1751,6 +1767,89 @@
             "noSubsCatchAll": "Subdomain yok. Tüm *.{{domain}} istekleri temel rotaya gider.",
             "deleteWithSubs": "{{n}} subdomain kendi rotalarıyla çalışmaya devam eder.",
             "empty": "Henüz domain yok. İlk domaininizi ekleyin."
+        },
+        "updates": {
+            "subtitle": "GitHub'daki sürümleri görün, tek tıkla güncelleyin ya da önceki bir sürüme dönün.",
+            "checkNow": "Şimdi kontrol et",
+            "openPage": "Güncellemeler",
+            "statusTitle": "Sürüm durumu",
+            "versionCard": "Bu sunucu",
+            "current": "Çalışan sürüm",
+            "latest": "En yeni kararlı sürüm",
+            "kind": "Kurulum türü",
+            "checkedAt": "Son kontrol",
+            "never": "Henüz kontrol edilmedi",
+            "available": "Yeni sürüm var: {{tag}}",
+            "upToDate": "Güncel",
+            "checkFailed": "GitHub'a ulaşılamadı",
+            "installLatest": "{{tag}} sürümüne güncelle",
+            "kinds": {
+                "linux-systemd": "Linux (systemd)",
+                "windows-ps1": "Windows (PowerShell + PM2)",
+                "windows-exe": "Windows (kurulum programı)",
+                "docker": "Docker",
+                "manual": "Elle çalıştırılıyor"
+            },
+            "noAgent": {
+                "docker": "Docker imajı kodu içinde taşır; panel yalnızca yeni sürümü haber verir. Güncellemek için: git pull, ardından docker compose up -d --build.",
+                "manual": "Güncelleme aracısı bulunamadı. Panelden güncellemek için yükleyiciyi bir kez yeniden çalıştırın: Linux installers/linux/install.sh, Windows installers/windows/install.ps1 ya da kurulum programı."
+            },
+            "autoTitle": "Otomatik güncelleme",
+            "autoDesc": "Sürümler 6 saatte bir GitHub'dan kontrol edilir. Yalnızca etiketli kararlı sürümler kendiliğinden kurulur.",
+            "checkToggle": "Yeni sürümleri kontrol et",
+            "checkHint": "Kapalıyken sunucu GitHub'a hiç bağlanmaz; listeyi elle yenileyebilirsiniz.",
+            "autoToggle": "Yeni sürümü otomatik kur",
+            "autoHint": "Yeni kararlı sürüm çıkınca yedek alınır, kurulur ve servis yeniden başlar; açılmazsa önceki sürüme dönülür. Başarısız olan sürüm kendiliğinden yeniden denenmez.",
+            "autoNoAgent": "Bu kurulumda güncelleme aracısı olmadığı için otomatik kurulum kullanılamaz.",
+            "source": "Kaynak: github.com/{{repo}}",
+            "jobTitle": "Son güncelleme işi",
+            "jobCard": "İş",
+            "target": "Hedef sürüm",
+            "from": "Önceki sürüm",
+            "requestedAt": "İstendi",
+            "startedAt": "Başladı",
+            "finishedAt": "Bitti",
+            "reason": "Başlatan",
+            "reasons": {
+                "manual": "Yönetici",
+                "auto": "Otomatik güncelleme"
+            },
+            "states": {
+                "queued": "Sırada",
+                "running": "Kuruluyor",
+                "done": "Tamamlandı",
+                "failed": "Başarısız",
+                "rolledBack": "Geri alındı",
+                "stalled": "Yanıt yok"
+            },
+            "stateHints": {
+                "queued": "Güncelleme aracısı isteği bir dakika içinde alacak.",
+                "running": "Yedek alınıyor, kod indiriliyor ve servis yeniden başlatılıyor. Bu sırada panel kısa bir süre yanıt vermeyebilir.",
+                "done": "Kurulum bitti.",
+                "failed": "Kurulum tamamlanamadı; ayrıntılar aşağıdaki kayıtta.",
+                "rolledBack": "Yeni sürüm başlamadı, önceki sürüme dönüldü.",
+                "stalled": "Güncelleme aracısı yanıt vermiyor. Linux: systemctl status dasiiproxy-update.path; Windows: Görev Zamanlayıcı'da dasiiproxy-update görevi."
+            },
+            "restarting": "Servis yeniden başlıyor…",
+            "cancel": "İsteği iptal et",
+            "cancelled": "Güncelleme isteği iptal edildi.",
+            "queued": "{{tag}} kurulumu sıraya alındı.",
+            "reloaded": "dasiiproxy {{version}} çalışıyor; panel yenileniyor.",
+            "releasesTitle": "Sürümler",
+            "noReleases": "GitHub'da sürüm bulunamadı.",
+            "listFailed": "Sürüm listesi GitHub'dan alınamadı. Sunucunun api.github.com adresine çıkışı olduğundan emin olup yeniden deneyin.",
+            "notChecked": "Sürümler henüz alınmadı. Şimdi kontrol et düğmesine basın.",
+            "currentChip": "Çalışan",
+            "latestChip": "En yeni",
+            "preChip": "Ön sürüm",
+            "switchTo": "Bu sürüme geç",
+            "onGithub": "GitHub",
+            "notes": "Sürüm notları",
+            "confirmTitle": "{{tag}} kurulsun mu?",
+            "confirmBody": "{{from}} sürümünden {{tag}} sürümüne geçilecek. Önce veriler yedeklenir, sonra kod güncellenir ve servis yeniden başlatılır; birkaç saniye bağlantı kesilebilir. Yeni sürüm açılmazsa önceki sürüme dönülür.",
+            "confirmDownTitle": "{{tag}} sürümüne geri dönülsün mü?",
+            "confirmDownBody": "{{from}} sürümünden daha eski olan {{tag}} sürümüne dönülecek. Veriler yedeklenir; yeni sürümün eklediği ayarlar eski sürümde yok sayılabilir.",
+            "confirmButton": "{{tag}} kur"
         }
     },
     "setup": {

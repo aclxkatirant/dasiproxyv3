@@ -34,7 +34,7 @@ v3 keeps your routes, bans, sessions and settings. The installer and the
 ## Linux (systemd)
 
 ```sh
-curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/install.sh
+curl -fsSLO https://raw.githubusercontent.com/mcnkc/dasiproxyv3/main/installers/linux/install.sh
 sudo bash install.sh
 ```
 

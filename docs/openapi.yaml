@@ -593,6 +593,16 @@ paths:
     post: { summary: 'Workspace-scoped POST /api/vhosts/add: the same request and answer, for workspace {id}. Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
   /api/v1/workspaces/{id}/vhosts/delete:
     post: { summary: 'Workspace-scoped POST /api/vhosts/delete: the same request and answer, for workspace {id}. Needs: platform owner only.', parameters: [{ name: id, in: path, required: true, schema: { type: string, pattern: '^(default|ws_[a-f0-9]{20})$' } }], x-level: workspace, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: 'forbidden, workspace.suspended' }, '404': { description: workspace.notFound } } }
+  /api/v1/updates:
+    get: { summary: 'Running version, install kind, update agent, known GitHub releases, the switches and the last update job. Needs: platform owner only.', x-level: platform, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/updates/check:
+    post: { summary: 'Fetch the release list from GitHub now (at most once per 30 s). Needs: platform owner only.', x-level: platform, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/updates/install:
+    post: { summary: 'Queue an install of a release ({ tag }) for the update agent; v3.5.0 or newer, upgrade or downgrade. Needs: platform owner only.', x-level: platform, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/updates/cancel:
+    post: { summary: 'Remove an install request the agent has not picked up yet. Needs: platform owner only.', x-level: platform, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
+  /api/v1/updates/settings:
+    post: { summary: 'Set { check, auto }: look for releases every 6 h, install new stable releases on their own. Needs: platform owner only.', x-level: platform, x-role: platform, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
   /api/v1/me:
     get: { summary: 'The signed-in user and the workspaces they may open (multi-user mode; 404 while it is off). Needs: any signed-in user.', x-level: manage, x-role: account, responses: { '200': { description: ok }, '401': { description: auth.required }, '403': { description: forbidden }, '404': { description: 'notFound, workspace.notFound' } } }
   /api/v1/me/sessions:
@@ -724,6 +734,11 @@ x-routes:
   - { method: POST, path: '/api/v1/certs/acme', level: platform, role: platform, scope: 'admin' }
   - { method: POST, path: '/api/dpsession/key', level: platform, role: platform, scope: none }
   - { method: GET, path: '/api/logs', level: platform, role: platform, scope: 'read' }
+  - { method: GET, path: '/api/v1/updates', level: platform, role: platform, scope: 'read' }
+  - { method: POST, path: '/api/v1/updates/check', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/v1/updates/install', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/v1/updates/cancel', level: platform, role: platform, scope: 'admin' }
+  - { method: POST, path: '/api/v1/updates/settings', level: platform, role: platform, scope: 'admin' }
   - { method: GET, path: '/api/v1/me', level: manage, role: account, scope: none }
   - { method: GET, path: '/api/v1/me/sessions', level: manage, role: account, scope: none }
   - { method: POST, path: '/api/v1/me/logout-all', level: manage, role: account, scope: none }

@@ -131,6 +131,12 @@ const TABLE = [
     R('POST /api/v1/certs/acme', 'platform', 'platform', 'certs.acmeRequested'),
     R('POST /api/dpsession/key', 'platform', 'platform', 'dpsession.key.rotated'),
     R('GET /api/logs', 'platform', 'platform'),
+    // Version updates page: GitHub releases and the update agent.
+    R('GET /api/v1/updates', 'platform', 'platform'),
+    R('POST /api/v1/updates/check', 'platform', 'platform'),
+    R('POST /api/v1/updates/install', 'platform', 'platform', 'update.requested'),
+    R('POST /api/v1/updates/cancel', 'platform', 'platform', 'update.cancelled'),
+    R('POST /api/v1/updates/settings', 'platform', 'platform', 'update.settings'),
 
     // ---- multi-user management (404 while the mode is off)
     R('GET /api/v1/me', 'manage', 'account'),

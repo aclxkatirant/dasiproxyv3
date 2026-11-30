@@ -1,10 +1,10 @@
 # Builds dasiiproxy-setup.exe: zips the project (without tests, runtime
 # state or secrets) and compiles Installer.cs with the zip embedded. Needs only
 # Windows and the .NET Framework 4 compiler that ships with it (csc.exe).
-#   powershell -ExecutionPolicy Bypass -File installer\windows\build.ps1 [-Project <dir>] [-Out <dir>]
-# -Project defaults to the repository root, -Out to installer\windows\dist.
+#   powershell -ExecutionPolicy Bypass -File installers\windows\exe\build.ps1 [-Project <dir>] [-Out <dir>]
+# -Project defaults to the repository root, -Out to installers\windows\exe\dist.
 param(
-    [string]$Project = (Join-Path $PSScriptRoot '..\..'),
+    [string]$Project = (Join-Path $PSScriptRoot '..\..\..'),
     [string]$Out = (Join-Path $PSScriptRoot 'dist')
 )
 $ErrorActionPreference = 'Stop'
@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 
 # Top-level folders and files that never go into the payload.
-$skipDirs  = @('.git', '.github', 'node_modules', 'test', 'bench', 'logs', 'coverage', 'graphify-out', '.claude', 'installer', 'data')
+$skipDirs  = @('.git', '.github', 'node_modules', 'test', 'bench', 'logs', 'coverage', 'graphify-out', '.claude', 'data')
 $skipFiles = @('config.json', 'secrets.json', 'vhosts.json', 'blacklist.json', 'dpsessions.json', 'visit_stats.json',
                'priority_sites.json', 'setup-token', 'workspaces.json', 'stats.json', 'audit.log', 'cloudflare-ips.json')
 
@@ -41,6 +41,9 @@ try {
         $rel = $_.FullName.Substring($Project.Length).TrimStart('\')
         $top = $rel.Split('\')[0]
         if ($skipDirs -contains $top) { return }
+        # The output dir may sit inside the project (the default -Out): never
+        # pack the zip being written or older builds.
+        if ($_.FullName.StartsWith($Out + '\', [StringComparison]::OrdinalIgnoreCase)) { return }
         if ($skipFiles -contains $_.Name -and $rel -eq $_.Name) { return }
         if ($_.Extension -in '.log', '.sqlite', '.db', '.exe') { return }
         [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $_.FullName, $rel.Replace('\', '/'), 'Optimal') | Out-Null

@@ -34,6 +34,8 @@ jobs:
           name: codeql-sarif
           path: sarif
       # Findings must be on the reviewed list (.github/codeql/accepted.json:
-      # one rule in one file, with a result count and the reason).
+      # one rule in one file, with a result count and the reason). Pull
+      # requests are analysed diff-informed, so unmatched entries only fail
+      # on pushes and the weekly run.
       - name: fail on new findings
-        run: node scripts/codeql-gate.js sarif
+        run: node scripts/codeql-gate.js ${{ github.event_name == 'pull_request' && '--pr' || '' }} sarif

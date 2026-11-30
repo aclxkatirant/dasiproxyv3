@@ -1,8 +1,16 @@
-# docker compose up -d
+# Kept at the repository root on purpose: Compose names the project (and so
+# the data volume, <folder>_dasiiproxy-data) after the folder of the compose
+# file. Moving it would start existing installs on an empty volume.
+#   docker compose up -d
 # First run: docker compose run --rm dasiiproxy node bin/dasiiproxy.js set-password
+# Updates: the image holds the code, so the dashboard only shows new
+# releases; pull the new tag and run `docker compose up -d --build`.
+# The image is built from installers/docker/Dockerfile.
 services:
   dasiiproxy:
-    build: .
+    build:
+      context: .
+      dockerfile: installers/docker/Dockerfile
     image: dasiiproxy:3
     restart: unless-stopped
     ports:
