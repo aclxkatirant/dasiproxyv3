@@ -107,7 +107,8 @@ $WriteRights = [Security.AccessControl.FileSystemRights]'Write, Delete, DeleteSu
 function Test-AdminOnlyDir([string]$Dir) {
     $item = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
     if (-not $item -or -not $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
-    $acl = Get-Acl -LiteralPath $Dir
+    # The .NET call, not Get-Acl: no module autoload to depend on.
+    $acl = if ($PSVersionTable.PSEdition -eq 'Core') { [IO.FileSystemAclExtensions]::GetAccessControl([IO.DirectoryInfo]$item) } else { $item.GetAccessControl() }
     if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $TrustedSids) { return $false }
     foreach ($ace in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($ace.AccessControlType -ne 'Allow' -or $ace.IdentityReference.Value -in $TrustedSids) { continue }

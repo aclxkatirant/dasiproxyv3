@@ -163,7 +163,11 @@ test('windows agent: admin-only helpers accept a protected dir and refuse a user
     const helpers = ps.slice(start, ps.indexOf('\ntry {', start));
     const dir = path.join(require('os').tmpdir(), `aotest-${process.pid}-${Date.now()}`);
     const script = `${helpers}\nNew-AdminOnlyDir '${dir}'\n"a=$(Test-AdminOnlyDir '${dir}')"\nicacls '${dir}' /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null\n"b=$(Test-AdminOnlyDir '${dir}')"\nRemove-Item -LiteralPath '${dir}' -Recurse -Force`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: script, encoding: 'utf8' });
+    // The scheduled task starts Windows PowerShell with a clean environment;
+    // a PSModulePath inherited from PowerShell 7 would break its modules.
+    const env = { ...process.env };
+    for (const k of Object.keys(env)) if (k.toLowerCase() === 'psmodulepath') delete env[k];
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: script, encoding: 'utf8', env });
     assert.match(r.stdout, /a=True/, r.stderr);
     assert.match(r.stdout, /b=False/, r.stderr);
 });
