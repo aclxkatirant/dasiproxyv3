@@ -87,6 +87,10 @@ test('codeql gate: main fails when an accepted entry matches nothing', () => {
     try {
         fs.writeFileSync(path.join(dir, 'javascript.sarif'), JSON.stringify({ runs: [{ results: [] }] }));
         assert.equal(main([dir]), 1);
+        // Pull requests are diff-informed: an unmatched entry is only noted.
+        assert.equal(main(['--pr', dir]), 0);
+        fs.writeFileSync(path.join(dir, 'javascript.sarif'), JSON.stringify({ runs: [{ results: [{ ruleId: 'js/x', locations: [], message: { text: 'x' } }] }] }));
+        assert.equal(main(['--pr', dir]), 1);
     } finally {
         console.log = log;
         fs.rmSync(dir, { recursive: true, force: true });
